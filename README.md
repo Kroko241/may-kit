@@ -72,7 +72,7 @@ A Claude Code mod that reads the last answer after every turn and highlights the
 | **Auto** | always; highlighted = on | auto mode, for this chat only: after each answer the panel presses the due button itself, see below |
 | **⏸** | always; highlighted *▶ Resume* = paused | pause for **every chat on this machine**, e.g. before the internet goes: running turns secure their state and stop, see below; *▶ Resume* lifts it |
 | **Live** | if the repo has `scripts/merge.ps1` | sends *"Release to production"*; the project's `CLAUDE.md` defines what that means |
-| **⚡** | if the repo has `.claude/working-mode` | toggles careful mode and fast mode for all sessions |
+| **⚡** | always | with `.claude/working-mode` in the repo: toggles careful mode and fast mode for all sessions of the repo; without it: switches fast mode (no tests or check runs, nothing shipped) **for every chat on this machine** at once, default from the user setting `env.MAY_KIT_WORKING_MODE` (`fast`/`careful`, else careful) |
 | **🏋** | if the repo has `.claude/hooks/sperren.mjs` | switches the session lock "schwerlast" (type check, full tests: one session at a time) off or on **for this machine only**, by writing the untracked `.claude/sperren.local` itself; highlighted = lock off |
 | **?** | always | explains every visible button below the row |
 

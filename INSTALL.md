@@ -36,7 +36,7 @@ The buttons depend on the project:
 | Auto | always | auto mode for this chat: after each answer the panel presses the due button itself (README, "Auto mode") |
 | ⏸ | always | pause for every chat on this machine: running turns secure their state and stop; "▶ Resume" lifts it (README, "Pause") |
 | Live | `scripts/merge.ps1` exists | sends "Release to production"; the project's `CLAUDE.md` has to describe what that means |
-| ⚡ | `.claude/working-mode` exists | sends "Mode fast" / "Mode careful"; grey = careful, yellow = fast |
+| ⚡ | always | with `.claude/working-mode`: sends "Mode fast" / "Mode careful"; without: switches this machine's mode for every chat directly (default `env.MAY_KIT_WORKING_MODE` in `~/.claude/settings.json`); grey = careful, yellow = fast |
 | ? | always | opens the explanations |
 
 (With `language: german` the panel shows German labels and sends the German orders "Review starten", "Release nach production", "Modus schnell" / "Modus sorgfältig". A project that still has `.claude/arbeitsmodus` with `schnell` / `sorgfaeltig` keeps working.)

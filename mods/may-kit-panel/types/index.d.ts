@@ -41,8 +41,13 @@ declare module 'claude-code' {
       vorher: Vorher | null
       /** True while a compaction runs: the row shows a spinner instead of the button. */
       komprimiert: boolean
-      /** The repo's working mode from `.claude/working-mode` (or `.claude/arbeitsmodus`); null where the repo has none. */
+      /**
+       * The working mode in effect: the repo's `.claude/working-mode` (or `.claude/arbeitsmodus`) where it has one,
+       * else this machine's switch, else `env.MAY_KIT_WORKING_MODE`, else careful; null until first read.
+       */
       modus: 'schnell' | 'sorgfaeltig' | null
+      /** Where `modus` comes from: the repo's file, or this machine's switch (since 2026-12-06). */
+      modusQuelle: 'repo' | 'rechner'
       /** Whether the repo has `scripts/merge.ps1`: only then the row shows the Live button. */
       hatRelease: boolean
       /** Whether the repo has the session-lock hook `.claude/hooks/sperren.mjs`: only then the row shows the heavy-load button. */

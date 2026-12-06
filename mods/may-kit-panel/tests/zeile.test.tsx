@@ -866,3 +866,43 @@ test('auto mode: a reason that passed in silence is said and logged; a started c
   await b.warten()
   expect((b.speicher.get('autoProtokoll') as unknown[]).length).toBe(2)
 })
+
+// 2026-12-06: without `.claude/working-mode` the lightning stands for this machine's switch: drawn always,
+// highlighted where the user setting says fast, and its press writes the store instead of sending an order.
+test('without a repo file the lightning switches the machine mode in the store', async ($, on) => {
+  const gesendet: string[] = []
+  const gesehen: Array<readonly string[] | undefined> = []
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_, e) => {
+    gesendet.push(e.text)
+    gesehen.push(e.context)
+    return { text: e.text, context: e.context }
+  })
+  on('ui.toast', () => ({ value: undefined }) as never)
+  on('settings.read', () => ({ value: { env: { MAY_KIT_WORKING_MODE: 'fast' } } }) as never)
+  const speicher = new Map<string, unknown>()
+  on('store.get', (_, e) => ({ value: speicher.get(e.key) }) as never)
+  on('store.set', (_, e) => (speicher.set(e.key, e.value), { value: undefined }) as never)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await new Promise(r => setTimeout(r, 20))
+
+  let ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await ui.find({ key: 'blitz' }))?.props.variant).toBe('primary')
+  await ui.press({ key: 'blitz' })
+  await new Promise(r => setTimeout(r, 20))
+  expect((speicher.get('modus') as { wert?: string } | undefined)?.wert).toBe('sorgfaeltig')
+  expect(gesendet).toEqual([])
+  await ui.unmount()
+  ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await ui.find({ key: 'blitz' }))?.props.variant).toBe('secondary')
+  await ui.unmount()
+
+  // pressed again: fast, and the next prompt carries it for Claude
+  ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await ui.press({ key: 'blitz' })
+  await new Promise(r => setTimeout(r, 20))
+  expect((speicher.get('modus') as { wert?: string } | undefined)?.wert).toBe('schnell')
+  await ui.unmount()
+  await $.prompt.submit({ text: 'go', wait: false, origin: { kind: 'composer' } } as never)
+  expect(gesehen.at(-1)?.find(c => c.startsWith('may-kit:'))?.endsWith('Working mode fast (this machine).')).toBe(true)
+})

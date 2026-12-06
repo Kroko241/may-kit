@@ -27,6 +27,7 @@ import {
   modellWechseln,
   modellRang,
   modusAus,
+  rechnerModus,
   modusBefehl,
   nachAntwort,
   releaseBefehl,
@@ -1103,4 +1104,25 @@ test('a switch whose /model fails leaves nothing saved to go back to', async () 
   const gut = autoAttrappe()
   await modellWechseln(gut.$, { ...modellAus(WEITER)!, compactOffen: false }, undefined, VORHER)
   expect(gut.geschrieben.filter(k => k === 'vorher')).toHaveLength(1)
+})
+
+// 2026-12-06: without a repo file the machine's switch holds; pressed once it beats the setting.
+test('the machine mode: store switch, else env MAY_KIT_WORKING_MODE, else careful', () => {
+  expect(rechnerModus(undefined, undefined)).toBe('sorgfaeltig')
+  expect(rechnerModus(undefined, { MAY_KIT_WORKING_MODE: 'fast' })).toBe('schnell')
+  expect(rechnerModus(undefined, { MAY_KIT_WORKING_MODE: 'careful' })).toBe('sorgfaeltig')
+  expect(rechnerModus(undefined, { MAY_KIT_WORKING_MODE: 'schnell' })).toBe('schnell')
+  expect(rechnerModus(undefined, { ANDERES: 'fast' })).toBe('sorgfaeltig')
+  expect(rechnerModus({ wert: 'sorgfaeltig', seit: 1 }, { MAY_KIT_WORKING_MODE: 'fast' })).toBe('sorgfaeltig')
+  expect(rechnerModus({ wert: 'schnell', seit: 1 }, undefined)).toBe('schnell')
+  // a broken store value falls back to the setting
+  expect(rechnerModus({ wert: 'egal' }, { MAY_KIT_WORKING_MODE: 'fast' })).toBe('schnell')
+  expect(rechnerModus(null, null)).toBe('sorgfaeltig')
+})
+
+test('the prompt line names fast mode and where it comes from, careful goes unnamed', () => {
+  const ohne = kontextZeile({ modell: 'sonnet', effort: 'high' })
+  expect(kontextZeile({ modell: 'sonnet', effort: 'high' }, null)).toBe(ohne)
+  expect(kontextZeile({ modell: 'sonnet', effort: 'high' }, 'rechner')).toBe(`${ohne} Working mode fast (this machine).`)
+  expect(kontextZeile({ modell: 'sonnet', effort: 'high' }, 'repo')).toBe(`${ohne} Working mode fast (repo).`)
 })

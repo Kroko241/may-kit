@@ -24,8 +24,12 @@ const hinweis = atom({ plugin: 'may-kit-panel', key: 'hinweis' } as const, null,
 const komprimiert = atom({ plugin: 'may-kit-panel', key: 'komprimiert' } as const, false)
 const modellwahl = atom({ plugin: 'may-kit-panel', key: 'modellwahl' } as const, null)
 const vorher = atom({ plugin: 'may-kit-panel', key: 'vorher' } as const, null)
-// The repo's working mode (`.claude/working-mode`, CLAUDE.md §5), null where the repo has none.
+// The working mode in effect (CLAUDE.md §5), null until first read. Since 2026-12-06 from the repo's
+// `.claude/working-mode` where it has one, else from this machine's switch (store key MODUS_KEY), else
+// from the user setting `env.MAY_KIT_WORKING_MODE`, else careful; `modusQuelle` says which of the two.
 const modus = atom({ plugin: 'may-kit-panel', key: 'modus' } as const, null)
+const modusQuelle = atom({ plugin: 'may-kit-panel', key: 'modusQuelle' } as const, 'rechner')
+const MODUS_KEY = 'modus'
 // Whether the repo has the release script, and whether a release the Live button sent still runs.
 const hatRelease = atom({ plugin: 'may-kit-panel', key: 'hatRelease' } as const, false)
 // Whether the repo has the session-lock hook (`.claude/hooks/sperren.mjs`), and whether this machine's
@@ -113,11 +117,18 @@ const DE = {
     blitzAn: 'Schnellmodus an: jede fertige Änderung geht ungefragt und ungeprüft nach Production, für alle Sessions. Klick schaltet aus.',
     blitzAus:
       'Schnellmodus aus (sorgfältig). Klick schaltet ein: dann geht jede fertige Änderung ungefragt und ungeprüft nach Production, für alle Sessions.',
+    blitzRechnerAn:
+      'Schnellmodus an, für alle Chats auf diesem Rechner ohne eigenen Repo-Modus: keine Tests und Prüfläufe, die Review-Empfehlung bleibt, ausgerollt wird nichts. Klick schaltet aus.',
+    blitzRechnerAus:
+      'Schnellmodus aus (sorgfältig), für alle Chats auf diesem Rechner ohne eigenen Repo-Modus. Klick schaltet ein: dann keine Tests und Prüfläufe, ausgerollt wird nichts.',
     schwerAn:
       'Schwerlast-Sperre aus, nur auf diesem Rechner (.claude/sperren.local): Typprüfung und volle Tests laufen ohne Warten auf andere Sessions. Klick schaltet die Sperre wieder ein.',
     schwerAus:
       'Schwerlast-Sperre an: Typprüfung und volle Tests laufen nur eine Session zugleich. Klick schaltet sie auf diesem Rechner aus (.claude/sperren.local), sinnvoll bei viel Arbeitsspeicher.',
   },
+  modusRechnerAn: 'Schnellmodus an (dieser Rechner)',
+  modusRechnerAus: 'Schnellmodus aus (dieser Rechner)',
+  modusNichtGeschrieben: (g: string) => `Modus nicht umgestellt: ${g}`,
   schwerToastAus: 'Schwerlast-Sperre aus (nur dieser Rechner)',
   schwerToastAn: 'Schwerlast-Sperre an',
   schwerNichtGeschrieben: (g: string) => `Schwerlast-Sperre nicht umgestellt: ${g}`,
@@ -241,11 +252,18 @@ const EN: typeof DE = {
     live: 'Sends “Release to production” at once; the project’s CLAUDE.md defines what that means.',
     blitzAn: 'Fast mode on: every finished change goes to production unasked and unchecked, for all sessions. Click switches it off.',
     blitzAus: 'Fast mode off (careful). Click switches it on: every finished change then goes to production unasked and unchecked, for all sessions.',
+    blitzRechnerAn:
+      'Fast mode on, for every chat on this machine whose repo has no mode of its own: no tests or check runs, the review recommendation stays, nothing is shipped. Click switches it off.',
+    blitzRechnerAus:
+      'Fast mode off (careful), for every chat on this machine whose repo has no mode of its own. Click switches it on: then no tests or check runs, nothing is shipped.',
     schwerAn:
       'Heavy-load lock off, on this machine only (.claude/sperren.local): type check and full tests run without waiting for other sessions. Click switches the lock back on.',
     schwerAus:
       'Heavy-load lock on: type check and full tests run one session at a time. Click switches it off on this machine (.claude/sperren.local), sensible with plenty of memory.',
   },
+  modusRechnerAn: 'Fast mode on (this machine)',
+  modusRechnerAus: 'Fast mode off (this machine)',
+  modusNichtGeschrieben: (g: string) => `Mode not switched: ${g}`,
   schwerToastAus: 'Heavy-load lock off (this machine only)',
   schwerToastAn: 'Heavy-load lock on',
   schwerNichtGeschrieben: (g: string) => `Heavy-load lock not switched: ${g}`,
@@ -408,6 +426,17 @@ export const startetRelease = (text: string) => /^\s*(?:Release nach production|
 
 /** The mode in `.claude/working-mode` (or the former `.claude/arbeitsmodus`); anything but `fast`/`schnell` counts as careful. */
 export const modusAus = (text: string): 'schnell' | 'sorgfaeltig' => (['schnell', 'fast'].includes(text.trim()) ? 'schnell' : 'sorgfaeltig')
+
+/**
+ * The machine's mode where the repo has none (2026-12-06): the switch in the store once pressed, else the user
+ * setting `env.MAY_KIT_WORKING_MODE` (`fast`/`careful`), else careful.
+ */
+export const rechnerModus = (gespeichert: unknown, env: unknown): 'schnell' | 'sorgfaeltig' => {
+  const w = (gespeichert as { wert?: unknown } | null | undefined)?.wert
+  if (w === 'schnell' || w === 'sorgfaeltig') return w
+  const e = (env as { MAY_KIT_WORKING_MODE?: unknown } | null | undefined)?.MAY_KIT_WORKING_MODE
+  return typeof e === 'string' ? modusAus(e) : 'sorgfaeltig'
+}
 
 /** The order the lightning button sends to switch the mode (CLAUDE.md: the session writes and commits it). */
 export const modusBefehl = (jetzt: 'schnell' | 'sorgfaeltig' | null, sprache: Sprache = 'en') =>
@@ -655,12 +684,16 @@ async function umgebungLesen($: Dollar) {
     () => 'en' as Sprache,
   )
   // `.claude/working-mode` first; projects that predate it keep `.claude/arbeitsmodus`
-  const m = await $.fs
+  const repoModus = await $.fs
     .read('.claude/working-mode')
     .then(
       t => modusAus(String(t)),
       () => $.fs.read('.claude/arbeitsmodus').then(t => modusAus(String(t)), () => null),
     )
+  // without a repo file the machine's switch holds (2026-12-06)
+  const q: 'repo' | 'rechner' = repoModus !== null ? 'repo' : 'rechner'
+  const m = repoModus ?? (await rechnerModusLesen($))
+  if ((await read($, modusQuelle)) !== q) await update($, modusQuelle, () => q).catch(() => undefined)
   const r = await $.fs.exists('scripts/merge.ps1').catch(() => false)
   const hs = await $.fs.exists('.claude/hooks/sperren.mjs').catch(() => false)
   const sa = await $.fs.read('.claude/sperren.local').then(t => schwerlastAusAus(String(t)), () => false)
@@ -930,9 +963,11 @@ async function laufendLesen($: Dollar): Promise<Vorher | null> {
  * own order has settled the choice: it carries this line too, and without that two models could hand the
  * phase back and forth.
  */
-export function kontextZeile(aktuell: Vorher | null): string {
+export function kontextZeile(aktuell: Vorher | null, schnell: 'repo' | 'rechner' | null = null): string {
   const lauf = aktuell ? `running ${modellKurz(aktuell.modell)}${aktuell.effort ? ` ${aktuell.effort}` : ''}. ` : ''
-  return `may-kit: ${lauf}A new task that needs planning (CLAUDE.md §1) and every turn that changes files start with the model choice (§3, for planning §2): pick by the criteria as if nothing ran, then compare — same model → **Model:** line and carry on; other model, either way → **Next:** (before planning with the line Phase: planning). The panel's order "… (now <model> <effort>)." has settled the choice for its phase. At a cut point end with **Compact now:** (§3a); a review recommendation or an open question does not block it.`
+  // 2026-12-06: fast mode named for Claude (CLAUDE.md §5); careful is the default and goes unnamed
+  const modusZusatz = schnell ? ` Working mode fast (${schnell === 'repo' ? 'repo' : 'this machine'}).` : ''
+  return `may-kit: ${lauf}A new task that needs planning (CLAUDE.md §1) and every turn that changes files start with the model choice (§3, for planning §2): pick by the criteria as if nothing ran, then compare — same model → **Model:** line and carry on; other model, either way → **Next:** (before planning with the line Phase: planning). The panel's order "… (now <model> <effort>)." has settled the choice for its phase. At a cut point end with **Compact now:** (§3a); a review recommendation or an open question does not block it.${modusZusatz}`
 }
 
 /** What the session runs on now: the last request's, else /model and the effort setting; null if unreadable. */
@@ -1262,11 +1297,33 @@ async function weiterMachen($: Dollar, p: Pausiert, antwort?: string) {
   spaeter($, () => auftragSenden($, t => t.pauseFortsetzen, true))
 }
 
+/** The machine's mode: the store's switch, else the user setting `env.MAY_KIT_WORKING_MODE`, else careful. */
+async function rechnerModusLesen($: Dollar): Promise<'schnell' | 'sorgfaeltig'> {
+  const gespeichert = await $.store.get(MODUS_KEY).catch(() => undefined)
+  // a read by key answers the key's value; a host that answers the whole settings object is read the same way
+  const env = await $.settings.read({ key: 'env' }).then(
+    w => (typeof w === 'object' && w !== null && 'env' in w ? (w as { env?: unknown }).env : w),
+    () => undefined,
+  )
+  return rechnerModus(gespeichert, env)
+}
+
+/** With the pause's poll: a switch pressed in another chat of this machine reaches this one's row. */
+async function modusPollen($: Dollar) {
+  if ((await read($, modusQuelle)) !== 'rechner' || (await read($, modus)) === null) return
+  const g = await $.store.get(MODUS_KEY).catch(() => undefined)
+  const w = (g as { wert?: unknown } | null | undefined)?.wert
+  if ((w === 'schnell' || w === 'sorgfaeltig') && (await read($, modus)) !== w) await update($, modus, () => w)
+}
+
 /** Starts the poll; a reload stops the old one and runs session.start again. */
 function pauseUhrStarten($: Dollar) {
   pauseUhr?.cancel()
   try {
-    pauseUhr = $.clock.every(PAUSE_POLL_MS, () => void pauseLesen($).catch(() => undefined))
+    pauseUhr = $.clock.every(PAUSE_POLL_MS, () => {
+      void pauseLesen($).catch(() => undefined)
+      void modusPollen($).catch(() => undefined)
+    })
   } catch {
     pauseUhr = null
   }
@@ -1590,7 +1647,11 @@ export const register: Register = on => {
     }
     // The engine's own message (a notification) and a local built-in command get no line: no model
     // turn of the person's begins with them. Skills and prompt commands (/code-review, …) do.
-    if (!lokal && !e.isMeta && !pauseAuftrag) zusatz.push(kontextZeile(await laufendLesen($).catch(() => null)))
+    if (!lokal && !e.isMeta && !pauseAuftrag) {
+      const mz = await read($, modus).catch(() => null)
+      const mq = await read($, modusQuelle).catch((): 'repo' | 'rechner' => 'rechner')
+      zusatz.push(kontextZeile(await laufendLesen($).catch(() => null), mz === 'schnell' ? mq : null))
+    }
     return zusatz.length > 0 ? next({ ...e, context: [...(e.context ?? []), ...zusatz] }) : next(e)
   })
 
@@ -1692,6 +1753,7 @@ export const register: Register = on => {
     const stand = await read($, hinweis)
     const laeuftCompact = await read($, komprimiert)
     const modusJetzt = await read($, modus)
+    const quelleJetzt = await read($, modusQuelle)
     const mitRelease = await read($, hatRelease)
     const laeuftRelease = await read($, releaseLaeuft)
     const schnell = modusJetzt === 'schnell'
@@ -1800,6 +1862,21 @@ export const register: Register = on => {
       void update($, releaseLaeuft, () => false).catch(() => undefined)
     }
     const blitzDruecken = () => {
+      // Without a repo file (2026-12-06) like the heavy-load button: nothing goes through the session, the
+      // press writes this machine's switch, which every chat here reads with the pause's poll.
+      if (quelleJetzt === 'rechner') {
+        void (async () => {
+          try {
+            const neu = schnell ? 'sorgfaeltig' : 'schnell'
+            await $.store.set(MODUS_KEY, { wert: neu, seit: Date.now() })
+            await update($, modus, () => neu)
+            $.ui.toast(neu === 'schnell' ? t.modusRechnerAn : t.modusRechnerAus)
+          } catch (err) {
+            $.ui.toast(t.modusNichtGeschrieben(err instanceof Error ? err.message : String(err)))
+          }
+        })()
+        return
+      }
       if (arbeitet) return $.ui.toast(t.arbeitet)
       if (schrittLaeuft()) return $.ui.toast(t.schrittLaeuftNoch)
       const r = sperre()
@@ -1859,7 +1936,7 @@ export const register: Register = on => {
       ['auto', autoJetzt ? t.tippAutoAn : t.tippAutoAus],
       ['pause', pauseJetzt ? t.tippPauseAn : t.tippPauseAus],
       ['live', laeuftRelease ? t.tipp.liveLaeuft : t.tipp.live],
-      ['blitz', schnell ? t.tipp.blitzAn : t.tipp.blitzAus],
+      ['blitz', quelleJetzt === 'rechner' ? (schnell ? t.tipp.blitzRechnerAn : t.tipp.blitzRechnerAus) : schnell ? t.tipp.blitzAn : t.tipp.blitzAus],
       ['schwer', schwerOhne ? t.tipp.schwerAn : t.tipp.schwerAus],
     ]
     // The same texts as a list beneath the row, for the buttons drawn now; "?" opens and closes it.
