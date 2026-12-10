@@ -1285,3 +1285,22 @@ test('account-switch pause: an empty account file is no switch; the file the pau
   expect((await an.find({ key: 'konto' }))?.props.variant).toBe('secondary')
   await an.unmount()
 })
+
+// 2026-12-10 (Phil): a machine without claude-switch has no use for ⇄. Where the user setting
+// `env.MAY_KIT_KONTOWECHSEL` says `aus`, the row leaves it out; a running account-switch pause still shows it.
+test('the setting MAY_KIT_KONTOWECHSEL=aus leaves ⇄ out, a running account-switch pause brings it back', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  on('settings.read', () => ({ value: { env: { MAY_KIT_KONTOWECHSEL: 'aus' } } }) as never)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.warten()
+  const aus = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect(await aus.find({ key: 'konto' })).toBeFalsy()
+  expect(await aus.find({ key: 'pause' })).toBeTruthy()
+  await aus.unmount()
+  // another chat (an older panel) started an account-switch pause: ⇄ shows, so it can be lifted here
+  b.speicher.set('pause', { an: true, seit: 1, art: 'konto' })
+  await b.pollen()
+  const an = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await an.find({ key: 'konto' }))?.props.variant).toBe('primary')
+  await an.unmount()
+})

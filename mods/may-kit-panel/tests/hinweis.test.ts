@@ -28,6 +28,7 @@ import {
   modellRang,
   modusAus,
   rechnerModus,
+  kontoKnopfAn,
   modusBefehl,
   nachAntwort,
   releaseBefehl,
@@ -1241,4 +1242,14 @@ test('the pause switch: kind and account read from the store; a value of an olde
   expect(pauseWert({ an: true, art: 'konto', konto: '  ' })).toEqual({ an: true, art: 'konto', konto: null, datei: null })
   expect(pauseWert({ an: 'yes', art: 'other' })).toEqual({ an: false, art: 'netz', konto: null, datei: null })
   expect(pauseWert(undefined)).toEqual({ an: false, art: 'netz', konto: null, datei: null })
+})
+
+// 2026-12-10 (Phil): ⇄ only where the user setting does not switch it off.
+test('⇄ shows unless env MAY_KIT_KONTOWECHSEL says aus or off', () => {
+  expect(kontoKnopfAn(undefined)).toBe(true)
+  expect(kontoKnopfAn({})).toBe(true)
+  expect(kontoKnopfAn({ MAY_KIT_KONTOWECHSEL: 'an' })).toBe(true)
+  expect(kontoKnopfAn({ MAY_KIT_KONTOWECHSEL: 'aus' })).toBe(false)
+  expect(kontoKnopfAn({ MAY_KIT_KONTOWECHSEL: ' Off ' })).toBe(false)
+  expect(kontoKnopfAn({ MAY_KIT_KONTOWECHSEL: 0 })).toBe(true)
 })

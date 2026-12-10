@@ -35,6 +35,9 @@ const vorher = atom({ plugin: 'may-kit-panel', key: 'vorher' } as const, null)
 const modus = atom({ plugin: 'may-kit-panel', key: 'modus' } as const, null)
 const modusQuelle = atom({ plugin: 'may-kit-panel', key: 'modusQuelle' } as const, 'rechner')
 const MODUS_KEY = 'modus'
+// Whether the row shows ⇄ (account-switch pause): not where the user setting `env.MAY_KIT_KONTOWECHSEL`
+// says `aus`/`off` — a machine without claude-switch has no use for it (Phil, 2026-12-10).
+const kontoKnopf = atom({ plugin: 'may-kit-panel', key: 'kontoKnopf' } as const, true)
 // Whether the repo has the release script, and whether a release the Live button sent still runs.
 const hatRelease = atom({ plugin: 'may-kit-panel', key: 'hatRelease' } as const, false)
 // Whether the repo has the session-lock hook (`.claude/hooks/sperren.mjs`), and whether this machine's
@@ -506,6 +509,12 @@ export const rechnerModus = (gespeichert: unknown, env: unknown): 'schnell' | 's
   return typeof e === 'string' ? modusAus(e) : 'sorgfaeltig'
 }
 
+/** Whether the row shows ⇄: yes unless the user setting `env.MAY_KIT_KONTOWECHSEL` says `aus`/`off` (2026-12-10). */
+export const kontoKnopfAn = (env: unknown): boolean => {
+  const e = (env as { MAY_KIT_KONTOWECHSEL?: unknown } | null | undefined)?.MAY_KIT_KONTOWECHSEL
+  return !(typeof e === 'string' && ['aus', 'off'].includes(e.trim().toLowerCase()))
+}
+
 /** The order the lightning button sends to switch the mode (CLAUDE.md: the session writes and commits it). */
 export const modusBefehl = (jetzt: 'schnell' | 'sorgfaeltig' | null, sprache: Sprache = 'en') =>
   jetzt === 'schnell' ? TEXTE[sprache].modusSorgfaeltig : TEXTE[sprache].modusSchnell
@@ -780,6 +789,8 @@ async function umgebungLesen($: Dollar) {
   const q: 'repo' | 'rechner' = repoModus !== null ? 'repo' : 'rechner'
   const m = repoModus ?? (await rechnerModusLesen($))
   if ((await read($, modusQuelle)) !== q) await update($, modusQuelle, () => q).catch(() => undefined)
+  const k = kontoKnopfAn(await envLesen($))
+  if ((await read($, kontoKnopf)) !== k) await update($, kontoKnopf, () => k).catch(() => undefined)
   const r = await $.fs.exists('scripts/merge.ps1').catch(() => false)
   const hs = await $.fs.exists('.claude/hooks/sperren.mjs').catch(() => false)
   const sa = await $.fs.read('.claude/sperren.local').then(t => schwerlastAusAus(String(t)), () => false)
@@ -1552,12 +1563,15 @@ async function weiterMachen($: Dollar, p: Pausiert, antwort?: string) {
 /** The machine's mode: the store's switch, else the user setting `env.MAY_KIT_WORKING_MODE`, else careful. */
 async function rechnerModusLesen($: Dollar): Promise<'schnell' | 'sorgfaeltig'> {
   const gespeichert = await $.store.get(MODUS_KEY).catch(() => undefined)
-  // a read by key answers the key's value; a host that answers the whole settings object is read the same way
-  const env = await $.settings.read({ key: 'env' }).then(
+  return rechnerModus(gespeichert, await envLesen($))
+}
+
+/** The user setting `env`; a read by key answers the key's value, a host that answers the whole settings object is read the same way. */
+async function envLesen($: Dollar): Promise<unknown> {
+  return $.settings.read({ key: 'env' }).then(
     w => (typeof w === 'object' && w !== null && 'env' in w ? (w as { env?: unknown }).env : w),
     () => undefined,
   )
-  return rechnerModus(gespeichert, env)
 }
 
 /** With the pause's poll: a switch pressed in another chat of this machine reaches this one's row. */
@@ -2057,6 +2071,8 @@ export const register: Register = on => {
     const pauseWertJetzt = (await read($, pause)) as boolean | PauseArt
     const pauseJetzt = pauseWertJetzt !== false
     const kontoPauseJetzt = pauseWertJetzt === 'konto'
+    // ⇄ left out where the setting switches it off; a running account-switch pause still shows it, so it can be lifted
+    const mitKonto = (await read($, kontoKnopf)) || kontoPauseJetzt
     const hintergrundJetzt = await read($, reviewHintergrund)
     const els = $.ui.resolve(e)
     const { Box, Text, Button } = els
@@ -2282,6 +2298,7 @@ export const register: Register = on => {
         (id !== 'live' || mitRelease) &&
         (id !== 'blitz' || modusJetzt !== null) &&
         (id !== 'schwer' || mitSperren) &&
+        (id !== 'konto' || mitKonto) &&
         (id !== 'zurueck' || zurueckZu !== null),
     )
     const hilfeUmschalten = () => {
@@ -2356,10 +2373,12 @@ export const register: Register = on => {
             onPress={pauseDruecken}
           />,
         )}
-        {mitTipp(
-          'konto',
-          <Button key="konto" label={KONTO} variant={kontoPauseJetzt ? 'primary' : 'secondary'} dimColor={!kontoPauseJetzt} onPress={kontoDruecken} />,
-        )}
+        {mitKonto
+          ? mitTipp(
+              'konto',
+              <Button key="konto" label={KONTO} variant={kontoPauseJetzt ? 'primary' : 'secondary'} dimColor={!kontoPauseJetzt} onPress={kontoDruecken} />,
+            )
+          : null}
         {mitRelease
           ? mitTipp(
               'live',

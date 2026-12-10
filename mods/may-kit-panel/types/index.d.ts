@@ -58,6 +58,8 @@ declare module 'claude-code' {
       modus: 'schnell' | 'sorgfaeltig' | null
       /** Where `modus` comes from: the repo's file, or this machine's switch (since 2026-12-06). */
       modusQuelle: 'repo' | 'rechner'
+      /** False where the user setting `env.MAY_KIT_KONTOWECHSEL` is `aus`/`off`: the row leaves out ⇄ (Phil, 2026-12-10). */
+      kontoKnopf: boolean
       /** Whether the repo has `scripts/merge.ps1`: only then the row shows the Live button. */
       hatRelease: boolean
       /** Whether the repo has the session-lock hook `.claude/hooks/sperren.mjs`: only then the row shows the heavy-load button. */
