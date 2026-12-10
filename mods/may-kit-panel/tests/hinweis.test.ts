@@ -43,6 +43,13 @@ import {
   hinweisArt,
   protokollNeu,
   PROTOKOLL_MAX,
+  reviewInfo,
+  startetParallelReview,
+  andereAgenten,
+  hintergrundVorbei,
+  reviewerFestlegen,
+  nachParallelStart,
+  pauseWert,
 } from '../hooks/register'
 
 const REVIEW = [
@@ -84,8 +91,8 @@ const COMPACT_DE = [
   '```',
 ].join('\n')
 
-const ORDER_EN = 'Start review: commits 3f2a1b9 7c0d4e2, subagent Opus/xhigh. Fix findings in your files, test, commit.'
-const ORDER_DE = 'Review starten: Commits 3f2a1b9 7c0d4e2, Subagent Opus/xhigh. Befunde in deinen Dateien beheben, testen, committen.'
+const ORDER_EN = 'Start review: commits 3f2a1b9 7c0d4e2, subagent Opus/xhigh. Findings per CLAUDE.md §5: fix Low/Medium in your files, test, commit; write Critical/High into the plan and escalate, on Opus decide yourself.'
+const ORDER_DE = 'Review starten: Commits 3f2a1b9 7c0d4e2, Subagent Opus/xhigh. Befunde nach CLAUDE.md §5: Low/Medium in deinen Dateien beheben, testen, committen; Critical/High in den Plan schreiben und eskalieren, auf Opus selbst entscheiden.'
 
 test('the panel speaks German only when the language setting says so', async () => {
   for (const wert of ['german', 'German', 'deutsch', 'de', 'de-DE']) expect(spracheAus(wert)).toBe('de')
@@ -734,18 +741,19 @@ test('auto mode: a Next hint is carried out, unless the answer asks the person s
 })
 
 // Review 2026-11-17 (P4): every turn's end on the switched model went back up, the next answer down
-// again, compacting each time.
-test('auto mode: the model goes back up only where a stage ends, and not while a subagent works', () => {
+// again, compacting each time. Since 2026-12-10 not even at a stage's end: review and compaction run on
+// the model the session has; only an escalation goes back up.
+test('auto mode: review and compaction stay on the session\'s model, a plain turn changes nothing', () => {
   const antwort = `${REVIEW}\n${COMPACT}`
   const plan = autoSchritte(lage(antwort, { vorher: VORHER }))
-  expect(plan.schritte.map(s => s.art)).toEqual(['zurueck', 'review'])
-  expect(plan.schritte[1]).toMatchObject({ befehl: ORDER_EN })
-  expect(autoSchritte(lage(COMPACT, { vorher: VORHER })).schritte.map(s => s.art)).toEqual(['zurueck', 'compact'])
+  expect(plan.schritte.map(s => s.art)).toEqual(['review'])
+  expect(plan.schritte[0]).toMatchObject({ befehl: ORDER_EN })
+  expect(autoSchritte(lage(COMPACT, { vorher: VORHER })).schritte.map(s => s.art)).toEqual(['compact'])
   // a question in between, a report on a run in the background, a plain result: the work stays where it is
   expect(autoSchritte(lage('Stage 4 is in.', { vorher: VORHER }))).toEqual({ schritte: [], wartet: null })
   expect(autoSchritte(lage('Which column did you mean?', { vorher: VORHER }))).toEqual({ schritte: [], wartet: null })
   expect(autoSchritte(lage('The tests run in the background.', { vorher: VORHER, agentenLaufen: true })).schritte).toEqual([])
-  // a subagent of the turn still works: the review starts, the model stays
+  // a subagent of the turn still works: the review starts all the same
   expect(autoSchritte(lage(antwort, { vorher: VORHER, agentenLaufen: true })).schritte.map(s => s.art)).toEqual(['review'])
   expect(autoSchritte(lage('Stage 4 is in.')).schritte).toEqual([])
 })
@@ -757,12 +765,9 @@ test('auto mode: a compact hint compacts and goes on; with a question it compact
   // an Open point that asks nothing does not block the compaction
   expect(autoSchritte(lage(`${COMPACT}\n\n**Open:** device test pending.`)).schritte.map(s => s.art)).toEqual(['compact'])
   expect(autoSchritte(lage(`**Open:** Shall I push?\n\n${COMPACT}`))).toEqual({ schritte: [{ art: 'compact', befehl: COMPACT_BEFEHL, weiter: false }], wartet: null })
-  // the way back up comes first, as without the question
+  // no way back up at a compact hint, with or without the question
   expect(autoSchritte(lage(`**Open:** Shall I push?\n\n${COMPACT}`, { vorher: VORHER }))).toEqual({
-    schritte: [
-      { art: 'zurueck', auf: VORHER },
-      { art: 'compact', befehl: COMPACT_BEFEHL, weiter: false },
-    ],
+    schritte: [{ art: 'compact', befehl: COMPACT_BEFEHL, weiter: false }],
     wartet: null,
   })
   // a Next hint with a question stays held: the plan approval is the person's
@@ -799,6 +804,10 @@ test('auto mode: an escalation goes back up with an order; on the stronger model
   expect(autoSchritte(lage(eskalation, { agentenLaufen: true }))).toEqual({ schritte: [], wartet: null })
   expect(autoSchritte(lage(eskalation, { vorher: VORHER })).schritte.map(s => s.art)).toEqual(['zurueck', 'eskalation'])
   expect(autoSchritte(lage(eskalation)).schritte).toEqual([])
+  // M1 (review 2026-12-10): a Next hint beside the escalation does not turn it into an order to implement
+  const mitNext = `${eskalation}\n\n${WEITER}`
+  expect(autoSchritte(lage(mitNext, { vorher: VORHER })).schritte.map(s => s.art)).toEqual(['zurueck', 'eskalation'])
+  expect(autoSchritte(lage(mitNext)).schritte).toEqual([])
 })
 
 // What the chain runs on: the switch attrappe, with commands and compactions that can fail, a clock
@@ -844,9 +853,17 @@ function autoAttrappe(opts: { modellFehler?: string; compactFehler?: string[]; v
 test('auto mode: the steps run as their buttons do, in order', async () => {
   autoNeu()
   const a = wechselAttrappe({ mitEffort: true })
+  // the review starts on the model the chat has, with no way back up (2026-12-10)
   await autoAusfuehren(a.$, autoSchritte(lage(`${REVIEW}\n${COMPACT}`, { vorher: VORHER })))
-  expect(a.schritte).toEqual([{ command: 'model', args: 'claude-fable-5-2' }, { command: 'effort', args: 'high' }, { submit: ORDER_EN }])
-  expect(a.toasts).toEqual(['Back to Fable high', 'Auto: starting the review'])
+  expect(a.schritte).toEqual([{ submit: ORDER_EN }])
+  expect(a.toasts).toEqual(['Auto: starting the review'])
+
+  // an escalation goes back up first, then sends its order
+  const e = wechselAttrappe({ mitEffort: true })
+  await autoAusfuehren(e.$, autoSchritte(lage('OPUS ESCALATION RECOMMENDED\n- Problem: x', { vorher: VORHER })))
+  expect(e.schritte.slice(0, 2)).toEqual([{ command: 'model', args: 'claude-fable-5-2' }, { command: 'effort', args: 'high' }])
+  expect(e.schritte[2]).toHaveProperty('submit')
+  expect(e.toasts[0]).toBe('Back to Fable high')
 
   const c = wechselAttrappe({ mitEffort: true })
   await autoAusfuehren(c.$, autoSchritte(lage(COMPACT)))
@@ -864,12 +881,9 @@ test('auto mode: the steps run as their buttons do, in order', async () => {
 test('auto mode: when the way back up fails, nothing follows', async () => {
   autoNeu()
   const a = autoAttrappe({ modellFehler: 'unknown model' })
-  await autoAusfuehren(a.$, autoSchritte(lage(`${REVIEW}\n${COMPACT}`, { vorher: VORHER })))
+  await autoAusfuehren(a.$, autoSchritte(lage('OPUS ESCALATION RECOMMENDED\n- Problem: x', { vorher: VORHER })))
   expect(a.schritte).toEqual([{ command: 'model', args: 'claude-fable-5-2' }])
   expect(a.toasts).toEqual(['Not restored: unknown model'])
-  const c = autoAttrappe({ modellFehler: 'unknown model' })
-  await autoAusfuehren(c.$, autoSchritte(lage(COMPACT, { vorher: VORHER })))
-  expect(c.schritte).toEqual([{ command: 'model', args: 'claude-fable-5-2' }])
 })
 
 // Review 2026-11-17 (P1, P9): "Stop" typed into the turn was followed by the switch and the order;
@@ -1125,4 +1139,106 @@ test('the prompt line names fast mode and where it comes from, careful goes unna
   expect(kontextZeile({ modell: 'sonnet', effort: 'high' }, null)).toBe(ohne)
   expect(kontextZeile({ modell: 'sonnet', effort: 'high' }, 'rechner')).toBe(`${ohne} Working mode fast (this machine).`)
   expect(kontextZeile({ modell: 'sonnet', effort: 'high' }, 'repo')).toBe(`${ohne} Working mode fast (repo).`)
+})
+
+// 2026-12-09: "Parallel: Yes" in the block runs the review in the background while the next stage goes on.
+const PARALLEL = REVIEW.replace('- Commits:', '- Parallel: Yes\n- Commits:')
+const ORDER_PARALLEL_EN =
+  'Start review (parallel): commits 3f2a1b9 7c0d4e2, subagent Opus/xhigh, in the background. Do not wait for it, end the turn with one line. When the result comes: findings per CLAUDE.md §5: fix Low/Medium in your files and commit them separately; write Critical/High into the plan and escalate, on Opus decide yourself.'
+const ORDER_PARALLEL_DE =
+  'Review starten (parallel): Commits 3f2a1b9 7c0d4e2, Subagent Opus/xhigh, im Hintergrund. Warte nicht darauf, beende die Runde mit einer Zeile. Kommt das Ergebnis: Befunde nach CLAUDE.md §5: Low/Medium in deinen Dateien beheben und getrennt committen; Critical/High in den Plan schreiben und eskalieren, auf Opus selbst entscheiden.'
+
+test('parallel review: the field decides the order; without it, or with No, everything stays as in 0.7.0', () => {
+  expect(reviewInfo(PARALLEL)).toEqual({ shas: ['3f2a1b9', '7c0d4e2'], modell: 'Opus', effort: 'xhigh', parallel: true })
+  expect(reviewAus(PARALLEL)).toBe(ORDER_PARALLEL_EN)
+  expect(reviewAus(PARALLEL, 'de')).toBe(ORDER_PARALLEL_DE)
+  expect(reviewAus(REVIEW_DE.replace('- Commits:', '- Parallel: Ja\n- Commits:'), 'de')).toBe(ORDER_PARALLEL_DE)
+  expect(reviewInfo(REVIEW)?.parallel).toBe(false)
+  expect(reviewAus(REVIEW.replace('- Commits:', '- Parallel: No\n- Commits:'))).toBe(ORDER_EN)
+  // the word in prose is no field
+  expect(reviewAus(REVIEW.replace('- Reasoning: Art. 18', '- Reasoning: Parallel: Yes would not fit here'))).toBe(ORDER_EN)
+  // the row: the flag only where the block says so, the old state object otherwise
+  expect(nachAntwort(null, PARALLEL)).toEqual({ phase: 'review', reviewBefehl: ORDER_PARALLEL_EN, compactBefehl: null, reviewErledigt: false, parallel: true })
+  expect(nachAntwort(null, REVIEW)).toEqual({ phase: 'review', reviewBefehl: ORDER_EN, compactBefehl: null, reviewErledigt: false })
+  // both orders count as the review's start; only the one says background
+  expect(startetReview(ORDER_PARALLEL_EN)).toBe(true)
+  expect(startetReview(ORDER_PARALLEL_DE)).toBe(true)
+  expect(startetParallelReview(ORDER_PARALLEL_EN)).toBe(true)
+  expect(startetParallelReview(ORDER_PARALLEL_DE)).toBe(true)
+  expect(startetParallelReview(ORDER_EN)).toBe(false)
+})
+
+test('parallel review: its start moves the row on to the compaction; its result later is no cut point', () => {
+  const stand = nachAntwort(null, `${PARALLEL}\n${COMPACT}`)!
+  expect(nachParallelStart(stand)).toEqual({ ...stand, phase: 'compact', reviewErledigt: false })
+  expect(nachParallelStart({ ...stand, compactBefehl: null })).toBe(null)
+  const tabelle = '| Finding | Result |\n|---|---|\n| M1 | fixed |'
+  // the compaction is still due, or already ran: the table changes nothing
+  expect(nachAntwort(nachParallelStart(stand), tabelle)).toEqual(nachParallelStart(stand))
+  expect(nachAntwort(null, tabelle)).toBe(null)
+  // only a compact hint of its own answer makes compact due
+  expect(nachAntwort(null, `${tabelle}\n\n${COMPACT}`)?.phase).toBe('compact')
+  // a turn of the next stage carries no hint: nothing to do
+  expect(autoSchritte(lage(tabelle)).schritte).toEqual([])
+})
+
+test('parallel review in auto mode: review and compaction in one chain, on the session\'s model', () => {
+  const antwort = `${PARALLEL}\n${COMPACT}`
+  const plan = autoSchritte(lage(antwort))
+  expect(plan.wartet).toBe(null)
+  expect(plan.schritte.map(s => s.art)).toEqual(['review', 'compact'])
+  expect(plan.schritte[1]).toEqual({ art: 'compact', befehl: COMPACT_BEFEHL, weiter: true })
+  expect(autoSchritte(lage(antwort, { vorher: VORHER })).schritte.map(s => s.art)).toEqual(['review', 'compact'])
+  // a question: compacted, but no order to go on
+  expect(autoSchritte(lage(`**Open:** Shall I push?\n\n${antwort}`)).schritte[1]).toEqual({ art: 'compact', befehl: COMPACT_BEFEHL, weiter: false })
+  // without a compact hint the review alone; without the field the compaction waits for the result, as before
+  expect(autoSchritte(lage(PARALLEL)).schritte.map(s => s.art)).toEqual(['review'])
+  expect(autoSchritte(lage(`${REVIEW}\n${COMPACT}`)).schritte.map(s => s.art)).toEqual(['review'])
+})
+
+test('parallel review: the reviewer is what its own turn started; any other agent still holds the chain', () => {
+  // its own turn still runs: one new agent is taken for the reviewer, one that ran before never
+  const start = { befehl: 'x', seit: 1, vorher: ['x1'] }
+  expect(andereAgenten([], start)).toBe(false)
+  expect(andereAgenten(['r1'], start)).toBe(false)
+  expect(andereAgenten(['x1', 'r1'], start)).toBe(true)
+  expect(andereAgenten(['r1', 'r2'], start)).toBe(true)
+  // its turn ended: the agents it started are the reviewer (review 2026-12-09, M4)
+  const fest = reviewerFestlegen(start, ['x1', 'r1'])
+  expect(fest.reviewer).toEqual(['r1'])
+  expect(reviewerFestlegen(fest, ['x1', 'r1', 'y'])).toBe(fest)
+  expect(andereAgenten(['r1'], fest)).toBe(false)
+  expect(andereAgenten(['r1', 'x1'], fest)).toBe(true)
+  // the reviewer finished before its notification was read, another agent runs: that one holds
+  expect(andereAgenten(['y'], fest)).toBe(true)
+  expect(andereAgenten(['a'], null)).toBe(true)
+  expect(andereAgenten([], null)).toBe(false)
+  // over: its table, its reviewer gone, or none started
+  expect(hintergrundVorbei('| Finding | Result |\n|---|---|', ['r1'], fest)).toBe(true)
+  expect(hintergrundVorbei('Stage 5 goes on.', ['y'], fest)).toBe(true)
+  expect(hintergrundVorbei('Stage 5 goes on.', ['r1', 'y'], fest)).toBe(false)
+  expect(hintergrundVorbei('One line.', ['x1'], reviewerFestlegen(start, ['x1']))).toBe(true)
+  expect(hintergrundVorbei('One line.', [], start)).toBe(true)
+  // with the reviewer excepted a Next hint and the compaction go on, as without any agent
+  expect(autoSchritte(lage(WEITER, { agentenLaufen: andereAgenten(['r1'], fest) })).schritte.map(s => s.art)).toEqual(['modell'])
+  expect(autoSchritte(lage(COMPACT, { agentenLaufen: andereAgenten(['r1'], fest), vorher: VORHER })).schritte.map(s => s.art)).toEqual(['compact'])
+  expect(autoSchritte(lage(COMPACT, { agentenLaufen: andereAgenten(['r1', 'y'], fest) })).wartet).toBe('agenten')
+  // M2: another agent at work when the recommendation comes: the review starts, the compaction waits
+  expect(autoSchritte(lage(`${PARALLEL}\n${COMPACT}`, { agentenLaufen: true }))).toEqual({
+    schritte: [{ art: 'review', stand: nachAntwort(null, `${PARALLEL}\n${COMPACT}`), befehl: ORDER_PARALLEL_EN }],
+    wartet: 'agenten',
+  })
+})
+
+test('parallel review: the field counts inside the block only', () => {
+  expect(reviewInfo(`Parallel: Yes, stage 5 could run beside it.\n\n${REVIEW.replace('- Commits:', '- Parallel: No\n- Commits:')}`)?.parallel).toBe(false)
+  expect(reviewInfo(`${REVIEW}\n\n- Parallel: Yes`)?.parallel).toBe(false)
+})
+
+test('the pause switch: kind and account read from the store; a value of an older panel is a pause for the internet', () => {
+  expect(pauseWert({ an: true, seit: 1 })).toEqual({ an: true, art: 'netz', konto: null, datei: null })
+  expect(pauseWert({ an: true, seit: 1, art: 'konto', konto: ' c\n', datei: 'C:/u/.claude-accounts/current' })).toEqual({ an: true, art: 'konto', konto: 'c', datei: 'C:/u/.claude-accounts/current' })
+  expect(pauseWert({ an: true, art: 'konto', konto: '  ' })).toEqual({ an: true, art: 'konto', konto: null, datei: null })
+  expect(pauseWert({ an: 'yes', art: 'other' })).toEqual({ an: false, art: 'netz', konto: null, datei: null })
+  expect(pauseWert(undefined)).toEqual({ an: false, art: 'netz', konto: null, datei: null })
 })

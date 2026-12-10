@@ -10,7 +10,7 @@ const BAND = {
   props: { hasSurvey: false, isWorking: false, maxRows: 3, bodyColumns: 80, scroll: { offset: 0, bodyRows: 3 } },
 } as const
 
-const ORDER = 'Start review: commits 3f2a1b9, subagent Opus/high. Fix findings in your files, test, commit.'
+const ORDER = 'Start review: commits 3f2a1b9, subagent Opus/high. Findings per CLAUDE.md §5: fix Low/Medium in your files, test, commit; write Critical/High into the plan and escalate, on Opus decide yourself.'
 
 // Without a `language` setting the panel speaks English.
 test('the row shows Model + Effort, Review and Compact, on every surface', async ($, on) => {
@@ -42,7 +42,7 @@ test('a press while Claude works sends nothing; once idle, one press sends the o
   // The plugin's state, held beneath it in memory, seeded with a recommended review.
   const mem = new Map<string, { value: unknown; version: number }>([
     // stored under the atom's shape tag, as the mod writes it
-    ['hinweis', { value: { shape: 'hinweis-2', value: { phase: 'review', reviewBefehl: ORDER, compactBefehl: null, reviewErledigt: false } }, version: 1 }],
+    ['hinweis', { value: { shape: 'hinweis-3', value: { phase: 'review', reviewBefehl: ORDER, compactBefehl: null, reviewErledigt: false } }, version: 1 }],
     ['komprimiert', { value: false, version: 1 }],
   ])
   // A seeded key answers until the mod first writes it; from then on the test host's memory does.
@@ -87,7 +87,7 @@ test('two quick presses on Review send the order once', async ($, on) => {
   })
   on('ui.toast', () => ({ value: undefined }) as never)
   const mem = new Map<string, { value: unknown; version: number }>([
-    ['hinweis', { value: { shape: 'hinweis-2', value: { phase: 'review', reviewBefehl: ORDER, compactBefehl: null, reviewErledigt: false } }, version: 1 }],
+    ['hinweis', { value: { shape: 'hinweis-3', value: { phase: 'review', reviewBefehl: ORDER, compactBefehl: null, reviewErledigt: false } }, version: 1 }],
   ])
   on('state.get', (_, e, next) => (mem.has(e.key) ? ({ value: mem.get(e.key) } as never) : next(e)))
   on('state.set', (_, e, next) => {
@@ -135,7 +135,7 @@ test('Compact compacts even while a review is due', async ($, on) => {
   })
   on('ui.toast', () => ({ value: undefined }) as never)
   const mem = new Map<string, { value: unknown; version: number }>([
-    ['hinweis', { value: { shape: 'hinweis-2', value: { phase: 'review', reviewBefehl: ORDER, compactBefehl: null, reviewErledigt: false } }, version: 1 }],
+    ['hinweis', { value: { shape: 'hinweis-3', value: { phase: 'review', reviewBefehl: ORDER, compactBefehl: null, reviewErledigt: false } }, version: 1 }],
   ])
   on('state.get', (_, e, next) => (mem.has(e.key) ? ({ value: mem.get(e.key) } as never) : next(e)))
   on('state.set', (_, e, next) => {
@@ -163,7 +163,7 @@ test('a second press on the spinner right after the start keeps the review runni
   })
   on('ui.toast', () => ({ value: undefined }) as never)
   const mem = new Map<string, { value: unknown; version: number }>([
-    ['hinweis', { value: { shape: 'hinweis-2', value: { phase: 'review', reviewBefehl: ORDER, compactBefehl: null, reviewErledigt: false } }, version: 1 }],
+    ['hinweis', { value: { shape: 'hinweis-3', value: { phase: 'review', reviewBefehl: ORDER, compactBefehl: null, reviewErledigt: false } }, version: 1 }],
   ])
   on('state.get', (_, e, next) => (mem.has(e.key) ? ({ value: mem.get(e.key) } as never) : next(e)))
   on('state.set', (_, e, next) => {
@@ -428,7 +428,7 @@ test('the prompt line follows /effort and the live model, skips notifications an
 const AUTO_ANTWORT = ['Stage done.', '```', 'REVIEW RECOMMENDATION', '- Opus review recommended: Yes', '- Model / Effort: Opus / high', '- Commits: 3f2a1b9', '```'].join('\n')
 const PAUSE_AUFTRAG =
   'Pause: I have to break off, the internet may be gone shortly. Start no new step. Only bring the change under way into a clean state, commit your own finished changes (`git commit --only`) or note the state in the plan, and end the turn with one line of state.'
-const FORTSETZEN = 'Pause over. Carry on where you left off.'
+const FORTSETZEN = 'Pause over. Carry on where you left off. If a review was cut off, start it again for the commits not yet reviewed.'
 
 function autoBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an: boolean) {
   const vomPlugin: string[] = []
@@ -905,4 +905,383 @@ test('without a repo file the lightning switches the machine mode in the store',
   await ui.unmount()
   await $.prompt.submit({ text: 'go', wait: false, origin: { kind: 'composer' } } as never)
   expect(gesehen.at(-1)?.find(c => c.startsWith('may-kit:'))?.endsWith('Working mode fast (this machine).')).toBe(true)
+})
+
+// 2026-12-09: a review with "Parallel: Yes" runs in the background; compaction and the next stage go on.
+const PARALLEL_ANTWORT = [
+  'Stage 4 committed.',
+  '```',
+  'REVIEW RECOMMENDATION',
+  '- Opus review recommended: Yes',
+  '- Model / Effort: Opus / high',
+  '- Parallel: Yes',
+  '- Commits: 3f2a1b9',
+  '```',
+  '',
+  '**Compact now:** stage 4 done, state in the plan.',
+  '',
+  '```',
+  '/compact Stage 5; basis docs/plans/x.md',
+  '```',
+].join('\n')
+const ORDER_PARALLEL =
+  'Start review (parallel): commits 3f2a1b9, subagent Opus/high, in the background. Do not wait for it, end the turn with one line. When the result comes: findings per CLAUDE.md §5: fix Low/Medium in your files and commit them separately; write Critical/High into the plan and escalate, on Opus decide yourself.'
+const WEITER_AUFTRAG = 'Compacted. Continue with the next section.'
+
+test('auto mode, review in the background: the review, the compaction once its turn ended, the order to go on; its result compacts nothing', async ($, on) => {
+  const b = autoBuehne($, on, true)
+  // answered here: beside the stage's transcript stand-in the kit cannot compact
+  let verdichtet = 0
+  on('session.compact', () => (verdichtet++, { messages: [{ role: 'user', text: 'Summary of the stage.', toolUses: [] }] }) as never)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  b.antwortSetzen(PARALLEL_ANTWORT)
+  await b.person('go')
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.vomPlugin).toEqual([ORDER_PARALLEL])
+  // not while the review's own turn runs
+  expect(verdichtet).toBe(0)
+  const waehrend = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await waehrend.find({ key: 'review' }))?.props.label).toBe('Review in background')
+  expect((await waehrend.find({ key: 'compact' }))?.props.variant).toBe('primary')
+  await waehrend.unmount()
+
+  // the review's turn starts the reviewer and ends with one line; the reviewer runs on
+  b.agentenSetzen([{ id: 'r1', description: 'review', type: 'general-purpose', status: 'running' }])
+  b.antwortSetzen('The review runs in the background.')
+  await b.beginn('t2', ORDER_PARALLEL)
+  await b.ende('t2')
+  await b.warten()
+  await b.warten()
+  expect(verdichtet).toBe(1)
+  expect(b.vomPlugin).toEqual([ORDER_PARALLEL, WEITER_AUFTRAG])
+  const danach = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await danach.find({ key: 'review' }))?.props.label).toBe('Review in background')
+  await danach.unmount()
+
+  // a stage's compact hint while the reviewer still works: compacted all the same (only the reviewer runs)
+  b.antwortSetzen('Stage 5 half done.\n\n**Compact now:** stage 5a done.\n\n```\n/compact Stage 5b\n```')
+  await b.beginn('t3', WEITER_AUFTRAG)
+  await b.ende('t3')
+  await b.warten()
+  expect(verdichtet).toBe(2)
+
+  // the result: the table, no subagent left; no compaction of its own, the spinner goes
+  b.agentenSetzen([])
+  b.antwortSetzen('| Finding | Result |\n|---|---|\n| M1 lock not renewed | fixed |')
+  const vorher = b.vomPlugin.length
+  await b.beginn('t4', 'Background task finished')
+  await b.ende('t4')
+  await b.warten()
+  expect(verdichtet).toBe(2)
+  expect(b.vomPlugin.length).toBe(vorher)
+  const ende = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await ende.find({ key: 'review' }))?.props.label).toBe('Review')
+  await ende.unmount()
+})
+
+test('review in the background, by hand: the press starts it, Compact stays free, a click on the spinner ticks it off', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  // answered here: beside the stage's transcript stand-in the kit cannot compact
+  let verdichtet = 0
+  on('session.compact', () => (verdichtet++, { messages: [{ role: 'user', text: 'Summary of the stage.', toolUses: [] }] }) as never)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  b.antwortSetzen(PARALLEL_ANTWORT)
+  await b.person('go')
+  await b.beginn('t1')
+  await b.ende('t1')
+  const zeile = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await zeile.press({ key: 'review' })
+  await zeile.unmount()
+  expect(b.vomPlugin).toEqual([ORDER_PARALLEL])
+  b.agentenSetzen([{ id: 'r1', description: 'review', type: 'general-purpose', status: 'running' }])
+  const laeuft = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await laeuft.find({ key: 'review' }))?.props.label).toBe('Review in background')
+  await laeuft.press({ key: 'compact' })
+  await laeuft.unmount()
+  expect(b.toasts.join()).not.toContain('The review is still running')
+  await b.warten()
+  expect(verdichtet).toBe(1)
+  const nochmal = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await nochmal.press({ key: 'review' })
+  await nochmal.unmount()
+  const ab = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await ab.find({ key: 'review' }))?.props.label).toBe('Review')
+  await ab.unmount()
+})
+
+// 2026-12-09, account-switch pause: claude-switch writes the active account to ~/.claude-accounts/current.
+const KONTO_AUFTRAG =
+  'Pause for an account switch: the Claude account changes shortly. Your thinking from this session is gone afterwards; only the chat and the files stay. Start no new step. Bring the change under way into a clean state and commit your own finished changes (`git commit --only`). Then write under the heading "State before account switch" into the plan file, or without a plan file as your answer: what is done, what you were at, your hypotheses with their reasons, discarded paths with the reason, open decisions, the next concrete step. End the turn with one line of state and where the note is.'
+const KONTO_FORTSETZEN =
+  'Account switched, pause over. Your earlier thinking is gone: first read your note "State before account switch" (plan file or your last answer), then carry on from there. If a review was cut off, start it again for the commits not yet reviewed.'
+
+function kontoDatei(on: Parameters<TestBody>[1], start: string | null) {
+  let konto = start
+  const pfad = (p: string) => p.split(String.fromCharCode(92)).join('/')
+  on('env.get', (_, e) => ({ value: e.name === 'USERPROFILE' && konto !== null ? 'C:\\Users\\x' : undefined }) as never)
+  on('fs.read', (_, e, next) => (pfad(e.path) === 'C:/Users/x/.claude-accounts/current' ? ({ value: `${konto}\n` } as never) : next(e)))
+  return { setzen: (k: string) => void (konto = k) }
+}
+
+test('account-switch pause: ⇄ stops the running turn with the note order; claude-switch lifts it, the chat reads its note first', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  const datei = kontoDatei(on, 'a')
+  on('tool.call', () => ({ result: 'ran' }) as never)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.person('go')
+  await b.beginn('t1')
+  const aus = await $.ui.mount({ ...BAND, surface: 'vscode', props: { ...BAND.props, isWorking: true } })
+  expect((await aus.find({ key: 'konto' }))?.props.label).toBe('⇄')
+  expect((await aus.find({ key: 'konto' }))?.props.variant).toBe('secondary')
+  await aus.press({ key: 'konto' })
+  await aus.unmount()
+  expect(b.speicher.get('pause')).toMatchObject({ an: true, art: 'konto', konto: 'a' })
+  expect(b.toasts.join()).toContain('Account-switch pause: sessions secure their thinking')
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([KONTO_AUFTRAG])
+  // its subagents get the account-switch words; a notification gets its line
+  b.agentenSetzen([{ id: 'a1', description: 'tests', type: 'general-purpose', status: 'running' }])
+  expect(JSON.stringify(await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a1' } as never))).toContain('may-kit: PAUSE (account switch)')
+  await $.prompt.submit({ text: 'Background task finished', wait: false, isMeta: true, turnId: 't1', origin: { kind: 'task-notification' } } as never)
+  expect(b.eingang.at(-1)?.context?.[0]).toContain('may-kit: PAUSE (account switch) is on.')
+  b.agentenSetzen([])
+  const an = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await an.find({ key: 'konto' }))?.props.variant).toBe('primary')
+  expect((await an.find({ key: 'pause' }))?.props.label).toBe('▶ Resume')
+  await an.unmount()
+  b.antwortSetzen('State: stage 3 half done, note "State before account switch" in docs/plans/x.md.')
+  await b.ende('t1')
+  // the same account: the pause holds
+  await b.pollen()
+  await b.pollen()
+  expect(b.speicher.get('pause')).toMatchObject({ an: true })
+  expect(b.vomPlugin).toEqual([KONTO_AUFTRAG])
+  // claude-switch has run
+  datei.setzen('b')
+  await b.pollen()
+  await b.pollen()
+  expect(b.speicher.get('pause')).toMatchObject({ an: false })
+  expect(b.toasts.join()).toContain('Account switched (→ b): pause lifted')
+  expect(b.vomPlugin).toEqual([KONTO_AUFTRAG, KONTO_FORTSETZEN])
+})
+
+test('account-switch pause: ⇄ during a pause for the internet turns it into one, without a second order', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  const datei = kontoDatei(on, 'a')
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.person('go')
+  await b.beginn('t1')
+  b.pauseSetzen(true)
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG])
+  const zeile = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await zeile.find({ key: 'konto' }))?.props.variant).toBe('secondary')
+  await zeile.press({ key: 'konto' })
+  await zeile.unmount()
+  expect(b.speicher.get('pause')).toMatchObject({ an: true, art: 'konto', konto: 'a' })
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG])
+  b.antwortSetzen('State: committed.')
+  await b.ende('t1')
+  datei.setzen('b')
+  await b.pollen()
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG, KONTO_FORTSETZEN])
+})
+
+test('account-switch pause: an unreadable account file still pauses, and only a press lifts it', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  kontoDatei(on, null)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  const aus = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await aus.press({ key: 'konto' })
+  await aus.unmount()
+  expect(b.speicher.get('pause')).toEqual({ an: true, seit: expect.any(Number), art: 'konto' })
+  expect(b.toasts.join()).toContain('the account file is not readable')
+  await b.pollen()
+  await b.pollen()
+  expect(b.speicher.get('pause')).toMatchObject({ an: true })
+  const an = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await an.find({ key: 'konto' }))?.props.variant).toBe('primary')
+  await an.press({ key: 'konto' })
+  await an.unmount()
+  expect(b.speicher.get('pause')).toMatchObject({ an: false, art: 'konto' })
+})
+
+// Review 2026-12-09 of e803c5c: the findings, each as a test of the fixed behaviour.
+const ZUSAMMENFASSUNG = { messages: [{ role: 'user', text: 'Summary of the stage.', toolUses: [] }] }
+
+test('review in the background (M1): an interrupted review turn ends the chain: nothing compacted, no order', async ($, on) => {
+  const b = autoBuehne($, on, true)
+  let verdichtet = 0
+  on('session.compact', () => (verdichtet++, ZUSAMMENFASSUNG) as never)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  b.antwortSetzen(PARALLEL_ANTWORT)
+  await b.person('go')
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  await b.beginn('t2', ORDER_PARALLEL)
+  await b.ende('t2', { reason: 'interrupt', isAborted: true })
+  await b.warten()
+  await b.warten()
+  expect(verdichtet).toBe(0)
+  expect(b.vomPlugin).toEqual([ORDER_PARALLEL])
+  expect(b.toasts.join()).toContain('the turn did not end with an answer')
+})
+
+test('review in the background (M2): another subagent at work holds the compaction, before and after the review turn', async ($, on) => {
+  const b = autoBuehne($, on, true)
+  let verdichtet = 0
+  on('session.compact', () => (verdichtet++, ZUSAMMENFASSUNG) as never)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  const lang = { id: 'x', description: 'long tests', type: 'general-purpose', status: 'running' }
+  const reviewer = { id: 'r1', description: 'review', type: 'general-purpose', status: 'running' }
+  // already at the recommendation: the review starts, the compaction is held back and said so
+  b.agentenSetzen([lang])
+  b.antwortSetzen(PARALLEL_ANTWORT)
+  await b.person('go')
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.vomPlugin).toEqual([ORDER_PARALLEL])
+  expect(b.toasts.join()).toContain('Auto skips this step: a subagent is still at work')
+  b.agentenSetzen([lang, reviewer])
+  b.antwortSetzen('The review runs in the background.')
+  await b.beginn('t2', ORDER_PARALLEL)
+  await b.ende('t2')
+  await b.warten()
+  await b.warten()
+  expect(verdichtet).toBe(0)
+  // once the long run is done the row's Compact button is there to press; nothing ran by itself meanwhile
+  b.agentenSetzen([reviewer])
+  await b.warten()
+  expect(verdichtet).toBe(0)
+})
+
+test('review in the background (M3): a new recommendation beside it shows the Review button, not the spinner', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  b.antwortSetzen(PARALLEL_ANTWORT)
+  await b.person('go')
+  await b.beginn('t1')
+  await b.ende('t1')
+  const z = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await z.press({ key: 'review' })
+  await z.unmount()
+  b.agentenSetzen([{ id: 'r1', description: 'review', type: 'general-purpose', status: 'running' }])
+  b.antwortSetzen('The review runs in the background.')
+  await b.beginn('t2', ORDER_PARALLEL)
+  await b.ende('t2')
+  b.antwortSetzen('Stage 5 done.\n```\nREVIEW RECOMMENDATION\n- Opus review recommended: Yes\n- Model / Effort: Opus / high\n- Commits: abcdef1\n```')
+  await b.person('stage 5')
+  await b.beginn('t5')
+  await b.ende('t5')
+  const z2 = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await z2.find({ key: 'review' }))?.props.label).toBe('Review')
+  expect((await z2.find({ key: 'review' }))?.props.variant).toBe('primary')
+  await z2.unmount()
+})
+
+test('review in the background (L1): the second press of the double click that started it does not tick it off', async ($, on) => {
+  let freigeben = () => {}
+  const tor = new Promise<void>(r => (freigeben = r))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', async (_, e) => {
+    await tor
+    return { text: e.text }
+  })
+  on('ui.toast', () => ({ value: undefined }) as never)
+  const mem = new Map<string, { value: unknown; version: number }>([
+    ['hinweis', { value: { shape: 'hinweis-3', value: { phase: 'review', reviewBefehl: ORDER_PARALLEL, compactBefehl: '/compact x', reviewErledigt: false, parallel: true } }, version: 1 }],
+  ])
+  on('state.get', (_, e, next) => (mem.has(e.key) ? ({ value: mem.get(e.key) } as never) : next(e)))
+  on('state.set', (_, e, next) => {
+    mem.delete(e.key)
+    return next(e)
+  })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  const vorher = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  const erster = vorher.press({ key: 'review' })
+  await new Promise(r => setTimeout(r, 20))
+  const spinner = await $.ui.mount({ ...BAND, requestId: 'above-prompt-2', surface: 'vscode' })
+  expect((await spinner.find({ key: 'review' }))?.props.label).toBe('Review in background')
+  await spinner.press({ key: 'review' })
+  await spinner.unmount()
+  const danach = await $.ui.mount({ ...BAND, requestId: 'above-prompt-3', surface: 'vscode' })
+  expect((await danach.find({ key: 'review' }))?.props.label).toBe('Review in background')
+  await danach.unmount()
+  freigeben()
+  await erster
+  await vorher.unmount()
+})
+
+test('review in the background (L5): Compact by hand after it sends the order to go on', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  let verdichtet = 0
+  on('session.compact', () => (verdichtet++, ZUSAMMENFASSUNG) as never)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  b.antwortSetzen(PARALLEL_ANTWORT)
+  await b.person('go')
+  await b.beginn('t1')
+  await b.ende('t1')
+  const z = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await z.press({ key: 'review' })
+  await z.unmount()
+  b.agentenSetzen([{ id: 'r1', description: 'review', type: 'general-purpose', status: 'running' }])
+  b.antwortSetzen('The review runs in the background.')
+  await b.beginn('t2', ORDER_PARALLEL)
+  await b.ende('t2')
+  const z2 = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await z2.press({ key: 'compact' })
+  await z2.unmount()
+  await b.warten()
+  expect(verdichtet).toBe(1)
+  expect(b.vomPlugin).toEqual([ORDER_PARALLEL, WEITER_AUFTRAG])
+})
+
+test('review in the background (L4): a pause begun and lifted while the chain waits stops it; the pause order goes on alone', async ($, on) => {
+  const b = autoBuehne($, on, true)
+  let verdichtet = 0
+  on('session.compact', () => (verdichtet++, ZUSAMMENFASSUNG) as never)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  b.antwortSetzen(PARALLEL_ANTWORT)
+  await b.person('go')
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  await b.beginn('t2', ORDER_PARALLEL)
+  b.pauseSetzen(true)
+  await b.pollen()
+  b.pauseSetzen(false)
+  await b.pollen()
+  b.agentenSetzen([{ id: 'r1', description: 'review', type: 'general-purpose', status: 'running' }])
+  b.antwortSetzen('The review runs in the background.')
+  await b.ende('t2')
+  await b.warten()
+  await b.pollen()
+  expect(verdichtet).toBe(0)
+  expect(b.vomPlugin).toEqual([ORDER_PARALLEL, PAUSE_AUFTRAG, FORTSETZEN])
+})
+
+test('account-switch pause: an empty account file is no switch; the file the pause began on is read by every chat', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  const datei = kontoDatei(on, 'a')
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  const z = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await z.press({ key: 'konto' })
+  await z.unmount()
+  expect(b.speicher.get('pause')).toMatchObject({ an: true, art: 'konto', konto: 'a', datei: 'C:\\Users\\x/.claude-accounts/current' })
+  datei.setzen('')
+  await b.pollen()
+  await b.pollen()
+  expect(b.speicher.get('pause')).toMatchObject({ an: true })
+  // an older panel on this machine lifts it with { an: false } alone: the pause ends here too
+  b.speicher.set('pause', { an: false, seit: 2 })
+  await b.pollen()
+  const an = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await an.find({ key: 'konto' }))?.props.variant).toBe('secondary')
+  await an.unmount()
 })
