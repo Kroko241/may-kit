@@ -58,7 +58,8 @@ foreach ($l in $links) {
 
 # Activate the output style and the mods in ~/.claude/settings.json. Node rewrites the JSON, because
 # PowerShell 5.1's ConvertTo-Json truncates nesting and escapes umlauts. A backup is kept.
-$outputStyle = 'Marius'
+# Phil's fork: his style "ChatGPT" (output-styles/chatgpt.md) instead of Marius (Phil 2026-12-10).
+$outputStyle = 'ChatGPT'
 $settings = Join-Path $target 'settings.json'
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
     Write-Host "skipped   outputStyle: node is missing - set `"outputStyle`": `"$outputStyle`" by hand"
