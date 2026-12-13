@@ -160,7 +160,7 @@ INSTALL.md                setup prompt for Claude (machine + project)
 install.ps1               Windows installer
 set-user-settings.cjs     sets the settings keys, touches nothing else
 output-styles/marius.md   the output style
-mods/may-kit-panel/       the button panel (hooks/register.tsx, tests/)
+mods/may-kit-panel/       the button panel (hooks/register.tsx, tests/); hooks/kern.ts is its reading of an answer as pure functions
 tools/auto-analyse.cjs    why auto mode acted or not: the panel's protocol, the transcripts
 tools/verbrauch-analyse.cjs  where a project's token budget goes: cost per model and reason, context base, cache rebuilds, tool output, answer length
 ```
@@ -171,6 +171,8 @@ tools/verbrauch-analyse.cjs  where a project's token budget goes: cost per model
 claude plugin validate mods/may-kit-panel
 claude plugin test mods/may-kit-panel
 ```
+
+`hooks/kern.ts` holds what the panel reads from an answer (markers, orders, the auto-mode steps) as pure functions, with no import from `claude-code`, so plain Node can load it too (`node -e "import('./mods/may-kit-panel/hooks/kern.ts')"`, type stripping, Node 22.18 or later). Keep it that way: only erasable type syntax (no `enum`, no `namespace`, no `<T>x`), and no import that is not another pure file. The panel imports it from `register.tsx`, which re-exports the names its tests use. Other programs that drive `claude -p` (the Splint workshop) take their hints from it, so a change to a marker is one change.
 
 The panel uses `lasts` and `wait: false`, which came with Claude Code 2.1.337: an older `claude` on the PATH reports them as type errors and fails the auto mode tests. Run the checks with a current one (on Windows also `…\.vscode\extensions\anthropic.claude-code-<version>-win32-x64\resources\native-binary\claude.exe`).
 
