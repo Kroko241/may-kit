@@ -901,7 +901,7 @@ export function teamZeile(ich: Mitglied, alle: Mitglied[], offen: Befehl[], jetz
     const lauf = [m.modell ? modellKurz(m.modell) : null, m.effort].filter(Boolean).join(' ')
     if (!lebendig(m, jetzt)) return `„${m.name}“ gone`
     const dauer = !m.ruht ? ` ${Math.max(0, Math.round((jetzt - m.seit) / 60000))} min` : ''
-    const auftrag = !m.ruht && m.auftrag ? ` (order ${kurz(m.auftrag.text, 30)})` : ''
+    const auftrag = !m.ruht && m.auftrag ? ` (order ${kurz(m.auftrag.text.replace(/\s+/g, ' '), 30)})` : ''
     return `„${m.name}“ ${lauf ? `${lauf}, ` : ''}${zustand(m)}${dauer}${auftrag}`
   })
   const wartend = offen
@@ -918,11 +918,11 @@ export function teamZeile(ich: Mitglied, alle: Mitglied[], offen: Befehl[], jetz
       return `„${m.name}“ ${was} ${uhr(q.at)}${q.grund ? ` (${kurz(q.grund, 24)})` : ''}`
     })
   const zwei = controllerVon(ich.team, alle, jetzt) === 'mehrere' ? ' WARNING: two controllers in this team, no order is accepted.' : ''
+  // the warning stands first: a cut at 600 characters must not take it away
   const zeile =
-    `may-kit team ${teamAnzeige(ich.team)}: ${teile.length ? teile.join('; ') : 'no workers'}.` +
+    `may-kit team ${teamAnzeige(ich.team)}:${zwei} ${teile.length ? teile.join('; ') : 'no workers'}.` +
     (wartend.length ? ` Orders pending: ${wartend.join(', ')}.` : '') +
-    (quittungen.length ? ` Last receipts: ${quittungen.join('; ')}.` : '') +
-    zwei
+    (quittungen.length ? ` Last receipts: ${quittungen.join('; ')}.` : '')
   return kurz(zeile, 600)
 }
 

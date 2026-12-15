@@ -1479,7 +1479,7 @@ test('worker whose last answer asks the person: the order is held, Discard turns
   expect(b.speicher.get('mitglied:w-1')).toMatchObject({ quittung: { id: 'b-2', status: 'ausgefuehrt' } })
 })
 
-test('worker turns down an order of someone who is not the controller, and an old one, and a second run of one', async ($, on) => {
+test('worker turns down an order of someone who is not the controller and an old one; a second run of one is dropped silently', async ($, on) => {
   const b = arbeiterBuehne($, on)
   await alsArbeiter(b, $)
   b.befehle.length = 0
@@ -1498,8 +1498,10 @@ test('worker turns down an order of someone who is not the controller, and an ol
   b.speicher.set('mitglied:c-1', CONTROLLER(Date.now()))
   b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { id: 'b-z' }))
   await b.pollen()
+  // dropped without a word: no second run, no new receipt, the entry is gone
   expect(b.befehle).toEqual([])
-  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ quittung: { id: 'b-z', status: 'abgelehnt', grund: 'doppelt' } })
+  expect(b.speicher.has('befehl:w-1')).toBe(false)
+  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ quittung: { id: 'b-z', status: 'ausgefuehrt' } })
 })
 
 test('a chat that is no worker leaves an order lying', async ($, on) => {
@@ -1509,4 +1511,51 @@ test('a chat that is no worker leaves an order lying', async ($, on) => {
   await b.pollen()
   expect(b.befehle).toEqual([])
   expect(b.speicher.has('befehl:w-1')).toBe(true)
+})
+
+test('worker whose last turn was interrupted holds the order for the person', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $)
+  b.befehle.length = 0
+  await b.beginn('t1')
+  await b.ende('t1', { reason: 'interrupted', isAborted: true })
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
+  await b.pollen()
+  expect(b.befehle).toEqual([])
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect(await ui.find({ key: 'auftrag-ausfuehren' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('worker: with no living controller the order waits instead of being turned down', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $, false)
+  b.befehle.length = 0
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
+  await b.pollen()
+  expect(b.befehle).toEqual([])
+  expect(b.speicher.has('befehl:w-1')).toBe(true)
+  b.speicher.set('mitglied:c-1', CONTROLLER(Date.now()))
+  await b.pollen()
+  expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
+})
+
+test('controller: an answer without orders takes back the ones held for the button', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  arbeiterSetzen(b, ['1'])
+  await alsController(b, $)
+  b.antwortSetzen(ZWEI_AUFTRAEGE)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  const mit = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect(await mit.find({ key: 'auftraege' })).toBeDefined()
+  await mit.unmount()
+  b.antwortSetzen('Never mind, no orders after all.')
+  await b.beginn('t2')
+  await b.ende('t2')
+  await b.warten()
+  const ohne = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect(await ohne.find({ key: 'auftraege' })).toBeUndefined()
+  await ohne.unmount()
 })

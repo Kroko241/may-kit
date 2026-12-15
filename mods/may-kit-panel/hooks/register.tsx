@@ -320,6 +320,24 @@ export function antwortDerRunde(msgs: readonly { role: string; text: string; too
   return ''
 }
 
+/**
+ * Everything the assistant wrote in the turn the last prompt started, its messages joined: a `WORKER ORDER`
+ * block may stand in a text before a tool call, not only in the closing one `antwortDerRunde` picks.
+ */
+export function textDerRunde(msgs: readonly { role: string; text: string; toolResults?: readonly unknown[] }[]): string {
+  const teile: string[] = []
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i]
+    if (!m) continue
+    if (m.role === 'user') {
+      if (m.toolResults?.length || !m.text.trim() || istHookRueckmeldung(m.text)) continue
+      break
+    }
+    if (m.role === 'assistant' && m.text.trim()) teile.unshift(m.text)
+  }
+  return teile.join('\n')
+}
+
 async function letzteAntwort($: Dollar): Promise<string> {
   const msgs = await $.session.messages()
   return Array.isArray(msgs) ? antwortDerRunde(msgs) : ''
@@ -554,7 +572,7 @@ export function nachBefehl(basis: Vorher | null, befehl: 'model' | 'effort', arg
 const LOKALE_BEFEHLE = new Set([
   'add-dir', 'agents', 'clear', 'compact', 'config', 'context', 'cost', 'doctor', 'effort', 'exit', 'export', 'fast',
   'help', 'hooks', 'ide', 'login', 'logout', 'mcp', 'memory', 'model', 'permissions', 'plugin', 'plugins', 'quit',
-  'resume', 'rewind', 'status', 'statusline', 'theme', 'usage', 'vim',
+  'resume', 'rewind', 'status', 'statusline', 'team', 'theme', 'usage', 'vim',
 ])
 
 /**
@@ -655,6 +673,12 @@ let folge = 0
 let personBei = 0
 let andereBei = 0
 let rundeBei = 0
+/** The person's last prompt that starts a turn (not a local command): what holds a worker's order for their word. */
+let personTippBei = 0
+/** The last turn of the main loop ended without an answer (interrupted, error): the person stopped it, an order does not go in at once. */
+let abgebrochen = false
+/** When a pause ended last: the order to go on goes out a moment later, an order of the controller waits for it. */
+let pauseEndeBei = 0
 /**
  * Asked before a step; true stops the chain. `auftrag` false: no step that needs the network follows
  * at once (between a switch's compaction and its /model), so a pause does not stop it there.
@@ -947,6 +971,7 @@ function pauseEndet($: Dollar, amEnde: boolean) {
   const p: Pausiert | null = pausiert ? { ...pausiert, art: pauseArt } : null
   pausiert = null
   pauseUebernommen = false
+  pauseEndeBei = Date.now()
   // only a chat the pause stopped, and only if the person has not written to it since
   if (!p || p.personBei !== personBei) return
   // the turn the pause order ended still runs (or ends right now): its answer decides
@@ -1355,7 +1380,11 @@ async function teamStandSetzen($: Dollar, ich: Mitglied) {
 /** Takes this chat's entry out (the session ends, or the person gave the role up). */
 async function mitgliedLoeschen($: Dollar) {
   const sid = await $.session.id().catch(() => '')
-  if (sid) await $.store.delete(MITGLIED_PRAEFIX + sid).catch(() => undefined)
+  if (sid) {
+    await $.store.delete(MITGLIED_PRAEFIX + sid).catch(() => undefined)
+    // an order nobody can take any more
+    await $.store.delete(BEFEHL_PRAEFIX + sid).catch(() => undefined)
+  }
   await update($, teamStand, () => null).catch(() => undefined)
 }
 
@@ -1399,8 +1428,15 @@ async function befehleLesen($: Dollar): Promise<Befehl[]> {
  */
 async function auftraegeZustellen($: Dollar, liste: Auftrag[], spr: Sprache): Promise<number> {
   const t = TEXTE[spr]
-  const ich = await ichLesen($)
-  if (!ich || ich.rolle !== 'controller') return 0
+  let ich = await ichLesen($)
+  if (!ich) {
+    await mitgliedSchreiben($)
+    ich = await ichLesen($)
+  }
+  if (!ich || ich.rolle !== 'controller') {
+    $.ui.toast(t.teamKeine)
+    return 0
+  }
   const jetzt = Date.now()
   const alle = await mitgliederLesen($)
   if (controllerVon(ich.team, alle, jetzt) === 'mehrere') {
@@ -1450,11 +1486,19 @@ async function auftraegeZustellen($: Dollar, liste: Auftrag[], spr: Sprache): Pr
 async function auftraegeVerteilen($: Dollar) {
   const rolle = await read($, team).catch(() => null)
   if (rolle?.rolle !== 'controller') return
-  const { inRunde } = await rundeLesen($)
-  const liste = auftraegeAus(inRunde)
-  if (liste.length === 0) return
+  const msgs = await $.session.messages()
+  const liste = auftraegeAus(Array.isArray(msgs) ? textDerRunde(msgs) : '')
   const spr = await read($, sprache).catch((): Sprache => 'en')
   const t = TEXTE[spr]
+  // an answer without orders takes back what an older one left waiting for the button
+  if (liste.length === 0) {
+    if (gehalten.length > 0) {
+      gehalten = []
+      const ich = await ichLesen($)
+      if (ich) await teamStandSetzen($, ich).catch(() => undefined)
+    }
+    return
+  }
   const sofort = (await read($, auto).catch(() => false)) && !pauseAn && !(personBei > rundeBei)
   if (sofort && autoFolge + liste.length <= AUTO_MAX) {
     autoFolge += liste.length
@@ -1488,6 +1532,9 @@ async function teamZeileLesen($: Dollar): Promise<string | null> {
 }
 
 // ---------- Worker: take over the controller's order ----------
+
+/** The "Run" button of a held order is running: a double click must not claim twice. */
+let wartendLaeuft = false
 
 /** One poll at a time: a slow store read must not start a second pick-up beside it. */
 let abholenLaeuft = false
@@ -1564,7 +1611,15 @@ async function befehlAbholen($: Dollar) {
       await gefunden.nehmen().catch(() => false)
       return
     }
-    const urteil = annehmen(b, ich, await mitgliederLesen($), Date.now())
+    const alle = await mitgliederLesen($)
+    const urteil = annehmen(b, ich, alle, Date.now())
+    // no living controller right now (it is waking up, or its beat is late): the order waits, it is not turned down
+    if (urteil === 'controller' && controllerVon(ich.team, alle, Date.now()) === 'keiner') return
+    // run twice: dropped without a word (plan, edge case "already has the order")
+    if (urteil === 'doppelt') {
+      await gefunden.nehmen().catch(() => false)
+      return
+    }
     if (urteil !== true) {
       if (!(await gefunden.nehmen())) return
       await update($, auftragWartet, () => null).catch(() => undefined)
@@ -1572,8 +1627,8 @@ async function befehlAbholen($: Dollar) {
       $.ui.toast(t.auftragAbgelehnt(t.ablehnGrund[urteil] ?? urteil))
       return
     }
-    if (!(await ruhtGanz($))) return
-    if (frageOffen || personBei > rundeBei) {
+    if (Date.now() - pauseEndeBei < 5_000 || !(await ruhtGanz($))) return
+    if (frageOffen || abgebrochen || personTippBei > rundeBei) {
       const alt = await read($, auftragWartet).catch(() => null)
       if (alt?.id !== b.id) await update($, auftragWartet, () => ({ id: b.id, vonName: b.vonName, modell: b.modell, effort: b.effort })).catch(() => undefined)
       return
@@ -1600,16 +1655,21 @@ async function auftragAusfuehren($: Dollar, b: Befehl, nehmen: () => Promise<boo
     const stand = await read($, hinweis).catch(() => null)
     const compactBefehl = b.compact ? (stand?.compactBefehl ?? compactAus(await letzteAntwort($).catch(() => ''))) : null
     const wahl: Modellwahl = { modell: b.modell, effort: b.effort, compactBefehl, compactOffen: b.compact, plan: null, planung: false }
-    // a pause that begins now holds the order (no network step runs): the receipt says so
-    const halt: Halt = async auftrag => auftrag !== false && pauseAn
+    // A pause that begins, or the person stepping in, while the order runs (the compaction takes minutes) holds
+    // it: it is laid back into the store, so it runs after the pause, or waits for the person's word.
+    const personVorher = personBei
+    const halt: Halt = async auftrag => (pauseAn && auftrag !== false) || personBei > personVorher
+    const zurueckLegen = async (grund: string) => {
+      await $.store.set(BEFEHL_PRAEFIX + (await $.session.id()), b, { ifVersion: 0 }).catch(() => undefined)
+      $.ui.toast(t.auftragNichtAusgefuehrt(grund))
+    }
+    const stopGrund = () => (pauseAn ? 'pause' : 'person')
     if (!(await modellSetzen($, wahl, undefined, spr, halt))) {
-      await mitgliedSchreiben($, { quittung: quittung('fehler', b.compact ? 'compaction or pause' : 'pause') })
-      return $.ui.toast(t.auftragNichtAusgefuehrt(b.compact ? 'compaction or pause' : 'pause'))
+      if (pauseAn || personBei > personVorher) return zurueckLegen(stopGrund())
+      await mitgliedSchreiben($, { quittung: quittung('fehler', 'compaction') })
+      return $.ui.toast(t.auftragNichtAusgefuehrt('compaction'))
     }
-    if (await halt()) {
-      await mitgliedSchreiben($, { quittung: quittung('fehler', 'pause') })
-      return $.ui.toast(t.auftragNichtAusgefuehrt('pause'))
-    }
+    if (await halt()) return zurueckLegen(stopGrund())
     const r = await $.prompt.submit({ text: auftragText(b, spr) })
     if (r.drop !== undefined) {
       await mitgliedSchreiben($, { quittung: quittung('fehler', r.drop) })
@@ -1736,6 +1796,7 @@ export const register: Register = on => {
       // the pause order that came too late for the turn before starts a turn of its own: that one is
       // warned already (review 2026-12-05, M1: it got a second order)
       laufend = { turnId: e.turnId, gewarnt: istPauseBefehl(e.text) }
+      abgebrochen = false
       void mitgliedSchreiben($).catch(() => undefined)
       // a turn that started after the pause began (a notification's, a chain order's): warned here
       await pauseLesen($).catch(() => undefined)
@@ -1761,7 +1822,10 @@ export const register: Register = on => {
 
   on('prompt.submit', async ($, e, next) => {
     const wer = eingriff(e)
-    if (wer === 'person') personBei = ++folge
+    if (wer === 'person') {
+      personBei = ++folge
+      if (!(e.command && LOKALE_BEFEHLE.has(e.command.name))) personTippBei = personBei
+    }
     else if (wer === 'andere') andereBei = ++folge
     // after the count: a pause lifted at this very moment does not send its order to go on beside the
     // person's own prompt
@@ -1839,6 +1903,7 @@ export const register: Register = on => {
       const warGewarnt = laufend?.gewarnt === true
       laufend = null
       frageOffen = e.reason === 'answer' && offeneFrage(e.answer)
+      abgebrochen = e.reason !== 'answer'
       await pauseLesen($, true).catch(() => undefined)
       // lifted while this turn ran: what follows is decided on its answer, below
       let nachPause = weiterNachRunde
@@ -2206,7 +2271,11 @@ export const register: Register = on => {
       if (schrittLaeuft()) return $.ui.toast(t.schrittLaeuftNoch)
       const r = sperre()
       if (r) return $.ui.toast(t.unterwegs[r])
-      void wartendenAusfuehren($, spr).catch(() => undefined)
+      if (wartendLaeuft) return
+      wartendLaeuft = true
+      void wartendenAusfuehren($, spr)
+        .catch(() => undefined)
+        .then(() => void (wartendLaeuft = false))
     }
     const auftragVerwerfenDruecken = () => void wartendenVerwerfen($, spr).catch(() => undefined)
     const auftraegeSendenDruecken = () => void gehalteneSenden($, spr).catch(() => undefined)

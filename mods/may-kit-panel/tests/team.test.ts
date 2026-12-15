@@ -279,3 +279,13 @@ test('mitgliedAus: ein Eintrag mit fehlenden oder falschen Feldern ist kein Mitg
   expect(mitgliedAus({ ...heil, lebt: 'gestern' })).toBeNull()
   expect(mitgliedAus({ ...heil, ruht: undefined })).toBeNull()
 })
+
+test('teamZeile: die Warnung vor zwei Controllern überlebt das Kürzen, Zeilenumbrüche im Auftrag stören nicht', () => {
+  const viele = Array.from({ length: 10 }, (_, i) =>
+    mitglied({ sessionId: `s${i}`, name: String(i + 1), ruht: false, auftrag: { id: `x${i}`, text: 'Zeile eins\nZeile zwei, und noch ein langer Rest', at: JETZT } }),
+  )
+  const z = teamZeile(controller, [controller, { ...controller, sessionId: 'c2' }, ...viele], [], JETZT)
+  expect(z.length).toBeLessThanOrEqual(600)
+  expect(z).toContain('two controllers')
+  expect(z).not.toContain('\n')
+})

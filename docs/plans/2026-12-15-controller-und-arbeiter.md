@@ -229,3 +229,26 @@ Etappe 2 bis 4 hängen voneinander ab und gehen nacheinander. Das Opus-Review ko
 5. Zweites Fenster mit `may-kit`-Repo: dortiger Controller sieht die planner-Arbeiter nicht.
 
 **Model:** Sonnet high für die Umsetzung, weil der Plan Schnittstellen, Abläufe und Tests festlegt und keine Auth- oder RLS-Logik enthält. Danach Opus-Review wegen prozessübergreifendem Zustand.
+
+## Review findings 0fa02f8 7f0c7ac efdc544 ae553b2 (Opus/high, 2026-12-15)
+
+**H1 (High, offen, Opus-Entscheidung): `/clear` wechselt die Session-ID.** Der Plan nimmt an, die ID bleibe gleich (Randfall „/clear im Arbeiter“, register.tsx beim `session.end`-Zweig `clear`). Laut `claude-code.d.ts:17334–17347` läuft der Prozess nach `/clear` unter einer neuen ID weiter, `session.start` feuert nicht, und `lasts: 'transcript'` beginnt leer (d.ts:19156). Folgen: `mitglied:<alteSid>` bleibt bis 3 min als Doppel stehen (Controller zählt doppelt → `zweiController`, Arbeiter lehnen mit `'controller'` ab, Auftrag im Auto-Pfad verloren; Arbeiter-Name wird `mehrdeutig`); `befehl:<alteSid>` wird von niemandem abgeholt. Zu entscheiden: alten Eintrag und `befehl:<alteSid>` bei `clear` löschen (die alte ID steht im Ereignis), Rolle nach `/clear` sofort wiederherstellen und neu schreiben (nicht erst beim nächsten Prompt der Person), Randfall im Plan berichtigen, Test mit wechselnder ID. Der Test-Stub hält `session.id` fest und sieht das nicht.
+
+**Behoben (Commit nach diesem Abschnitt):**
+- M1: `/team` ist ein lokaler Befehl (`LOKALE_BEFEHLE`), und der Auftrag wird nur von Prompts gehalten, die einen Turn starten (`personTippBei`), nicht von `/model`, `/clear` usw.
+- M2: ein abgebrochener Turn (Escape, Fehler) hält den Auftrag für das Wort der Person (`abgebrochen`).
+- M3/M4: Beginnt eine Pause oder tippt die Person, während der Auftrag läuft, wird er zurück in den Speicher gelegt (`ifVersion: 0`) statt verworfen; der falsche Kommentar und der tote Grund „pause“ sind berichtigt.
+- M5: Nach Ende einer Pause wartet der Auftrag 5 s, damit das „weiter“ der unterbrochenen Arbeit zuerst eingeht (`pauseEndeBei`).
+- M6 (Teil): Ist gerade kein lebender Controller zu sehen (`keiner`), wartet der Auftrag, statt mit `'controller'` gelöscht zu werden. Bei `mehrere` bleibt es bei der Ablehnung.
+- M7: Aufträge werden im Text des ganzen Turns gesucht (`textDerRunde`), nicht nur in einer Nachricht.
+- M8: Eine Antwort ohne Aufträge nimmt die für den Knopf gehaltenen zurück.
+- L1: Doppelklick auf „Ausführen“ (`wartendLaeuft`). L3: `session.end` löscht auch `befehl:<sid>`. L5: Warnung „two controllers“ steht vorn, Zeilenumbrüche im Auftragstext fallen weg. L6: `'doppelt'` wird still verworfen (Plan, Randfall). L9: Fehlt der eigene Eintrag bei der Zustellung, wird er erst geschrieben, sonst Toast.
+
+**Verworfen:**
+- L2 (Hot Reload mitten im Turn): Modulvariablen beginnen neu, im Plan als akzeptiert geführt; Folge nur ein vorzeitiger Auftrag, die Person kann pausieren.
+- L4 (Aufräumen ohne `ifVersion`): Ein gelöschter, gerade wieder lebender Eintrag wird im nächsten Herzschlag (≤ 60 s) neu geschrieben.
+- L7 (Name aus `ai-title`): Der Tab-Titel als Name ist so geplant; wer einen festen Namen will, gibt ihn an.
+- L8 (`modellSetzen` leert `modellwahl`/setzt `vorher` beim Arbeiter): gewollt, der Auftrag legt das Modell fest, „↺“ führt zurück.
+- L10 (Worktree bildet eigenes Team): gewollt, Teams trennen sich nach Wurzel; kommt in die README (Etappe 6).
+
+**Nicht im Test-Kit prüfbar:** Versionierter Claim und `isSet: false`, Ablehnungspfad von `vonPerson` bei `/team`, `/team` als getippter Befehl (der Kit setzt kein `command`), Wechsel der Session-ID.
