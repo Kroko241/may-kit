@@ -2192,27 +2192,11 @@ test('controller: an answer to `free` is not sent, and the toast says so (H1)', 
   expect(b.toasts.join()).toContain('needs a named worker, not \\"free\\"')
 })
 
-test('controller: a prompt from the SDK counts as the person\'s word in an interactive session (0f419fb, M2)', async ($, on) => {
-  const b = teamBuehne($, on, 'c-1')
-  b.zustand.set('auto', true)
-  const frageSeit = Date.now() - 60_000
-  fragenderArbeiter(b, frageSeit)
-  await alsController(b, $)
-  await $.prompt.submit({ text: 'Tell 1: yes.', wait: false, origin: { kind: 'sdk' } } as never)
-  b.antwortSetzen(ANTWORT_BLOCK)
-  await b.beginn('t1')
-  await b.ende('t1')
-  await b.warten()
-  expect(b.speicher.get('befehl:w1')).toMatchObject({ antwort: frageSeit })
-})
-
-test('controller in a headless run: a prompt from the SDK is no word of the person for an answer (L6)', async ($, on) => {
+test('controller: a prompt from the SDK is no word of the person for an answer (L6, M2 stays open until measured)', async ($, on) => {
   const b = teamBuehne($, on, 'c-1')
   b.zustand.set('auto', true)
   fragenderArbeiter(b, Date.now() - 60_000)
-  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: false })
-  await $.command.run({ command: 'team', args: 'controller' })
-  await b.warten()
+  await alsController(b, $)
   await $.prompt.submit({ text: 'Tell 1: yes.', wait: false, origin: { kind: 'sdk' } } as never)
   b.antwortSetzen(ANTWORT_BLOCK)
   await b.beginn('t1')
@@ -2698,7 +2682,7 @@ test('controller: a recommendation without auto does not block, with auto the wo
   await b.warten()
   expect(b.speicher.get('befehl:w7')).toMatchObject({ an: 'w7' })
   b.speicher.delete('befehl:w7')
-  b.speicher.set('mitglied:w7', { ...(b.speicher.get('mitglied:w7') as object), auto: true })
+  b.speicher.set('mitglied:w7', { ...(b.speicher.get('mitglied:w7') as object), auto: true, meldungAt: Date.now() })
   await b.beginn('t2')
   await b.ende('t2')
   await b.warten()
@@ -2715,4 +2699,75 @@ test('controller: the header names the team, never the controller\'s tab title (
   const text = b.eingang.find(e => e.vomPlugin)?.text ?? ''
   expect(text.startsWith('Order from the controller (now Sonnet high):')).toBe(true)
   expect(text).not.toContain('Rechnerwechsel')
+})
+
+// ── Review of cc3456d ───────────────────────────────────────────────────────────────────────────────
+
+test('controller, auto off: the next turn starting before the orders are read does not move the question into the past (M-d)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  arbeiterSetzen(b, ['1'])
+  await alsController(b, $)
+  await b.person('Status?')
+  wartenMs(3)
+  await b.beginn('t1')
+  wartenMs(3)
+  b.speicher.set('mitglied:w1', { ...(b.speicher.get('mitglied:w1') as object), frage: true, frageSeit: Date.now() })
+  wartenMs(3)
+  b.antwortSetzen(ANTWORT_BLOCK)
+  // the turn ends and the person's next prompt starts the next turn at once, before the orders are read
+  await b.ende('t1')
+  wartenMs(3)
+  await b.person('And now?')
+  await b.beginn('t2')
+  await b.warten()
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await ui.press({ key: 'auftraege' })
+  await b.warten()
+  await ui.unmount()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ antwort: -1 })
+})
+
+test('worker: a Stop right at the turn end does not end the order before the auto chain after it (M-a)', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  b.zustand.set('auto', true)
+  b.beiSubmitSetzen(async e => {
+    if (e.origin?.kind === 'plugin' && e.text.startsWith('Order from')) await $.turn.start({ text: e.text, turnId: 'tq' })
+  })
+  await alsArbeiter(b, $)
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
+  await b.pollen()
+  // the answer carries a review recommendation: the chain follows the turn's end by the clock
+  const ende = b.ende('tq')
+  await stopMit($, [])
+  await ende
+  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ auftragLaeuft: true, auftrag: { id: 'b-1' } })
+})
+
+test('worker: a review in the background an order starts shows as running past the order\'s turn (M-b)', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  b.beiSubmitSetzen(async e => {
+    if (e.origin?.kind === 'plugin' && e.text.startsWith('Order from')) await $.turn.start({ text: e.text, turnId: 'tq' })
+  })
+  await alsArbeiter(b, $)
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { text: 'Start review (parallel): commits 2b3c729c3, Opus/high.' }))
+  await b.pollen()
+  b.agentenSetzen([{ id: 'r1', description: 'review', type: 'general-purpose', status: 'running' }])
+  b.antwortSetzen('**Done:** review started in the background.')
+  await b.ende('tq')
+  await b.warten()
+  // the reviewer runs on: the entry still names the review, and the reviewer is no "subagent working"
+  const eintrag = b.speicher.get('mitglied:w-1')
+  expect(eintrag).toMatchObject({ review: { stand: 'laeuft', shas: ['2b3c729c3'] } })
+  expect(eintrag).not.toHaveProperty('agenten')
+})
+
+test('worker: a chat that ended leaves no entry behind, a late write does not bring it back (L-c)', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }) as never)
+  await alsArbeiter(b, $)
+  expect(b.speicher.has('mitglied:w-1')).toBe(true)
+  await $.session.end({ reason: 'other', sessionId: 'w-1', resume: {} } as never)
+  await b.beginn('t1')
+  await b.warten()
+  expect(b.speicher.has('mitglied:w-1')).toBe(false)
 })

@@ -2,6 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import {
   ANTWORT_HALTEN,
+  AUTO_REVIEW_MS,
   HINTERGRUND_MAX_MS,
   TEAMZEILE_MAX,
   annehmen,
@@ -448,6 +449,10 @@ test('istReviewAuftrag: nur wenn der Auftrag mit dem Review beginnt', () => {
   expect(istReviewAuftrag('Review von abc1234 bitte, Opus high')).toBe(true)
   expect(istReviewAuftrag('Implement stage 3.\nThen the review of abc1234.')).toBe(false)
   expect(istReviewAuftrag('Plane die Etappe')).toBe(false)
+  // work after a review is no review (cc3456d, M-c)
+  expect(istReviewAuftrag('Review findings 0f419fb: fix M1 and M2 in your files')).toBe(false)
+  expect(istReviewAuftrag('Review-Befunde 0f419fb beheben')).toBe(false)
+  expect(istReviewAuftrag('Fix the review findings of 0f419fb')).toBe(false)
 })
 
 test('reviewStand: Hintergrund vor Hinweis vor Auftragsrunde vor Empfehlung; ohne Commit nichts', () => {
@@ -466,8 +471,10 @@ test('reviewSchonDa: ein laufendes oder mit Auto empfohlenes Review sperrt den A
   const text = 'Start review: commits 2b3c729, Opus/high'
   const zwei = mitglied({ sessionId: 'a', name: '2', review: { stand: 'laeuft', shas: ['2b3c729c3'] } })
   expect(reviewSchonDa(text, TEAM, [controller, zwei], [], JETZT)).toEqual({ name: '2', sha: '2b3c729' })
-  const empfohlen = (auto: boolean) => mitglied({ sessionId: 'a', name: '2', auto, review: { stand: 'empfohlen', shas: ['2b3c729'] } })
+  const empfohlen = (auto: boolean, vor = 60_000) => mitglied({ sessionId: 'a', name: '2', auto, meldungAt: JETZT - vor, review: { stand: 'empfohlen', shas: ['2b3c729'] } })
   expect(reviewSchonDa(text, TEAM, [empfohlen(true)], [], JETZT)).toEqual({ name: '2', sha: '2b3c729' })
+  // a recommendation the auto chain did not start stops counting after a while (cc3456d, L-a)
+  expect(reviewSchonDa(text, TEAM, [empfohlen(true, AUTO_REVIEW_MS + 1000)], [], JETZT)).toBeNull()
   // Auto aus: der Arbeiter startet nicht selbst, der Auftrag ist der Start
   expect(reviewSchonDa(text, TEAM, [empfohlen(false)], [], JETZT)).toBeNull()
 })
@@ -501,7 +508,8 @@ test('hintergrundNach: je Task die erste Sichtung, Subagenten fallen weg, Text g
   expect(erste[1].was).toBe('dev server')
   expect(erste[2].was).toBe('monitor')
   const spaeter = hintergrundNach(erste, [t('t1'), t('t9')], 5000)
-  expect(spaeter.map(h => [h.id, h.seit])).toEqual([['t1', 1000], ['t9', 5000]])
+  // newest first: five old runs must not hide a new wait (cc3456d, L-e)
+  expect(spaeter.map(h => [h.id, h.seit])).toEqual([['t9', 5000], ['t1', 1000]])
   expect(hintergrundNach(erste, Array.from({ length: 8 }, (_, i) => t(`n${i}`)), 1)).toHaveLength(5)
   expect(hintergrundNach(erste, undefined, 1)).toEqual([])
   expect(hintergrundNach(erste, [null, 'x', { type: 'shell' }], 1)).toEqual([])
@@ -574,4 +582,12 @@ test('teamZeile: zehn Arbeiter mit allen Feldern bleiben unter TEAMZEILE_MAX', (
   )
   const z = teamZeile(controller, [controller, ...viele], viele.map((m, i) => befehl({ id: `b${i}`, an: m.sessionId })), JETZT)
   expect(z.length).toBeLessThanOrEqual(TEAMZEILE_MAX)
+  // the line shortens each worker's part, it does not drop workers (cc3456d, M-f)
+  for (let i = 1; i <= 10; i++) expect(z).toContain(`„${i}“`)
+  expect(z).toContain('Orders pending')
+})
+
+test('teamZeile: ein kaputter Review-Eintrag wirft nicht', () => {
+  const kaputt = mitglied({ review: { stand: 'laeuft', shas: [5 as never] } })
+  expect(() => teamZeile(controller, [controller, kaputt], [], JETZT)).not.toThrow()
 })

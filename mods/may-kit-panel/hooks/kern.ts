@@ -958,6 +958,8 @@ export const lebendig = (m: Mitglied, jetzt: number): boolean => jetzt - m.lebt 
 export const HINTERGRUND_MAX_MS = 20 * 60_000
 /** The team line's length limit: it stands once per prompt in the controller's context. */
 export const TEAMZEILE_MAX = 800
+/** How long after a worker's last answer its recommended review counts as one it starts by itself (auto mode). */
+export const AUTO_REVIEW_MS = 15 * 60_000
 
 /** The commit hashes (7–40 hex characters) in a text, lower case, without repeats, at most 8. */
 export function shasAus(text: string): string[] {
@@ -968,8 +970,15 @@ export function shasAus(text: string): string[] {
 /** The same commit in the short and the long spelling: one hash is the start of the other. */
 export const gleicheSha = (a: string, b: string) => a.startsWith(b) || b.startsWith(a)
 
-/** Whether an order is one for a review: it starts one, or its first line says "review". */
-export const istReviewAuftrag = (text: string) => startetReview(text) || /\breview\b/i.test(String(text ?? '').split(/\r?\n/, 1)[0] ?? '')
+/**
+ * Whether an order is one for a review: it starts one, or its first line says "review" without being about the
+ * findings of one ("Review findings abc1234: fix …" is work after a review, review cc3456d, M-c).
+ */
+export const istReviewAuftrag = (text: string) => {
+  if (startetReview(text)) return true
+  const zeile = String(text ?? '').split(/\r?\n/, 1)[0] ?? ''
+  return /\breview\b/i.test(zeile) && !/findings?|befund|\bfix|beheb|korrigier/i.test(zeile)
+}
 
 /**
  * The review a worker has under way or is about to start, for the team line and the controller's check:
@@ -1007,7 +1016,9 @@ export function reviewSchonDa(text: string, team: string, alle: Mitglied[], offe
   const treffer = (shas: string[]) => neu.find(n => shas.some(a => typeof a === 'string' && gleicheSha(n, a.toLowerCase())))
   for (const m of alle) {
     if (m.team !== team || m.rolle !== 'arbeiter' || !lebendig(m, jetzt) || !Array.isArray(m.review?.shas)) continue
-    if (!(m.review.stand === 'laeuft' || (m.review.stand === 'empfohlen' && m.auto === true))) continue
+    // a recommendation the auto chain did not start (refused, held) stops counting after a while
+    const startetSelbst = m.review.stand === 'empfohlen' && m.auto === true && typeof m.meldungAt === 'number' && jetzt - m.meldungAt < AUTO_REVIEW_MS
+    if (!(m.review.stand === 'laeuft' || startetSelbst)) continue
     const sha = treffer(m.review.shas)
     if (sha) return { name: m.name, sha }
   }
@@ -1032,9 +1043,9 @@ export function hintergrundNach(alt: Hintergrund[], tasks: unknown, jetzt: numbe
     if (typeof o.id !== 'string' || o.type === 'subagent') continue
     const was = [o.command, o.description, o.type].find(x => typeof x === 'string' && x.trim()) as string | undefined
     neu.push({ id: o.id, seit: alt.find(a => a.id === o.id)?.seit ?? jetzt, was: kurz((was ?? 'background').replace(/\s+/g, ' ').trim(), 40) })
-    if (neu.length >= 5) break
   }
-  return neu
+  // newest first: five old runs must not hide a new wait
+  return neu.sort((a, b) => b.seit - a.seit).slice(0, 5)
 }
 
 /** Whether a background command still holds orders back: seen less than HINTERGRUND_MAX_MS ago. */
@@ -1188,24 +1199,29 @@ export function teamZeile(ich: Mitglied, alle: Mitglied[], offen: Befehl[], jetz
             : haltende(m).length > 0
               ? 'idle, background'
               : 'idle'
-  const teile = arbeiter.map(m => {
-    const lauf = [m.modell ? modellKurz(m.modell) : null, m.effort].filter(Boolean).join(' ')
-    if (!lebendig(m, jetzt)) return `„${m.name}“ gone`
-    let z = zustand(m)
-    if (z === 'idle, background') {
-      const h = haltende(m)
-      const aelteste = Math.min(...h.map(x => x.seit))
-      z = `idle, background: ${h[0]?.was ?? ''} ${minuten(aelteste)} min${h.length > 1 ? ` (+${h.length - 1})` : ''}`
-    }
-    const dauer = !m.ruht ? ` ${minuten(m.seit)} min` : ''
-    // only while the order is worked on: a later turn of the worker has nothing to do with it
-    const auftrag = !m.ruht && m.auftragLaeuft && m.auftrag ? ` (order ${kurz(m.auftrag.text.replace(/\s+/g, ' '), 30)})` : ''
-    const sha = Array.isArray(m.review?.shas) ? m.review.shas[0]?.slice(0, 7) : undefined
-    const review = sha && m.review ? ` · review ${sha} ${m.review.stand === 'laeuft' ? 'running' : m.auto ? 'pending (auto)' : 'pending'}` : ''
-    // what the worker said at the end of its last answer, with the time, shortened: the line holds ten workers
-    const gemeldet = m.ruht && m.meldung ? ` — reported${typeof m.meldungAt === 'number' ? ` ${uhr(m.meldungAt)}` : ''}: ${kurz(m.meldung.replace(/\s+/g, ' '), 60)}` : ''
-    return `„${m.name}“ ${lauf ? `${lauf}, ` : ''}${z}${dauer}${auftrag}${review}${gemeldet}`
-  })
+  // Detail levels (review cc3456d, M-f): the line holds ten workers, and what has to go goes from the end of each
+  // worker's part, not whole workers from the end of the line. 0 all, 1 shorter texts, 2 no report text, 3 no review and no report.
+  const teileFuer = (stufe: number) =>
+    arbeiter.map(m => {
+      const lauf = [m.modell ? modellKurz(m.modell) : null, m.effort].filter(Boolean).join(' ')
+      if (!lebendig(m, jetzt)) return `„${m.name}“ gone`
+      let z = zustand(m)
+      if (z === 'idle, background') {
+        const h = haltende(m)
+        const aelteste = Math.min(...h.map(x => x.seit))
+        z = `idle, background: ${kurz(h[0]?.was ?? '', stufe === 0 ? 40 : stufe < 3 ? 20 : 10)} ${minuten(aelteste)} min${h.length > 1 ? ` (+${h.length - 1})` : ''}`
+      }
+      const dauer = !m.ruht ? ` ${minuten(m.seit)} min` : ''
+      // only while the order is worked on: a later turn of the worker has nothing to do with it
+      const auftrag = !m.ruht && m.auftragLaeuft && m.auftrag && stufe < 2 ? ` (order ${kurz(m.auftrag.text.replace(/\s+/g, ' '), stufe === 0 ? 30 : 16)})` : ''
+      const erste = Array.isArray(m.review?.shas) ? m.review.shas[0] : undefined
+      const sha = typeof erste === 'string' ? erste.slice(0, 7) : undefined
+      const review = sha && m.review && stufe < 3 ? ` · review ${sha} ${m.review.stand === 'laeuft' ? 'running' : m.auto ? 'pending (auto)' : 'pending'}` : ''
+      // what the worker said at the end of its last answer, with the time, shortened
+      const zeit = typeof m.meldungAt === 'number' ? ` ${uhr(m.meldungAt)}` : ''
+      const gemeldet = m.ruht && m.meldung && stufe < 3 ? (stufe >= 2 ? ` — reported${zeit}` : ` — reported${zeit}: ${kurz(m.meldung.replace(/\s+/g, ' '), stufe === 0 ? 60 : 30)}`) : ''
+      return `„${m.name}“ ${lauf ? `${lauf}, ` : ''}${z}${dauer}${auftrag}${review}${gemeldet}`
+    })
   const wartend = offen
     .filter(b => b.team === ich.team)
     .map(b => {
@@ -1221,10 +1237,16 @@ export function teamZeile(ich: Mitglied, alle: Mitglied[], offen: Befehl[], jetz
     })
   const zwei = controllerVon(ich.team, alle, jetzt) === 'mehrere' ? ' WARNING: two controllers in this team, no order is accepted.' : ''
   // the warning stands first: a cut at TEAMZEILE_MAX characters must not take it away
-  const zeile =
-    `may-kit team ${teamAnzeige(ich.team)}:${zwei} ${teile.length ? teile.join('; ') : 'no workers'}.` +
-    (wartend.length ? ` Orders pending: ${wartend.join(', ')}.` : '') +
-    (quittungen.length ? ` Last receipts: ${quittungen.join('; ')}.` : '')
+  const bauen = (stufe: number) => {
+    const teile = teileFuer(stufe)
+    return (
+      `may-kit team ${teamAnzeige(ich.team)}:${zwei} ${teile.length ? teile.join('; ') : 'no workers'}.` +
+      (wartend.length ? ` Orders pending: ${wartend.join(', ')}.` : '') +
+      (quittungen.length ? ` Last receipts: ${quittungen.join('; ')}.` : '')
+    )
+  }
+  let zeile = bauen(0)
+  for (let stufe = 1; stufe <= 3 && zeile.length > TEAMZEILE_MAX; stufe++) zeile = bauen(stufe)
   return kurz(zeile, TEAMZEILE_MAX)
 }
 
