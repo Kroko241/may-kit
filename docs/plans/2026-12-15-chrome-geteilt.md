@@ -87,7 +87,146 @@ daraus lädt das Panel aller Sessions heiß. Push, PR nach `main`, nicht mergen;
 - Symlink auf eine Datei braucht den Entwicklermodus wie `CLAUDE.md`; schlägt er fehl, legt der Installer die
   Sicherung zurück und bricht ab (vorhandenes Verhalten).
 
-## Teil 2 — Anbindung an may-kit-sperren (nur geplant)
+## Teil 2 — Tabs schließen und Messsperre (ausgeplant, umsetzen)
+
+Branch `chrome-teil2` im Worktree `may-kit-chrome` (von `origin/main` nach dem Merge von PR #5). Push, PR, nicht mergen.
+
+### Entscheidungen
+
+1. **Schließen beim Session-Ende, nicht bei `Stop`** (Controller 15.12.): `Stop` feuert nach jeder Antwort und würde
+   laufende Browsertests abschießen. „Session-Ende“ heißt: Der MCP-Prozess der Session endet (Chat oder Fenster zu,
+   `/mcp`-Neustart). `/clear` und `/compact` lassen den Prozess leben, die Tabs bleiben.
+2. **Die Messsperre liegt im Proxy, nicht in `may-kit-sperren` und nicht in einem eigenen Mod** (Arbeiter „3“, auf
+   Opus entschieden). Grund: `may-kit-sperren` arbeitet je Arbeitsbaum und nur bei `.claude/sperren` = `an`, das
+   Chrome ist rechnerweit. Ein eigener Mod bräuchte Hooks auf jedem Browser-Aufruf. Der Proxy sieht jeden
+   `tools/call` seiner Session ohnehin, und seine Lebensdauer ist die der Session. Abgabe bei Absturz erkennt er
+   über die PID.
+3. **Keine ausdrückliche Sperre für eine Testreihe in v1.** Ein CLI-Aufruf kennt den Proxy seiner Session nicht. Die
+   automatischen Paare (Trace, Screencast) decken die Messungen ab. Später möglich: ein eigenes Werkzeug, das der
+   Proxy in `tools/list` einhängt.
+4. **Gesperrte Werkzeuge:** `performance_start_trace` bis zur Antwort von `performance_stop_trace` (mit
+   `autoStop` — Standard `true` in 1.12.0, fehlt der Parameter, gilt er — nur der Aufruf selbst; nur bei
+   `autoStop: false` hält die Sperre bis zum Stopp), `screencast_start` bis `screencast_stop`, `lighthouse_audit` und
+   `resize_page` je für den Aufruf. Frei bleiben `emulate` und `handle_dialog` (wirken je Tab) sowie alle übrigen.
+5. **Notausgang:** `CHROME_GETEILT_PROXY=aus` startet chrome-devtools-mcp wie in Teil 1 (`stdio: "inherit"`), ohne
+   Proxy.
+
+### Dateien
+
+| Datei | Änderung |
+|---|---|
+| `tools/chrome-geteilt-kern.mjs` (neu) | reine Teile und Proxy-Logik, **ohne Nebenwirkung beim Import** (testbar) |
+| `tools/chrome-geteilt.mjs` | Chrome-Start bleibt; danach `aufraeumen()`, dann Proxy statt `stdio: "inherit"` |
+| `tools/tests/chrome-geteilt.test.mjs` (neu), `tools/tests/fake-mcp.mjs` (neu) | `node --test tools/tests` |
+| `CLAUDE.md` §7, `INSTALL.md` | Tabs schließen sich beim Session-Ende; Antwort „Browser belegt“ |
+
+Der Link `~/.claude/tools/chrome-geteilt.mjs` ist ein Symlink (mklink). Node löst ihn für das Hauptskript auf, deshalb
+findet `import "./chrome-geteilt-kern.mjs"` die Datei neben dem Ziel im Repo. install.ps1 bleibt unverändert.
+
+### Zustand (rechnerweit)
+
+Ordner `CHROME_GETEILT_ZUSTAND`, Standard `~/.claude/tools`:
+
+- `chrome-geteilt.lock`: kurze Sperre um `new_page`. Inhalt `<pid> <ms>`, angelegt mit `openSync(…, "wx")`.
+- `chrome-geteilt-fokus.lock`: Messsperre. JSON `{pid, seit, werkzeug}`.
+- `chrome-geteilt-tabs/<pid>.json`: `{pid, port, ziele: [targetId…]}`, atomar geschrieben (tmp + rename).
+
+### Kern (`chrome-geteilt-kern.mjs`), Schnittstellen
+
+- `zeilenTeiler(beiZeile)`: liefert `(chunk) => void`, teilt an `\n` (StringDecoder, Multibyte über Chunk-Grenzen),
+  ruft `beiZeile(zeile)` ohne `\n`.
+- `holeSeiten(port)`: `GET /json/list`, 2 s; nur `type === "page"`; Fehler → `null`.
+- `neueTabs(vorher, nachher, url)`: Seiten in `nachher`, deren `id` nicht in `vorher` steht. Genau eine → `[id]`.
+  Mehrere → nur die mit gleicher `url` oder gleichem Origin und Pfad wie `url`. Bleibt es nicht genau eine → `[]`
+  (nicht zuordenbar, also nie schließen).
+- `schliesseTabs(port, ids)`: Nimmt nur ids, die noch in `/json/list` stehen. Wären danach keine Seiten mehr übrig,
+  erst `PUT /json/new?about:blank`, sonst beendet sich Chrome mit dem letzten Fenster (am 15.12. hatte es nur eine
+  Seite). Dann `GET /json/close/<id>` je id. Fehler und 404 übergehen; jede Anfrage 2 s.
+- `istLebendig(pid)`: `process.kill(pid, 0)`; `EPERM` → lebt, sonst tot.
+- `nimmSperre(datei, {warteMs: 60000, altMs: 120000})`: `wx` in einer Schleife (100 ms). Bei `EEXIST` gilt: Halter
+  tot oder älter als `altMs` → löschen, neu versuchen. Nach `warteMs` → `null` (ohne Sperre weiter). Ergebnis ist eine
+  Freigabe-Funktion; sie löscht nur, wenn der Inhalt noch der eigene ist.
+- `registriere(ordner, port, ids)`, `aufraeumen(ordner, port)`: Für Dateien fremder, toter PIDs ruft
+  `aufraeumen` `schliesseTabs(datei.port, datei.ziele)` und löscht die Datei. Lebende und eigene bleiben.
+- `fokusPruefen(datei, werkzeug)` → `"frei" | "eigen" | {fremd: {werkzeug, seit}}`. Eine Sperre mit toter PID oder
+  älter als 30 min gilt als frei. Dazu `fokusNehmen` und `fokusAbgeben`; abgeben löscht nur die eigene Sperre.
+- `starteProxy({kind, ein, aus, port, ordner})`: die Logik unten. Gibt `beenden(grund)` zurück. Die Streams kommen
+  als Parameter, damit Tests ohne echte Prozesse laufen.
+
+### Proxy-Ablauf
+
+1. **Client → Server** (stdin): `zeilenTeiler`; jede Zeile hängt an eine Promise-Kette, damit die Reihenfolge
+   bleibt. Zeile parsen, bei Fehler unverändert weiterreichen (auch Arrays und Nicht-JSON).
+   - `tools/call` `new_page`: `nimmSperre`, `vorher = holeSeiten`, `wartend.set(key(id), {art: "neu", url, vorher,
+     freigeben, seit})`, dann weiterreichen.
+   - Werkzeug aus Entscheidung 4: `fokusPruefen`. Gehört die Sperre einer anderen Session, reicht der Proxy die
+     Zeile **nicht** weiter. Er antwortet selbst mit `{"jsonrpc":"2.0","id":…,"result":{"content":[{"type":"text",
+     "text":"Browser belegt: Eine andere Session misst gerade (<werkzeug> seit <hh:mm>). Später erneut versuchen,
+     oder ohne Messung weiterarbeiten."}],"isError":true}}`. Ist sie frei oder eigen: `fokusNehmen`, für den
+     Abschluss eines Paars bzw. Einzelaufruf `wartend.set(key(id), {art: "fokus-ende"})`, dann weiterreichen.
+   - Alles andere unverändert weiterreichen (`kind.stdin.write(zeile + "\n")`).
+2. **Server → Client** (Kind-stdout): `zeilenTeiler`. **Nur ganze Zeilen** nach stdout schreiben, auch die eigenen
+   Antworten aus 1. Gibt `write` `false` zurück, wird das Kind-stdout pausiert, bis `drain` kommt. JSON parsen nur,
+   wenn `wartend` nicht leer ist. Bei einer Antwort mit wartendem `id` erst die Zeile schreiben, dann:
+   - `neu`: `nachher = holeSeiten`, `eigene.push(...neueTabs(...))`, `registriere`, `freigeben()`.
+   - `fokus-ende`: Bei `performance_start_trace` mit `autoStop: false` und bei `screencast_start` hält die Sperre bis
+     zur Antwort auf das Gegenstück. Sonst `fokusAbgeben`.
+3. **Wartende ohne Antwort** (abgebrochen, `notifications/cancelled`): Ein Takt alle 10 s gibt `neu`-Einträge nach
+   120 s frei, ohne Zuordnung.
+4. **Ende**, einmalig über `beenden(grund)`: Messsperre abgeben, `kind.stdin.end()`, bis 3 s auf das Kind warten,
+   dann `kind.kill()`, `schliesseTabs(port, eigene)` (alles zusammen höchstens 5 s), Registerdatei löschen, Exit.
+   Auslöser:
+   - stdin `end`/`close` (Claude Code schließt die Leitung)
+   - `exit` des Kinds (dann dessen Code)
+   - `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGBREAK`
+   - Wachhund alle 5 s (`unref`): `!istLebendig(process.ppid)`
+   Ein hartes Beenden unter Windows (TerminateProcess) lässt nichts mehr laufen. Dann räumt `aufraeumen()` beim
+   nächsten Start eines beliebigen Proxys auf, über die Registerdatei.
+5. Fehler in der eigenen Logik dürfen den MCP-Strom nie brechen: try/catch je Zeile, im Zweifel unverändert
+   weiterreichen. Nur stderr für eigene Meldungen.
+
+### Invarianten
+
+- stdout trägt nur ganze JSON-RPC-Zeilen.
+- Geschlossen wird nur, was der Diff unter Sperre dieser Session zuordnet. Mehrdeutig heißt: nichts schließen.
+- Nie die letzte Seite schließen, nie Chrome beenden.
+- Jede Sperre hat eine Alterung und eine PID-Prüfung, kein Halter blockiert für immer.
+
+### Prüfung
+
+- **Unit** (`node --test tools/tests`): `zeilenTeiler` (Grenze mitten in einer Zeile und in einem UTF-8-Zeichen,
+  5-MB-Zeile); `neueTabs` (eine, keine, zwei mit URL-Treffer, zwei mehrdeutig); `nimmSperre` (zwei gleichzeitig,
+  Halter tot, Halter zu alt, Zeitlimit → `null`); `schliesseTabs` gegen einen Fake-Chrome (`node:http`:
+  `/json/version`, `/json/list`, `PUT /json/new`, `/json/close/<id>`), darunter die Schutzregel für die letzte Seite
+  und 404 bei schon geschlossenem Tab; `aufraeumen` (tote PID → schließt, lebende bleibt); `fokusPruefen` (frei,
+  eigen, fremd, tot, zu alt).
+- **Ende-zu-Ende**: echter Proxy-Prozess mit `CHROME_GETEILT_MCP_BIN=tools/tests/fake-mcp.mjs` (neue Env, nur für
+  Tests) und Fake-Chrome-Port. Das Fake-MCP antwortet auf `new_page` mit `PUT /json/new?<url>` am Fake-Chrome und
+  auf jeden anderen Aufruf mit einem leeren Ergebnis. Fälle:
+  - Zwei Proxys öffnen gleichzeitig je einen Tab; stdin des einen endet → nur dessen Tab ist zu.
+  - Proxy A `performance_start_trace` → B `lighthouse_audit` bekommt „Browser belegt“ (`isError`), A
+    `performance_stop_trace` → B kommt durch.
+  - Eine Antwortzeile von 5 MB kommt unverändert an.
+  - A wird hart beendet (`kill`) → beim Start von B schließt `aufraeumen` A's Tab.
+  - Mit `CHROME_GETEILT_PROXY=aus` läuft der alte Weg.
+- **Von Hand auf diesem PC, nie am Chrome 9333:** eigenes Chrome mit `CHROME_GETEILT_PORT=9444` und Profil im
+  Temp-Ordner. Eine Session mit `claude -p --mcp-config <temp.json> --strict-mcp-config` öffnet per `new_page`
+  einen Tab und endet; der Tab ist danach zu. Mit `CHROME_GETEILT_LOG=<datei>` (neu, nur Diagnose) zeigt das Log,
+  welcher Auslöser aus Schritt 4 gefeuert hat. Das Ergebnis kommt unter „Stand“.
+- `node --check` auf beide Dateien, `claude mcp list` bleibt „Connected“ (nach dem Merge).
+
+### Risiken
+
+- **Ein Proxy-Fehler legt jeden Browser-Test lahm.** Dagegen stehen die Ende-zu-Ende-Tests, „im Zweifel
+  weiterreichen“ und der Notausgang `CHROME_GETEILT_PROXY=aus`.
+- **Fremden Tab geschlossen:** nur bei falscher Zuordnung. Dagegen stehen die Sperre um `new_page` und die Regel
+  „mehrdeutig heißt nichts schließen“. Ein Popup einer anderen Session genau im Zeitfenster mit gleicher URL bleibt
+  als Restgrenze.
+- **Tabs aus Popups** (Klick mit `target=_blank`) zählt die Session nicht als eigene, sie bleiben offen.
+  Restgrenze, im Dokument genannt.
+- **Laufende Sessions** behalten nach dem Pull den alten Wrapper, bis ihr MCP-Prozess neu startet.
+
+### Vorherige Fassung (Gliederung vom ersten Plan)
 
 Rahmen: `may-kit-sperren` ist **je Arbeitsbaum** (Zustand im Repo, nur aktiv bei `.claude/sperren` = `an`), das Chrome
 ist **je Rechner**. Beides braucht einen rechnerweiten Teil.
@@ -139,3 +278,43 @@ Opus/high, keine Critical/High. Behoben in der Folge von 9befe76 (Trockenlauf im
   tragen). `-RemoveChrome` sichert auch eine alte Kopie am Zielort weg, sonst käme die Einrichtung beim nächsten Lauf
   wieder. Trockenlauf im Wegwerf-Zuhause (9 Fälle) wie erwartet, `claude mcp list` dort „Connected“, echte
   `mcpServers` unverändert.
+- 2026-12-15: Teil 2 ausgeplant (Arbeiter „3“, Opus): Schließen beim Session-Ende (Controller), Messsperre im Proxy
+  statt in `may-kit-sperren` (Entscheidung 2). Branch `chrome-teil2`. Nächster Schritt: Umsetzung auf Sonnet high,
+  danach Opus-Review.
+- 2026-12-16: Teil 2 umgesetzt (Arbeiter „3“, Sonnet high), Branch `chrome-teil2`. `node --test tools/tests`: 37 von 37
+  grün, dreimal hintereinander. Handtest mit eigenem Chrome auf Port 9444, Temp-Profil und Temp-Zustandsordner (Chrome
+  9333 nicht berührt): `claude -p` öffnet per `new_page` einen Tab und endet; das Log zeigt `tab: …`, dann
+  `ende: stdin-ende`, `geschlossen: …`; danach steht nur noch `about:blank` im Chrome, der Registerordner ist leer.
+  Abweichungen vom Plan: (1) `fokusNehmen` prüft und nimmt in einem Schritt (tmp + `link`, nie halb sichtbar), damit
+  zwei Sitzungen sie nicht beide bekommen; `fokusPruefen` bleibt für die reine Abfrage. (2) `aufraeumen()` läuft im
+  Hintergrund nach dem Start des Proxys, damit ein langsames Chrome den MCP-Start nicht aufhält. (3) Die Sperre hält
+  bei `performance_stop_trace` und `screencast_stop` nur, wenn diese Sitzung sie hält; Fehlantworten von `*_start`
+  geben die Sperre sofort zurück. (4) Fällt das Laden des Kerns aus, startet der Wrapper ohne Proxy (wie
+  `CHROME_GETEILT_PROXY=aus`). (5) Eine Registerdatei, deren Chrome nicht antwortet, bleibt eine Woche liegen statt
+  sofort gelöscht zu werden. Nicht geprüft: `claude mcp list` nach dem Merge, ein Lauf auf dem Laptop. Nächster Schritt:
+  Opus-Review (Nebenläufigkeit, Proxy), dann Merge durch den Controller.
+
+### Review findings 3e8fca1 (Opus/high, 2026-12-16)
+
+Behoben in der Folge (Sonnet high, 41 Tests grün, dreimal): **M1** parallele Messaufrufe einer Sitzung gaben die
+Sperre mit der ersten Antwort frei (`fokusLoesen` prüft jetzt auch offene `fokus`-Einträge); **M2** bei Fehlantwort oder
+ohne Sperre ordnet `neueTabs(..., {streng: true})` nur noch bei URL-Treffer zu (ein fremdes Popup wurde sonst als eigener
+Tab registriert); **L1** `schliesseTabs` läuft unter `chrome-geteilt.lock` (zwei gleichzeitig endende Sitzungen
+konnten die letzte Seite schließen); **L2** veraltete Sperren werden per `rename` übernommen (`entferneVeraltet`);
+**L3** `beenden` gibt die Sperre eines laufenden `new_page` frei; **L5** nach `exit` des Kindes bis zu 500 ms auf das
+Ende von stdout warten, vor dem Exit `aus` leeren. Test „fehlt das Kern-Modul“ prüft jetzt den echten Fallback.
+**L4** (PID-Wiederverwendung unter Windows) bleibt Restgrenze: nur ein Leck (Tabs einer toten Session bleiben offen,
+Messsperre bis zu 30 min belegt, Wachhund feuert nie), kein Fehlschließen; Abhilfe wäre die Startzeit des Prozesses in
+den Dateien.
+
+**H1 offen, Eskalation an Opus (nicht behoben):** `notifications/cancelled` wird nicht ausgewertet. chrome-devtools-mcp
+beantwortet abgebrochene Anfragen nicht (SDK bricht bei `signal.aborted` ab, `third_party/index.js:28851`, `:28867`),
+der `wartend`-Eintrag löst sich erst durch den Takt. (a) Esc auf ein langsames `new_page`: `chrome-geteilt.lock` bleibt
+120–130 s belegt, das nächste `new_page` wartet 60 s in `nimmSperre`, und weil `behandleAnfrage` in der Promise-Kette
+awaited wird, steht in der Zeit jede weitere Zeile der Session (im Versuch erreichte `take_snapshot` das Kind nach
+60 208 ms). (b) Abgebrochenes `lighthouse_audit`, `resize_page`, `performance_start_trace`: Messsperre 15 min, alle
+anderen Sitzungen bekommen „Browser belegt“. Vorschlag des Reviews: `notifications/cancelled` mit `requestId` in
+`wartend` sofort wie eine Fehlantwort abschließen (bei `neu` nachher holen, streng zuordnen, freigeben; bei `fokus`
+lösen); dazu die Sperre nicht in der Kette awaiten, sodass andere Zeilen nicht hinter `nimmSperre` stehen. Entscheidung
+und Umsetzung auf Opus (Nebenläufigkeit im Proxy), Tests: Abbruch eines `new_page`, Abbruch einer Messung, Zeile
+hinter wartender Sperre kommt durch.
