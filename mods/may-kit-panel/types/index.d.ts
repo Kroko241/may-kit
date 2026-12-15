@@ -33,11 +33,77 @@ export type Modellwahl = {
   planung: boolean
 }
 
+/** This chat's team role (set by the person with `/team`, kept with the conversation). `name` null: the tab title counts. */
+export type TeamRolle = { rolle: 'controller' | 'arbeiter'; name: string | null; teamName: string | null }
+
+/** The controller's picture of its team, for the chip: living workers, orders still lying in the store, two controllers claiming it. */
+export type TeamStand = { mitglieder: number; offen: number; konflikt: 'mehrere' | null; /** Orders of the last answer held for the "Send orders" button. */ gehalten?: number }
+
+/** An order for this worker that waits for the person (the last answer asks something): shown with the buttons Run and Discard. */
+export type AuftragWartet = { id: string; vonName: string; modell: string; effort: string }
+
 /** The model and effort the session ran on before the first switch: what the "↺" button restores. */
 export type Vorher = { modell: string; effort: string | null }
 
 /** The panel's language: German when the `language` setting says so, English otherwise. */
 export type Sprache = 'de' | 'en'
+
+/**
+ * Controller and workers (plan docs/plans/2026-12-15-controller-und-arbeiter.md): the result of the last
+ * order a worker ran or turned down. Written by the worker's panel into its own `mitglied:<sessionId>`.
+ */
+export type Quittung = { id: string; status: 'ausgefuehrt' | 'abgelehnt' | 'fehler'; grund?: string; at: number }
+
+/**
+ * One chat that carries a team role, as it shows in the machine-wide `$.store` under `mitglied:<sessionId>`.
+ * Only the session itself writes its entry. `lebt` is the last sign of life in ms.
+ */
+export type Mitglied = {
+  sessionId: string
+  /** `teamId()`: repo root plus the optional team name. */
+  team: string
+  rolle: 'controller' | 'arbeiter'
+  /** "1", "2" … for a worker; free for a controller (display only). */
+  name: string
+  modell: string | null
+  effort: string | null
+  /** No turn runs and no step of the panel runs. */
+  ruht: boolean
+  /** The last answer ends with an open question to the person. */
+  frage: boolean
+  /** Since when the session rests or is busy, ms. */
+  seit: number
+  lebt: number
+  /** The last order run here; `text` at most 120 characters. */
+  auftrag?: { id: string; text: string; at: number }
+  quittung?: Quittung
+  /** Core line of the last answer after an order, at most 200 characters. */
+  meldung?: string
+  /**
+   * This chat's earlier session ids, newest first, at most 3: a /clear goes on under a new id, and an
+   * order the controller wrote before its own /clear still counts as its.
+   */
+  frueher?: string[]
+}
+
+/**
+ * An order for one worker: `$.store` key `befehl:<sessionId of the worker>`. Written only by the
+ * controller's panel, deleted only by the worker's panel. `an` is the worker's sessionId (the key's tail).
+ */
+export type Befehl = {
+  id: string
+  team: string
+  von: string
+  vonName: string
+  an: string
+  modell: 'opus' | 'sonnet' | 'fable'
+  effort: 'low' | 'medium' | 'high' | 'xhigh'
+  /** Compact first (with the worker's own last /compact hint, else without instructions). */
+  compact: boolean
+  /** The order text, 1–8000 characters. */
+  text: string
+  at: number
+}
 
 declare module 'claude-code' {
   interface PluginState {
@@ -72,6 +138,12 @@ declare module 'claude-code' {
        * or its kind since 2026-12-09: "netz" (the internet may go), "konto" (an account switch).
        */
       pause: false | 'netz' | 'konto'
+      /** Controller or worker (since 2026-12-15), kept with the conversation; null: no team role. */
+      team: TeamRolle | null
+      /** Controller only: the team as the store shows it, for the chip. */
+      teamStand: TeamStand | null
+      /** Worker only: an order that waits for the person's word. */
+      auftragWartet: AuftragWartet | null
     }
   }
 }

@@ -3,7 +3,7 @@
 // (register.tsx) imports them and carries them out; the Splint workshop on atlas loads this very file with
 // plain Node (type stripping, so only erasable type syntax stands here: no enum, no namespace, no <T>x).
 // What the markers mean and how the orders read is defined here once, for both.
-import type { Hinweis, Modellwahl, Sprache, Vorher } from '../types'
+import type { Befehl, Hinweis, Mitglied, Modellwahl, Sprache, Vorher } from '../types'
 
 /** A model's display name in the orders and labels. */
 export const modellName = (m: Modellwahl['modell']) => (m === 'opus' ? 'Opus' : m === 'fable' ? 'Fable' : 'Sonnet')
@@ -159,6 +159,41 @@ export const DE = {
   tippKonto:
     'Pause vor einem Kontowechsel, für alle Chats auf diesem Rechner: Jede laufende Runde sichert Stand und Überlegungen in einer Notiz und hält an. Sobald claude-switch das Konto gewechselt hat, geht es von selbst weiter.',
   tippKontoAn: 'Wartet auf claude-switch. Klick hebt die Pause von Hand auf.',
+  // controller and workers (2026-12-15)
+  teamGesetzt: (was: string) => `Team-Rolle gesetzt: ${was}`,
+  teamAus: 'Team-Rolle aufgehoben',
+  controllerWort: 'Controller',
+  arbeiterWort: 'Arbeiter',
+  teamStatus: (rolle: string, team: string, lebende: number) => `${rolle} · Team ${team} · ${lebende} Arbeiter aktiv`,
+  teamKeine: 'Dieser Chat hat keine Team-Rolle',
+  teamNameFehlt: 'Name fehlt: /team arbeiter 1',
+  teamNurPerson: 'Die Team-Rolle setzt nur die Person selbst, per /team',
+  auftraegeSenden: (n: number) => `Aufträge senden (${n})`,
+  auftragWartet: (name: string) => `Auftrag von „${name}“ wartet`,
+  auftragAbgelehnt: (g: string) => `Auftrag abgelehnt: ${g}`,
+  ablehnGrund: {
+    team: 'anderes Team',
+    controller: 'der Absender ist nicht der Controller dieses Teams',
+    alt: 'älter als 6 Stunden',
+    doppelt: 'schon ausgeführt',
+    ungueltig: 'ungültiger Auftrag',
+    person: 'von dir verworfen',
+  } as Record<string, string>,
+  zweiController: 'Zwei Controller im Team: /team controller <teamname> trennt sie',
+  zielUnbekannt: (name: string) => `Kein Arbeiter „${name}“ im Team`,
+  zielMehrdeutig: (name: string) => `„${name}“ gibt es mehrfach im Team`,
+  zielTot: (name: string) => `Arbeiter „${name}“ meldet sich nicht (geschlossen?)`,
+  keinFreier: 'Kein Arbeiter ist frei',
+  auftragBelegt: (name: string) => `Arbeiter „${name}“ hat noch einen offenen Auftrag`,
+  auftraegeVerloren: 'Gehaltene Aufträge gingen beim Neuladen des Panels verloren',
+  auftragAusfuehren: 'Ausführen',
+  auftragVerwerfen: 'Verwerfen',
+  tippAuftrag: 'Ein Auftrag des Controllers wartet auf dein Wort, weil die letzte Antwort dich etwas fragt oder du dazwischen geschrieben hast. Ausführen stellt Modell und Effort um und reicht ihn der Session ein, Verwerfen löscht ihn.',
+  auftragGeloescht: 'Der Auftrag liegt nicht mehr im Speicher',
+  auftragNichtAusgefuehrt: (g: string) => `Auftrag nicht ausgeführt: ${g}`,
+  auftragKopf: (von: string, modell: string, effort: string) => `Auftrag von Controller „${von}“ (jetzt ${modell} ${effort}):`,
+  teamHilfe:
+    'Team: /team controller [teamname] macht diesen Chat zum Controller, /team arbeiter [name] [teamname] zum Arbeiter (ohne Name gilt der Tab-Titel), /team aus hebt die Rolle auf. Der Controller schreibt Aufträge als WORKER ORDER-Block; das Panel des Arbeiters stellt Modell und Effort um und reicht den Auftrag danach ein. Teams trennen sich nach Repo und Teamname.',
 }
 
 export const EN: typeof DE = {
@@ -306,6 +341,40 @@ export const EN: typeof DE = {
   tippKonto:
     'Pause before an account switch, for every chat on this machine: each running turn secures its state and reasoning in a note and stops. Once claude-switch has switched the account, the chats carry on by themselves.',
   tippKontoAn: 'Waiting for claude-switch. A click lifts the pause by hand.',
+  teamGesetzt: (was: string) => `Team role set: ${was}`,
+  teamAus: 'Team role removed',
+  controllerWort: 'Controller',
+  arbeiterWort: 'Worker',
+  teamStatus: (rolle: string, team: string, lebende: number) => `${rolle} · team ${team} · ${lebende} ${lebende === 1 ? 'worker' : 'workers'} active`,
+  teamKeine: 'This chat has no team role',
+  teamNameFehlt: 'Name missing: /team worker 1',
+  teamNurPerson: 'Only the person sets the team role, with /team',
+  auftraegeSenden: (n: number) => `Send orders (${n})`,
+  auftragWartet: (name: string) => `Order from "${name}" is waiting`,
+  auftragAbgelehnt: (g: string) => `Order turned down: ${g}`,
+  ablehnGrund: {
+    team: 'another team',
+    controller: 'the sender is not this team’s controller',
+    alt: 'older than 6 hours',
+    doppelt: 'already run',
+    ungueltig: 'invalid order',
+    person: 'discarded by you',
+  } as Record<string, string>,
+  zweiController: 'Two controllers in the team: /team controller <teamname> separates them',
+  zielUnbekannt: (name: string) => `No worker "${name}" in the team`,
+  zielMehrdeutig: (name: string) => `"${name}" exists more than once in the team`,
+  zielTot: (name: string) => `Worker "${name}" does not answer (closed?)`,
+  keinFreier: 'No worker is free',
+  auftragBelegt: (name: string) => `Worker "${name}" still has an open order`,
+  auftraegeVerloren: 'Held orders were lost when the panel reloaded',
+  auftragAusfuehren: 'Run',
+  auftragVerwerfen: 'Discard',
+  tippAuftrag: 'An order from the controller waits for your word because the last answer asks you something or you wrote in between. Run switches model and effort and submits it to the session, Discard deletes it.',
+  auftragGeloescht: 'The order is no longer in the store',
+  auftragNichtAusgefuehrt: (g: string) => `Order not run: ${g}`,
+  auftragKopf: (von: string, modell: string, effort: string) => `Order from controller "${von}" (now ${modell} ${effort}):`,
+  teamHilfe:
+    'Team: /team controller [teamname] makes this chat the controller, /team worker [name] [teamname] a worker (without a name the tab title counts), /team off removes the role. The controller writes orders as a WORKER ORDER block; the worker’s panel switches model and effort and then submits the order. Teams are told apart by repo and team name.',
 }
 
 export const TEXTE: Record<Sprache, typeof DE> = { de: DE, en: EN }
@@ -634,4 +703,308 @@ export function hinweisArt(antwort: string): HinweisArt | null {
 export function kontextZeile(aktuell: Vorher | null): string {
   const lauf = aktuell ? `running ${modellKurz(aktuell.modell)}${aktuell.effort ? ` ${aktuell.effort}` : ''}. ` : ''
   return `may-kit: ${lauf}A new task that needs planning (CLAUDE.md §1) and every turn that changes files start with the model choice (§3, for planning §2): pick by the criteria as if nothing ran, then compare — same model → **Model:** line and carry on; other model, either way → **Next:** (before planning with the line Phase: planning). The panel's order "… (now <model> <effort>)." has settled the choice for its phase. At a cut point end with **Compact now:** (§3a); a review recommendation or an open question does not block it.`
+}
+
+// ── Controller and workers (plan docs/plans/2026-12-15-controller-und-arbeiter.md) ──────────────────
+// The controller's answer carries `WORKER ORDER` blocks; the panel turns them into `befehl:<sessionId>`
+// entries in the machine-wide store, the worker's panel runs them. Everything here is pure: the store,
+// the clock and the sessions stay in register.tsx.
+
+/** One order block read from an answer: who it is for, on which model and effort, the text. */
+export type Auftrag = { ziel: string; modell: Befehl['modell']; effort: Befehl['effort']; compact: boolean; text: string }
+
+export const AUFTRAG_MAX = 8000
+/** A worker counts as alive for this long after its last sign of life. */
+export const LEBT_MS = 180_000
+/** An order older than this is turned down (a leftover from a closed session). */
+export const BEFEHL_ALT_MS = 6 * 3_600_000
+
+/** A name as the person and the model write it: `„1“`, `"1"`, ` 1 ` and `1` are one name. */
+export const nameNorm = (s: string): string =>
+  s
+    .replace(/[„“”"'‚‘’«»]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+
+/**
+ * The team of a chat: the repo root (case-insensitive and with either slash, as on Windows) plus the
+ * optional team name. Two windows on the same repo are one team unless a team name tells them apart.
+ */
+export function teamId(wurzel: string, name: string | null): string {
+  const w = wurzel.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  return `${w}#${name ? nameNorm(name) : ''}`
+}
+
+/** What the team line shows for a team: its name, else the repo folder's name. */
+export function teamAnzeige(team: string): string {
+  const i = team.lastIndexOf('#')
+  const wurzel = i < 0 ? team : team.slice(0, i)
+  const name = i < 0 ? '' : team.slice(i + 1)
+  return name || wurzel.split('/').filter(Boolean).pop() || wurzel
+}
+
+const KOPF = /^WORKER ORDER\s*(?:→|->)\s*(.+?)\s*·\s*(opus|sonnet|fable)\s+(low|medium|high|xhigh)(\s*·\s*compact)?[ \t]*$/i
+const ZAUN = /^\s*(`{3,})(.*)$/
+
+/**
+ * The `WORKER ORDER` blocks of an answer, in order. A block is a header line on its own, then at once a
+ * fenced code block whose content is the order text (see CLAUDE.md §3c). Blocks inside another code
+ * block (examples in docs and plans) do not count; so do not a header without its code block, an empty
+ * text and a text over {@link AUFTRAG_MAX} characters.
+ */
+export function auftraegeAus(antwort: string): Auftrag[] {
+  const zeilen = antwort.split(/\r?\n/)
+  const aus: Auftrag[] = []
+  let zaun: string | null = null // the fence that is open outside any order block
+  for (let i = 0; i < zeilen.length; i++) {
+    const z = zeilen[i]
+    if (zaun !== null) {
+      const m = z.match(ZAUN)
+      if (m && m[1].length >= zaun.length && m[2].trim() === '') zaun = null
+      continue
+    }
+    const kopf = z.trim().match(KOPF)
+    if (kopf) {
+      const auf = zeilen[i + 1]?.match(ZAUN)
+      if (!auf) continue
+      let ende = -1
+      for (let j = i + 2; j < zeilen.length; j++) {
+        const zu = zeilen[j].match(ZAUN)
+        if (zu && zu[1].length >= auf[1].length && zu[2].trim() === '') {
+          ende = j
+          break
+        }
+      }
+      if (ende < 0) continue
+      const text = zeilen.slice(i + 2, ende).join('\n').trim()
+      i = ende
+      if (!text || text.length > AUFTRAG_MAX) continue
+      aus.push({
+        ziel: nameNorm(kopf[1]),
+        modell: kopf[2].toLowerCase() as Befehl['modell'],
+        effort: kopf[3].toLowerCase() as Befehl['effort'],
+        compact: !!kopf[4],
+        text,
+      })
+      continue
+    }
+    const m = z.match(ZAUN)
+    if (m) zaun = m[1]
+  }
+  return aus
+}
+
+/**
+ * The tab title out of the tail of a transcript, as `may-kit-sperren` reads it (`titelAusTranskript`):
+ * the last `custom-title` (set by the person) beats the last `ai-title`. `abgeschnitten` says that the
+ * text starts mid-file, so its first line may be torn. Never throws; at most 60 characters.
+ */
+export function titelAus(ende: string, abgeschnitten = false): string | null {
+  const zeilen = ende.split('\n')
+  if (abgeschnitten) zeilen.shift()
+  let ai: string | null = null
+  for (let i = zeilen.length - 1; i >= 0; i--) {
+    const z = zeilen[i]
+    const eigen = z.includes('"type":"custom-title"')
+    if (!eigen && (ai || !z.includes('"type":"ai-title"'))) continue
+    let o: { customTitle?: unknown; aiTitle?: unknown } | null
+    try {
+      o = JSON.parse(z)
+    } catch {
+      continue
+    }
+    const t = eigen ? o?.customTitle : o?.aiTitle
+    if (typeof t !== 'string' || !t.trim()) continue
+    const titel = t.trim().replace(/\s+/g, ' ').slice(0, 60)
+    if (eigen) return titel
+    ai = titel
+  }
+  return ai
+}
+
+export const lebendig = (m: Mitglied, jetzt: number): boolean => jetzt - m.lebt < LEBT_MS
+
+type ZielGrund = 'unbekannt' | 'mehrdeutig' | 'tot' | 'kein-freier'
+
+/**
+ * The worker an order is for. Only workers of the same team count. A name must match exactly one living
+ * worker; `free` takes the longest resting worker without an open question, one already on the wanted
+ * model first.
+ */
+export function zielWaehlen(ziel: string, team: string, alle: Mitglied[], modell: string, jetzt: number): { ok: Mitglied } | { grund: ZielGrund } {
+  const arbeiter = alle.filter(m => m.team === team && m.rolle === 'arbeiter')
+  const wunsch = nameNorm(ziel)
+  if (wunsch === 'free') {
+    const frei = arbeiter.filter(m => lebendig(m, jetzt) && m.ruht && !m.frage)
+    if (!frei.length) return { grund: 'kein-freier' }
+    const gleich = (m: Mitglied) => (m.modell && modellKurz(m.modell) === modellKurz(modell) ? 0 : 1)
+    frei.sort((a, b) => gleich(a) - gleich(b) || a.seit - b.seit)
+    return { ok: frei[0] }
+  }
+  const passend = arbeiter.filter(m => nameNorm(m.name) === wunsch)
+  if (!passend.length) return { grund: 'unbekannt' }
+  const lebende = passend.filter(m => lebendig(m, jetzt))
+  if (!lebende.length) return { grund: 'tot' }
+  if (lebende.length > 1) return { grund: 'mehrdeutig' }
+  return { ok: lebende[0] }
+}
+
+/** The one living controller of a team; 'mehrere' when two windows both claim it (no order is then accepted). */
+export function controllerVon(team: string, alle: Mitglied[], jetzt: number): Mitglied | 'keiner' | 'mehrere' {
+  const c = alle.filter(m => m.team === team && m.rolle === 'controller' && lebendig(m, jetzt))
+  return c.length === 0 ? 'keiner' : c.length > 1 ? 'mehrere' : c[0]
+}
+
+const MODELLE = ['opus', 'sonnet', 'fable']
+const EFFORTS = ['low', 'medium', 'high', 'xhigh']
+
+/**
+ * Whether a worker's panel runs an order: true, or the reason as a key (`ablehnGrund` in the texts):
+ * 'ungueltig' (model, effort or text out of range), 'team' (another team), 'controller' (the sender is not
+ * the team's one living controller), 'alt' (over 6 h), 'doppelt' (this order ran here already).
+ */
+export function annehmen(b: Befehl, ich: Mitglied, alle: Mitglied[], jetzt: number): true | string {
+  if (!MODELLE.includes(b.modell) || !EFFORTS.includes(b.effort) || typeof b.text !== 'string' || !b.text.trim() || b.text.length > AUFTRAG_MAX) return 'ungueltig'
+  if (b.team !== ich.team) return 'team'
+  const c = controllerVon(ich.team, alle, jetzt)
+  // the controller's earlier ids count too: its /clear goes on under a new one (review 2026-12-15, H1)
+  if (typeof c === 'string' || (c.sessionId !== b.von && !(Array.isArray(c.frueher) && c.frueher.includes(b.von)))) return 'controller'
+  if (jetzt - b.at > BEFEHL_ALT_MS) return 'alt'
+  if (ich.auftrag?.id === b.id) return 'doppelt'
+  return true
+}
+
+/**
+ * The order as the worker's session reads it. It goes in framed (without `asUser`), so the session sees a
+ * teammate's message, never a word of the person. "(now <model> <effort>)" is the phrase of the panel's
+ * other orders: the model counts as settled for this phase (CLAUDE.md §3 Mechanics).
+ */
+export const auftragText = (b: Befehl, sprache: Sprache = 'en'): string =>
+  `${TEXTE[sprache].auftragKopf(b.vonName, modellName(b.modell), b.effort)}\n\n${b.text}`
+
+const kurz = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
+const uhr = (ms: number) => {
+  const d = new Date(ms)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+const QUITTUNG_MAX_MS = 2 * 3_600_000
+export const MELDUNG_MAX = 200
+
+/**
+ * The core line of an answer, what a worker reports to its controller after an order: the first line that
+ * is not the model line, not empty and not inside a code fence, without markdown marks, at most 200
+ * characters ('' when the answer holds no such line).
+ */
+export function kernzeile(antwort: string): string {
+  let zaun = false
+  for (const roh of String(antwort ?? '').split(/\r?\n/)) {
+    const z = roh.trim()
+    if (/^(```|~~~)/.test(z)) {
+      zaun = !zaun
+      continue
+    }
+    if (zaun || !z || /^\*\*(Model|Modell):\*\*/i.test(z)) continue
+    const sauber = z
+      .replace(/\*\*|__|`/g, '')
+      .replace(/^[-*>#\s]+/, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (sauber) return kurz(sauber, MELDUNG_MAX)
+  }
+  return ''
+}
+
+/**
+ * The controller's view of its team, one line behind the prompt (English, like the other context line):
+ * each worker's model, whether it is busy, idle, asks the person or is gone, orders still pending and the
+ * latest receipts. At most 600 characters.
+ */
+export function teamZeile(ich: Mitglied, alle: Mitglied[], offen: Befehl[], jetzt: number): string {
+  const arbeiter = alle.filter(m => m.team === ich.team && m.rolle === 'arbeiter').sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+  const zustand = (m: Mitglied) => (!lebendig(m, jetzt) ? 'gone' : !m.ruht ? 'busy' : m.frage ? 'idle, asks the person' : 'idle')
+  const teile = arbeiter.map(m => {
+    const lauf = [m.modell ? modellKurz(m.modell) : null, m.effort].filter(Boolean).join(' ')
+    if (!lebendig(m, jetzt)) return `„${m.name}“ gone`
+    const dauer = !m.ruht ? ` ${Math.max(0, Math.round((jetzt - m.seit) / 60000))} min` : ''
+    const auftrag = !m.ruht && m.auftrag ? ` (order ${kurz(m.auftrag.text.replace(/\s+/g, ' '), 30)})` : ''
+    // what the worker said at the end of its last order, shortened: the line holds ten workers
+    const gemeldet = m.ruht && m.meldung ? ` — reported: ${kurz(m.meldung.replace(/\s+/g, ' '), 60)}` : ''
+    return `„${m.name}“ ${lauf ? `${lauf}, ` : ''}${zustand(m)}${dauer}${auftrag}${gemeldet}`
+  })
+  const wartend = offen
+    .filter(b => b.team === ich.team)
+    .map(b => {
+      const m = arbeiter.find(a => a.sessionId === b.an)
+      return `„${m?.name ?? '?'}“ (${m ? zustand(m).split(',')[0] : 'gone'})`
+    })
+  const quittungen = arbeiter
+    .filter(m => m.quittung && jetzt - m.quittung.at < QUITTUNG_MAX_MS)
+    .map(m => {
+      const q = m.quittung!
+      const was = q.status === 'ausgefuehrt' ? 'executed' : q.status === 'abgelehnt' ? 'rejected' : 'failed'
+      return `„${m.name}“ ${was} ${uhr(q.at)}${q.grund ? ` (${kurz(q.grund, 24)})` : ''}`
+    })
+  const zwei = controllerVon(ich.team, alle, jetzt) === 'mehrere' ? ' WARNING: two controllers in this team, no order is accepted.' : ''
+  // the warning stands first: a cut at 600 characters must not take it away
+  const zeile =
+    `may-kit team ${teamAnzeige(ich.team)}:${zwei} ${teile.length ? teile.join('; ') : 'no workers'}.` +
+    (wartend.length ? ` Orders pending: ${wartend.join(', ')}.` : '') +
+    (quittungen.length ? ` Last receipts: ${quittungen.join('; ')}.` : '')
+  return kurz(zeile, 600)
+}
+
+/** A store entry as a team member, or null when it is none (a foreign or half-written value is no member). */
+export function mitgliedAus(x: unknown): Mitglied | null {
+  if (typeof x !== 'object' || x === null) return null
+  const o = x as Record<string, unknown>
+  const ok =
+    typeof o.sessionId === 'string' &&
+    typeof o.team === 'string' &&
+    (o.rolle === 'controller' || o.rolle === 'arbeiter') &&
+    typeof o.name === 'string' &&
+    typeof o.ruht === 'boolean' &&
+    typeof o.frage === 'boolean' &&
+    typeof o.seit === 'number' &&
+    typeof o.lebt === 'number'
+  return ok ? (o as unknown as Mitglied) : null
+}
+
+/** What `/team …` asks for. A single word after `arbeiter` is the name, a second one the team name. */
+export type TeamArgs =
+  | { art: 'status' }
+  | { art: 'aus' }
+  | { art: 'controller'; teamName: string | null }
+  | { art: 'arbeiter'; name: string | null; teamName: string | null }
+  | { art: 'fehler' }
+
+export function teamArgs(args: string): TeamArgs {
+  const teile = args.replace(/[„“”"'‚‘’«»]/g, '').trim().split(/\s+/).filter(Boolean)
+  const wort = teile[0]?.toLowerCase()
+  if (wort === undefined) return { art: 'status' }
+  if (wort === 'aus' || wort === 'off') return { art: 'aus' }
+  if (wort === 'controller') return { art: 'controller', teamName: teile.slice(1).join(' ') || null }
+  if (wort === 'arbeiter' || wort === 'worker') {
+    const rest = teile.slice(1)
+    return { art: 'arbeiter', name: rest[0] ?? null, teamName: rest.slice(1).join(' ') || null }
+  }
+  return { art: 'fehler' }
+}
+
+/** A store entry as an order, or null when it is none. Whether its values are fit to run is `annehmen`'s question. */
+export function befehlAus(x: unknown): Befehl | null {
+  if (typeof x !== 'object' || x === null) return null
+  const o = x as Record<string, unknown>
+  const ok =
+    typeof o.id === 'string' &&
+    typeof o.team === 'string' &&
+    typeof o.von === 'string' &&
+    typeof o.vonName === 'string' &&
+    typeof o.an === 'string' &&
+    typeof o.modell === 'string' &&
+    typeof o.effort === 'string' &&
+    typeof o.compact === 'boolean' &&
+    typeof o.text === 'string' &&
+    typeof o.at === 'number'
+  return ok ? (o as unknown as Befehl) : null
 }

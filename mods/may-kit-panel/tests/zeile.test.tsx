@@ -432,12 +432,12 @@ const FORTSETZEN = 'Pause over. Carry on where you left off. If a review was cut
 
 function autoBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an: boolean) {
   const vomPlugin: string[] = []
-  const eingang: Array<{ text: string; turnId?: string; context?: readonly string[]; vomPlugin: boolean }> = []
+  const eingang: Array<{ text: string; turnId?: string; context?: readonly string[]; vomPlugin: boolean; origin?: { kind: string }; asUser?: boolean }> = []
   const toasts: string[] = []
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('prompt.submit', (_, e) => {
     if (e.origin?.kind === 'plugin') vomPlugin.push(e.text)
-    eingang.push({ text: e.text, turnId: e.turnId, context: e.context, vomPlugin: e.origin?.kind === 'plugin' })
+    eingang.push({ text: e.text, turnId: e.turnId, context: e.context, vomPlugin: e.origin?.kind === 'plugin', origin: e.origin, asUser: (e as { asUser?: boolean }).asUser })
     return { text: e.text, context: e.context }
   })
   on('ui.toast', (_, e) => {
@@ -459,6 +459,8 @@ function autoBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an:
   })
   const speicher = new Map<string, unknown>()
   on('store.get', (_, e) => ({ value: speicher.get(e.key) }) as never)
+  // `ifVersion` (the panel writes `befehl:` keys with `ifVersion: 0`) is the engine's to decide under the
+  // store's lock; this stand-in does not model it, so no test here claims an order is not overwritten
   on('store.set', (_, e) => (speicher.set(e.key, e.value), { value: undefined }) as never)
   let antwort = AUTO_ANTWORT
   on('session.messages', () => ({ value: [{ role: 'user', text: 'go' }, { role: 'assistant', text: antwort }] }) as never)
@@ -1244,4 +1246,384 @@ test('account-switch pause: an empty account file is no switch; the file the pau
   const an = await $.ui.mount({ ...BAND, surface: 'vscode' })
   expect((await an.find({ key: 'konto' }))?.props.variant).toBe('secondary')
   await an.unmount()
+})
+
+// ── Controller and workers (2026-12-15): /team, the member entry, the chip ──────────────────────────
+
+const WURZEL = 'C:\\Repo\\planner'
+const TEAM_ID = 'c:/repo/planner#'
+
+function teamBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], sid: string | (() => string)) {
+  const b = autoBuehne($, on, false)
+  on('session.id', () => ({ value: typeof sid === 'string' ? sid : sid() }) as never)
+  on('session.root', () => ({ value: WURZEL }) as never)
+  on('store.keys', () => ({ value: [...b.speicher.keys()] }) as never)
+  on('store.delete', (_, e) => (b.speicher.delete(e.key), { value: undefined }) as never)
+  return b
+}
+
+test('/team worker 1: the entry lands in the store with team, name and state; the chip names the role', async ($, on) => {
+  const b = teamBuehne($, on, 's-1')
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await $.command.run({ command: 'team', args: 'worker 1' })
+  await b.warten()
+  expect(b.speicher.get('mitglied:s-1')).toMatchObject({ sessionId: 's-1', rolle: 'arbeiter', name: '1', team: TEAM_ID, ruht: true, frage: false })
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await ui.find({ key: 'team' }))?.props.label).toBe('Worker „1“ · planner')
+  await ui.unmount()
+})
+
+test('/team controller: the chip counts the living workers of its team, not those of another team', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  const jetzt = Date.now()
+  const arbeiter = (sid: string, team: string, lebt: number) => ({ sessionId: sid, team, rolle: 'arbeiter', name: sid, modell: 'sonnet', effort: 'high', ruht: true, frage: false, seit: jetzt, lebt })
+  b.speicher.set('mitglied:a', arbeiter('a', TEAM_ID, jetzt))
+  b.speicher.set('mitglied:b', arbeiter('b', TEAM_ID, jetzt - 600_000))
+  b.speicher.set('mitglied:c', arbeiter('c', 'c:/repo/anders#', jetzt))
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await $.command.run({ command: 'team', args: 'controller' })
+  await b.warten()
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await ui.find({ key: 'team' }))?.props.label).toBe('Controller · planner (1)')
+  await ui.unmount()
+})
+
+test('/team off removes the entry and the chip', async ($, on) => {
+  const b = teamBuehne($, on, 's-1')
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await $.command.run({ command: 'team', args: 'worker 2' })
+  await b.warten()
+  expect(b.speicher.has('mitglied:s-1')).toBe(true)
+  await $.command.run({ command: 'team', args: 'off' })
+  await b.warten()
+  expect(b.speicher.has('mitglied:s-1')).toBe(false)
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect(await ui.find({ key: 'team' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a chat without a role writes nothing into the store', async ($, on) => {
+  const b = teamBuehne($, on, 's-9')
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect([...b.speicher.keys()].filter(k => k.startsWith('mitglied:'))).toEqual([])
+})
+
+// ── Controller: WORKER ORDER blocks become entries in the store ─────────────────────────────────────
+
+const ZWEI_AUFTRAEGE = [
+  'Orders out.',
+  'WORKER ORDER → 1 · Sonnet high · compact',
+  '```',
+  'Implement stage 3.',
+  '```',
+  'WORKER ORDER → „2“ · Opus xhigh',
+  '```',
+  'Plan the next part.',
+  '```',
+].join('\n')
+
+function arbeiterSetzen(b: ReturnType<typeof teamBuehne>, namen: string[]) {
+  const jetzt = Date.now()
+  for (const n of namen)
+    b.speicher.set(`mitglied:w${n}`, { sessionId: `w${n}`, team: TEAM_ID, rolle: 'arbeiter', name: n, modell: 'sonnet', effort: 'high', ruht: true, frage: false, seit: jetzt - 60_000, lebt: jetzt })
+}
+
+async function alsController(b: ReturnType<typeof teamBuehne>, $: Parameters<TestBody>[0]) {
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await $.command.run({ command: 'team', args: 'controller' })
+  await b.warten()
+}
+
+test('controller, auto on: two blocks write two orders for the named workers', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['1', '2'])
+  await alsController(b, $)
+  b.antwortSetzen(ZWEI_AUFTRAEGE)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ team: TEAM_ID, von: 'c-1', an: 'w1', modell: 'sonnet', effort: 'high', compact: true, text: 'Implement stage 3.' })
+  expect(b.speicher.get('befehl:w2')).toMatchObject({ an: 'w2', modell: 'opus', effort: 'xhigh', compact: false, text: 'Plan the next part.' })
+})
+
+test('controller, auto off: the orders wait for the button, a press sends them', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  arbeiterSetzen(b, ['1', '2'])
+  await alsController(b, $)
+  b.antwortSetzen(ZWEI_AUFTRAEGE)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect([...b.speicher.keys()].filter(k => k.startsWith('befehl:'))).toEqual([])
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await ui.find({ key: 'auftraege' }))?.props.label).toBe('Send orders (2)')
+  await ui.press({ key: 'auftraege' })
+  await b.warten()
+  expect([...b.speicher.keys()].filter(k => k.startsWith('befehl:')).sort()).toEqual(['befehl:w1', 'befehl:w2'])
+  await ui.unmount()
+  const nach = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect(await nach.find({ key: 'auftraege' })).toBeUndefined()
+  await nach.unmount()
+})
+
+test('controller: an unknown target is said; a second `free` block finds no worker once the first took the only one', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['1'])
+  await alsController(b, $)
+  b.antwortSetzen(
+    ['WORKER ORDER → 7 · Sonnet high', '```', 'x', '```', 'WORKER ORDER → free · Sonnet high', '```', 'first', '```', 'WORKER ORDER → free · Sonnet high', '```', 'second', '```'].join('\n'),
+  )
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect([...b.speicher.keys()].filter(k => k.startsWith('befehl:'))).toEqual(['befehl:w1'])
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ text: 'first' })
+  expect(b.toasts.join()).toContain('No worker \\"7\\" in the team')
+  expect(b.toasts.join()).toContain('No worker is free')
+})
+
+test('controller: the prompt carries the team line beside the model line, only with a living worker', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  await alsController(b, $)
+  await b.person('first')
+  expect(b.eingang.at(-1)?.context?.some(z => z.startsWith('may-kit team'))).toBe(false)
+  arbeiterSetzen(b, ['1'])
+  await b.person('second')
+  const kontext = b.eingang.at(-1)?.context ?? []
+  expect(kontext[0]).toMatch(/^may-kit: /)
+  expect(kontext.find(z => z.startsWith('may-kit team'))).toContain('„1“ Sonnet high, idle')
+})
+
+// ── Worker: takes over the controller's order ───────────────────────────────────────────────────────
+
+function arbeiterBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], sid: string | (() => string) = 'w-1') {
+  const b = teamBuehne($, on, sid)
+  const befehle: string[] = []
+  on('command.list', () => ({ value: [{ name: 'model' }, { name: 'effort' }] }) as never)
+  on('command.run', (_, e) => (befehle.push(`/${e.command} ${e.args}`), { text: '' }))
+  on('session.model', () => ({ value: 'claude-opus-5-5' }) as never)
+  return { ...b, befehle }
+}
+
+const CONTROLLER = (jetzt: number) => ({ sessionId: 'c-1', team: TEAM_ID, rolle: 'controller', name: 'Controller', modell: 'opus', effort: 'xhigh', ruht: true, frage: false, seit: jetzt, lebt: jetzt })
+const BEFEHL = (jetzt: number, mehr: Record<string, unknown> = {}) => ({
+  id: 'b-1', team: TEAM_ID, von: 'c-1', vonName: 'Controller', an: 'w-1', modell: 'sonnet', effort: 'high', compact: false, text: 'Say hello.', at: jetzt, ...mehr,
+})
+
+async function alsArbeiter(b: ReturnType<typeof arbeiterBuehne>, $: Parameters<TestBody>[0], controller = true) {
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await $.command.run({ command: 'team', args: 'worker 1' })
+  await b.warten()
+  if (controller) b.speicher.set('mitglied:c-1', CONTROLLER(Date.now()))
+}
+
+test('worker at rest: /model, /effort, then the order framed, receipt written, order deleted', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $)
+  b.befehle.length = 0
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
+  await b.pollen()
+  expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
+  const auftrag = b.eingang.find(e => e.text.startsWith('Order from controller'))
+  expect(auftrag?.text).toBe('Order from controller "Controller" (now Sonnet high):\n\nSay hello.')
+  expect(auftrag?.origin?.kind).toBe('plugin')
+  expect(auftrag?.asUser).toBeFalsy()
+  expect(b.speicher.has('befehl:w-1')).toBe(false)
+  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ auftrag: { id: 'b-1', text: 'Say hello.' }, quittung: { id: 'b-1', status: 'ausgefuehrt' } })
+})
+
+test('worker: the closing line of the order\'s turn becomes the entry\'s report, an interrupted turn reports nothing', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $)
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
+  await b.pollen()
+  expect((b.speicher.get('mitglied:w-1') as { meldung?: string }).meldung).toBeUndefined()
+  b.antwortSetzen('**Model:** Sonnet high fits.\n\n**Done:** Stage 1 — `x` is ready.\n- detail')
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ meldung: 'Done: Stage 1 — x is ready.' })
+  // the next order starts the report over; its turn is cut off: no report
+  b.speicher.set('befehl:w-1', { ...BEFEHL(Date.now()), id: 'b-2' })
+  await b.pollen()
+  expect((b.speicher.get('mitglied:w-1') as { meldung?: string }).meldung).toBeUndefined()
+  await b.beginn('t2')
+  await b.ende('t2', { reason: 'interrupted', isAborted: true })
+  await b.warten()
+  expect((b.speicher.get('mitglied:w-1') as { meldung?: string }).meldung).toBeUndefined()
+})
+
+test('worker in a running turn: the order waits and runs once the turn is over', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $)
+  b.befehle.length = 0
+  await b.beginn('t1')
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
+  await b.pollen()
+  expect(b.befehle).toEqual([])
+  expect(b.speicher.has('befehl:w-1')).toBe(true)
+  await b.ende('t1')
+  await b.pollen()
+  expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
+})
+
+test('worker whose last answer asks the person: the order is held, Discard turns it down, Run runs it', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $)
+  b.befehle.length = 0
+  b.antwortSetzen('Done with part one. Shall I start part two?')
+  await b.beginn('t1')
+  await b.ende('t1')
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
+  await b.pollen()
+  expect(b.befehle).toEqual([])
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect(await ui.find({ key: 'auftrag-ausfuehren' })).toBeDefined()
+  await ui.press({ key: 'auftrag-verwerfen' })
+  await b.warten()
+  await ui.unmount()
+  expect(b.speicher.has('befehl:w-1')).toBe(false)
+  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ quittung: { id: 'b-1', status: 'abgelehnt', grund: 'person' } })
+  // a second order, Run this time
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { id: 'b-2' }))
+  await b.pollen()
+  const zwei = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await zwei.press({ key: 'auftrag-ausfuehren' })
+  await b.warten()
+  await zwei.unmount()
+  expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
+  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ quittung: { id: 'b-2', status: 'ausgefuehrt' } })
+})
+
+test('worker turns down an order of someone who is not the controller and an old one; a second run of one is dropped silently', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $)
+  b.befehle.length = 0
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { von: 'fremd', id: 'b-x' }))
+  await b.pollen()
+  expect(b.speicher.has('befehl:w-1')).toBe(false)
+  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ quittung: { id: 'b-x', status: 'abgelehnt', grund: 'controller' } })
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now() - 7 * 3_600_000, { id: 'b-y' }))
+  await b.pollen()
+  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ quittung: { id: 'b-y', status: 'abgelehnt', grund: 'alt' } })
+  expect(b.befehle).toEqual([])
+  // the same order twice: the second is not run again
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { id: 'b-z' }))
+  await b.pollen()
+  b.befehle.length = 0
+  b.speicher.set('mitglied:c-1', CONTROLLER(Date.now()))
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { id: 'b-z' }))
+  await b.pollen()
+  // dropped without a word: no second run, no new receipt, the entry is gone
+  expect(b.befehle).toEqual([])
+  expect(b.speicher.has('befehl:w-1')).toBe(false)
+  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ quittung: { id: 'b-z', status: 'ausgefuehrt' } })
+})
+
+test('a chat that is no worker leaves an order lying', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
+  await b.pollen()
+  expect(b.befehle).toEqual([])
+  expect(b.speicher.has('befehl:w-1')).toBe(true)
+})
+
+test('worker whose last turn was interrupted holds the order for the person', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $)
+  b.befehle.length = 0
+  await b.beginn('t1')
+  await b.ende('t1', { reason: 'interrupted', isAborted: true })
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
+  await b.pollen()
+  expect(b.befehle).toEqual([])
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect(await ui.find({ key: 'auftrag-ausfuehren' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('worker: with no living controller the order waits instead of being turned down', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $, false)
+  b.befehle.length = 0
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
+  await b.pollen()
+  expect(b.befehle).toEqual([])
+  expect(b.speicher.has('befehl:w-1')).toBe(true)
+  b.speicher.set('mitglied:c-1', CONTROLLER(Date.now()))
+  await b.pollen()
+  expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
+})
+
+test('controller: an answer without orders takes back the ones held for the button', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  arbeiterSetzen(b, ['1'])
+  await alsController(b, $)
+  b.antwortSetzen(ZWEI_AUFTRAEGE)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  const mit = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect(await mit.find({ key: 'auftraege' })).toBeDefined()
+  await mit.unmount()
+  b.antwortSetzen('Never mind, no orders after all.')
+  await b.beginn('t2')
+  await b.ende('t2')
+  await b.warten()
+  const ohne = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect(await ohne.find({ key: 'auftraege' })).toBeUndefined()
+  await ohne.unmount()
+})
+
+// Review 2026-12-15, H1: /clear goes on under a new session id, without session.start.
+test('worker /clear: the entry moves to the new id, the order lying for the old one follows and waits for the person', async ($, on) => {
+  let sid = 'w-1'
+  const b = arbeiterBuehne($, on, () => sid)
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }) as never)
+  await alsArbeiter(b, $)
+  b.befehle.length = 0
+  await b.beginn('t1')
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
+  await $.session.end({ reason: 'clear', sessionId: 'w-1', resume: {} } as never)
+  expect(b.speicher.has('mitglied:w-1')).toBe(false)
+  sid = 'w-2'
+  await b.pollen()
+  expect(b.speicher.has('befehl:w-1')).toBe(false)
+  expect(b.speicher.get('befehl:w-2')).toMatchObject({ id: 'b-1', an: 'w-2' })
+  expect(b.speicher.get('mitglied:w-2')).toMatchObject({ rolle: 'arbeiter', name: '1', team: TEAM_ID, frueher: ['w-1'] })
+  // held for the person: nothing switched, the buttons show
+  expect(b.befehle).toEqual([])
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect(await ui.find({ key: 'auftrag-ausfuehren' })).toBeDefined()
+  await ui.press({ key: 'auftrag-ausfuehren' })
+  await b.warten()
+  await ui.unmount()
+  expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
+})
+
+test('controller /clear: the old entry leaves at once, the new one names the old id; held orders are dropped', async ($, on) => {
+  let sid = 'c-1'
+  const b = teamBuehne($, on, () => sid)
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }) as never)
+  arbeiterSetzen(b, ['1'])
+  await alsController(b, $)
+  b.antwortSetzen(ZWEI_AUFTRAEGE)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  await $.session.end({ reason: 'clear', sessionId: 'c-1', resume: {} } as never)
+  expect(b.speicher.has('mitglied:c-1')).toBe(false)
+  sid = 'c-2'
+  await b.pollen()
+  expect(b.speicher.get('mitglied:c-2')).toMatchObject({ rolle: 'controller', frueher: ['c-1'] })
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect(await ui.find({ key: 'auftraege' })).toBeUndefined()
+  expect((await ui.find({ key: 'team' }))?.props.label).toBe('Controller · planner (1)')
+  await ui.unmount()
 })

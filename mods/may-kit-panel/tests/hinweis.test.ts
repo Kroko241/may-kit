@@ -3,6 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import {
   aktualisieren,
   antwortDerRunde,
+  textDerRunde,
   AUTO_MAX,
   autoAusfuehren,
   autoNeu,
@@ -1219,4 +1220,17 @@ test('the pause switch: kind and account read from the store; a value of an olde
   expect(pauseWert({ an: true, art: 'konto', konto: '  ' })).toEqual({ an: true, art: 'konto', konto: null, datei: null })
   expect(pauseWert({ an: 'yes', art: 'other' })).toEqual({ an: false, art: 'netz', konto: null, datei: null })
   expect(pauseWert(undefined)).toEqual({ an: false, art: 'netz', konto: null, datei: null })
+})
+
+test('textDerRunde: alle Texte des Turns, nicht der vorherigen Runde, Tool-Ergebnisse stören nicht', () => {
+  const runde = [
+    { role: 'user', text: 'old prompt' },
+    { role: 'assistant', text: 'old answer' },
+    { role: 'user', text: 'go' },
+    { role: 'assistant', text: 'WORKER ORDER → 1 · Sonnet high' },
+    { role: 'user', text: '', toolResults: [{}] },
+    { role: 'assistant', text: 'closing text' },
+  ]
+  expect(textDerRunde(runde)).toBe('WORKER ORDER → 1 · Sonnet high\nclosing text')
+  expect(textDerRunde([])).toBe('')
 })
