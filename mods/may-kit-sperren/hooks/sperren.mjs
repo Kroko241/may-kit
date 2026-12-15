@@ -71,6 +71,10 @@ const AUFRAEUMEN = 24 * 60 * MIN;
 export const NUR_AUTOMATISCH = new Set(["git", "release"]);
 // Areas whose commands take seconds: the pre hook waits for a foreign one instead of blocking at once.
 const KURZ = new Set(["git"]);
+// Their automatic lock lives this long. A call denied after the pre hook (permission rule, user) gets no
+// post hook, so its lock stayed until the holder's turn ended or TTL_AUTO ran out (2026-12-15: a denied
+// `sed -i … && git commit` held "git" for over 18 minutes while four sessions waited).
+const TTL_KURZ = 5 * MIN; // a commit with its pre-commit hook (lint, tests) stays well below
 // Without the argument (a session started before 2026-11-17, a repo's fallback hook) the hook's
 // timeout is 10 s; a hook that runs into its timeout would let the command through unlocked.
 const WARTEN_STANDARD_S = 6;
@@ -547,7 +551,7 @@ function fremdeImWeg(b, id) {
 function nehmen(b, id, grund, werkzeug, explizit, agent = null) {
   verzeichnis();
   const jetzt = Date.now();
-  const sperre = { bereich: b, sitzung: id, grund, werkzeuge: werkzeug ? [werkzeug] : [], explizit, seit: jetzt, bis: jetzt + (explizit ? TTL_EXPLIZIT : TTL_AUTO) };
+  const sperre = { bereich: b, sitzung: id, grund, werkzeuge: werkzeug ? [werkzeug] : [], explizit, seit: jetzt, bis: jetzt + (explizit ? TTL_EXPLIZIT : KURZ.has(b) ? TTL_KURZ : TTL_AUTO) };
   if (werkzeug && agent) sperre.agenten = { [werkzeug]: agent };
   const quer = fremdeImWeg(b, id);
   if (quer) return quer;
