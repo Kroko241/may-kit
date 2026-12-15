@@ -57,7 +57,7 @@ Plan: `docs/plans/2026-11-03-checkout.md` · then Opus review
 ```
 ````
 
-The markers (`**Next:**`, `**Model:**`, `**Compact now:**`, `REVIEW RECOMMENDATION`, `Plan:`) stay in English whatever language Claude answers in; the panel reads exactly them.
+The markers (`**Next:**`, `**Model:**`, `**Compact now:**`, `REVIEW RECOMMENDATION`, `Plan:`, `WORKER ORDER`) stay in English whatever language Claude answers in; the panel reads exactly them.
 
 ### 3. Panel — `may-kit-panel`
 
@@ -106,6 +106,14 @@ While a review, compaction or release runs, a spinner stands in for the button; 
 - Pressed during a "⏸" pause, "⇄" turns it into an account-switch pause without a second order. Pressed during an account-switch pause, it lifts it by hand, as does *▶ Resume*. An unreadable or empty account file never counts as a switch: then only a press lifts the pause.
 
 **Review in the background.** A `REVIEW RECOMMENDATION` may carry `- Parallel: Yes` (global `CLAUDE.md` §5: only when the next stage touches none of the reviewed files and builds on none of their new interfaces, and never for auth or security). The order then says *"Start review (parallel)"*: the session starts the reviewer and ends its turn at once, the row shows *Review in background* beside a free Compact button, and the next stage goes on. When the result comes, the session finishes its current step, fixes Low and Medium findings and commits them separately; Critical or High findings go into the plan as an escalation. A block without the field reviews as before.
+
+**Controller and workers.** One chat can lead the others: it writes orders, the panels of the other chats carry them out. You give the roles, per chat, with `/team`:
+
+- `/team controller [teamname]` makes this chat the controller of its team; `/team worker [name] [teamname]` (German: `/team arbeiter …`) makes it a worker with a name such as `1`; without a name a worker takes its chat title. `/team` alone shows the role, `/team off` (`aus`) removes it. Only you can set it: a model, a message from another session or a plugin cannot. Nothing is written for a chat without a role.
+- **A team is one repository folder.** All chats of a role in the same folder form one team, and a chat in a git worktree is a team of its own (its folder differs). Add a team name (`/team controller api`, `/team worker 1 api`) to run several teams in one folder. Chats on another machine are not supported: the store is local to the machine.
+- **The controller** writes `WORKER ORDER → <worker | free> · <Model> <effort>[ · compact]` blocks into its answer, each followed by the order in a code fence (`CLAUDE.md` §3c). With auto mode on, the panel sends them at the end of the answer; otherwise a **Send orders (n)** button does. Its prompts carry a team line: who is busy, idle, asking you or gone, orders still pending, the latest receipts and each idle worker's last closing line. A second controller in the team stops all orders (the line warns).
+- **A worker's panel** checks every order (same team, from the one living controller, younger than 6 h, not run before, model and effort valid, text up to 8000 characters), then runs `/compact` if asked, `/model`, `/effort` and submits the text framed as a teammate's message, never as your word. A worker that is busy waits for the end of the turn; one whose last answer asks you something, whose turn was interrupted, or where you have just typed, shows *Run* and *Discard* instead of acting. It writes a receipt (*executed*, *rejected* with the reason, *failed*) and, when the order's turn ends, its closing line.
+- **What it never does:** an order carries no approval of yours; it cannot run on a chat without a worker role, cannot reach another team, and is not run twice. A worker's `/clear` keeps its role and takes a waiting order with it, held for your word.
 
 The panel speaks the language of your `language` setting: German buttons, messages and orders for `german`, English for everything else. German orders are *"Review starten"*, *"Release nach production"* and *"Modus schnell"* / *"Modus sorgfältig"*; the older German markers (`**Weiter:**`, `REVIEW-EMPFEHLUNG`, `.claude/arbeitsmodus`) are still recognised.
 

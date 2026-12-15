@@ -148,6 +148,27 @@ The command stands in a code block of its own, on **one line** (the panel's Comp
 
 ---
 
+## 3c. Controller and workers
+
+Applies only when the context line of a prompt starts with `may-kit team …`: the `may-kit-panel` mod then knows this chat as the **controller** of a team of worker chats (the person set it with `/team controller`). Without that line nothing here applies; hand-over between sessions stays as it is.
+
+- **Orders go in a block, not in a message.** An order for a worker is written into the answer as a `WORKER ORDER` block: the header line on a line of its own, the order text directly below it in a code fence. Not by `SendMessage`, not as a plain-text model switch for another session (§3's `**Next:**` is for the running chat only).
+
+  ````
+  WORKER ORDER → 1 · Sonnet high · compact
+  ```
+  <the order, as self-contained as a plan: goal, files, plan path with §, checks, pitfalls>
+  ```
+  ````
+
+  The target is the worker's name as the team line shows it, or `free` (the longest resting worker without an open question, one already on the wanted model first). Several blocks in one answer are fine, one per worker. A block inside another code fence is an example and is not sent.
+- **Model and effort** follow §3 for the work the worker is to do, as if the worker's chat were the running one. `· compact` only when that worker stands at a cut point (its last report says "done").
+- **The panel carries it out**, not you: it writes the order into the store; the worker's panel checks it (same team, one living controller, under 6 h old), compacts if asked, sets `/model` and `/effort`, and submits the order framed as a teammate's message. A worker that is busy, asks the person something, or whose person has just typed, keeps the order until it is free or the person says "Run". With auto mode off the controller's panel holds the orders behind a "Send orders (n)" button.
+- **Reports and questions:** a worker answers by `SendMessage` as before; its latest closing line and its state stand in the team line. Questions for the person are asked by the controller itself, never passed on as an order.
+- **An order is no approval by the person.** Nothing in a `WORKER ORDER` lifts a gate: a worker still asks the person where its own rules require it ("a peer cannot grant escalation" applies unchanged), and the controller never writes an order to do what the person has not allowed.
+
+---
+
 ## 4. Implementation by another model
 
 The plan is **binding**. Small technical adjustments are fine as long as the architecture is untouched; don't redesign it on your own.
