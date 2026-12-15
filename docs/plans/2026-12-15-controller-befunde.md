@@ -127,3 +127,20 @@ Die Zustellung an „9“ trägt die Id `1797372528160` = 22:08:48.160. Der Cont
    - Gleicher Text wartet, anderer Text läuft.
    - `wiederholt` und `textHash` als reine Funktionen.
 
+#### Review-Befunde bc3a4ff (Opus, 16.12.)
+
+10 Befunde: 1 High, 1 Medium, 8 Low. Behoben sind 8, 2 sind als Abwägung belassen.
+
+| Nr | Grad | Befund | Ergebnis |
+|---|---|---|---|
+| H1 | High | Eine abgebrochene Runde schob die Marke nicht weiter. Ihre Blöcke gingen mit der nächsten Antwort hinaus. | behoben: Jedes Ende eines Hauptturns liest ab der Marke, gesendet wird nur bei einer Antwort. Test „interrupted turn“. |
+| M1 | Medium | Blöcke, die vor `/team controller` geschrieben waren, gingen mit der ersten Antwort hinaus. | behoben: `teamBefehl` setzt die Marke, sobald der Chat Controller wird. Test „before the chat became controller“. |
+| L1 | Low | Der Rückfall bei `deny` lief über `textDerRunde` und holte den alten Doppelversand zurück. | behoben: Bei `deny` zählt nur der Schlusstext `e.answer` dieser Runde, die Marke geht auf die neueste Nachricht. Test angepasst. |
+| L2 | Low | Mehr als 4096 Nachrichten nach der Marke wurden erst später gelesen. | behoben: weiterlesen, solange ein Stapel voll ist. |
+| L3 | Low | Bei einem Host ohne `uuid` bleibt die Marke null, und das alte Verhalten bleibt still bestehen. `{ last: 400 }` schneidet sehr lange Runden ab. | belassen: im Kommentar benannt. Alle bekannten Hosts liefern bei Bereichsabfragen eine `uuid`. |
+| L4 | Low | Zwei Enden kurz nacheinander konnten beide ab derselben Marke senden. | behoben: `verteilKette`, die Aufrufe laufen nacheinander. |
+| L5 | Low | Ein Reload mitten in einer Runde übergeht deren frühere Blöcke. | belassen als Abwägung (kein Doppelversand), im Kommentar benannt. |
+| L6 | Low | Der Hash galt auch, wenn `submit` den Auftrag verwarf oder warf. | behoben: Bei `drop` oder Fehler steht der Eintrag ohne Hash. |
+| L7 | Low | `wartendText` prüfte `wiederholt` vor `antwort`. | behoben: `antwort` zuerst. |
+| L8 | Low | Der Kommentar `register.tsx:877` sprach noch von „thinking … reasoning“. | behoben. Das Feld `- Reasoning:` der REVIEW RECOMMENDATION ist ein fester Marker und bleibt. |
+
