@@ -8,7 +8,7 @@ Fundstellen gegen `main` `cfae256`. `register.tsx` und `kern.ts` liegen unter `m
 
 | Nr | Befund | Im Code belegt | Vorschlag | Entscheidung offen |
 |---|---|---|---|---|
-| 1 | Antwort auf die offene Frage wartet auf „Ausführen“ | ja, so geplant | Hinweis statt Durchlass | Marius |
+| 1 | Antwort auf die offene Frage wartet auf „Ausführen“ | ja, so geplant | Durchlass mit `· answer` (Plan `2026-12-15-antwort-durchlass.md`) | nein, Marius 15.12.: Durchlass |
 | 2 | Reviews laufen doppelt | ja | Regel in §3c, Teamzeile zeigt offene Empfehlung | nein |
 | 3 | Teamzeile zeigt alte Meldung, alten Auftrag, „idle“ | ja | Meldung je Turn mit Uhrzeit, Auftrag nur solange er läuft | nein |
 | 4 | Absender ist der Tab-Titel | ja | Absender „Controller“ | nein |
@@ -26,6 +26,8 @@ Fundstellen gegen `main` `cfae256`. `register.tsx` und `kern.ts` liegen unter `m
 - `auftraegeZustellen` (`register.tsx:1713`): Steht beim Ziel `frage`, ein Toast „‚8‘ fragt dich: der Auftrag wartet dort auf ‚Ausführen‘“.
 
 **Alternative, falls Marius den Klick sparen will:** Kennung `· answer`, die nur gilt, wenn im Controller-Chat nach der Frage des Arbeiters eine getippte Eingabe kam (das misst der Code, nicht das Modell). Sie belegt weiterhin nicht den Inhalt. Braucht einen eigenen Plan und eine ausdrückliche Entscheidung.
+
+**Entscheidung (Marius, 15.12.):** Durchlass, also die Alternative. Der Vorschlag oben entfällt. Plan: `2026-12-15-antwort-durchlass.md`. Eine Antwort läuft ohne Klick, wenn drei Bedingungen gelten: Der Kopf trägt `· answer`, die Person hat nach der Frage im Controller-Chat geschrieben, und genau diese Frage ist beim Arbeiter noch offen. Eine Freigabe ersetzt die Antwort weiterhin nicht.
 
 ## 2. Doppelte Steuerung der Reviews
 

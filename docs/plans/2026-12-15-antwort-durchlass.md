@@ -1,0 +1,154 @@
+# Antwort auf die Frage eines Arbeiters ohne „Ausführen“ (may-kit-panel 0.13.0)
+
+Repo `C:\Users\Marius\Documents\Webentwicklung\may-kit`. Dateien unter `mods/may-kit-panel/` (kurz `hooks/…`, `types/…`, `tests/…`). Zeilen gegen `main` `cfae256`.
+
+## Kontext
+
+Befund 1 aus `docs/plans/2026-12-15-controller-befunde.md` (PR #3): Arbeiter „8“ fragte die Person, Marius antwortete im Controller-Chat, der Controller gab die Antwort als `WORKER ORDER` weiter, und der Auftrag wartete im Tab „8“ auf „Ausführen“. Grund: `befehlAbholen` hält jeden Auftrag, solange die letzte Antwort des Arbeiters fragt (`hooks/register.tsx:1915`). Entscheidung Marius, 15.12.: Eine solche Antwort soll ohne Klick durchgehen.
+
+**Ziel:** Eine Antwort läuft beim Arbeiter ohne Klick, wenn alle drei Bedingungen gelten:
+
+1. Der Controller markiert den Block mit `· answer`.
+2. Die Person hat nach der Frage im Controller-Chat geschrieben oder dort „Aufträge senden“ gedrückt. Das misst das Panel, nicht das Modell.
+3. Beim Arbeiter ist genau diese Frage noch offen.
+
+Fehlt eine Bedingung, wartet der Auftrag wie heute.
+
+**Was sich nicht ändert:** §3c „An order is no approval by the person“ gilt weiter. Die Antwort klärt Fragen nach Inhalt oder Wahl. Sie ersetzt keine Freigabe (zweites Wort, destruktiver Eingriff, Eskalation). Der Store ist laut `2026-12-15-controller-und-arbeiter.md` („Risiken“) keine Sicherheitsgrenze. Bedingung 2 hindert ein ehrliches Controller-Modell daran, seine eigene Antwort als die der Person durchzuschieben. Den Inhalt der Antwort prüft sie nicht.
+
+## Entscheidungen
+
+| Frage | Entscheidung | Grund |
+|---|---|---|
+| Kennung | `· answer` im Kopf ist Pflicht. Ohne sie wartet ein Auftrag an einen fragenden Arbeiter wie heute. | Ein neuer Auftrag soll eine offene Frage nicht überfahren. |
+| Messung „Person hat geschrieben“ | Die Wanduhr `personTippZeit` des Controllers (letzter Prompt der Person, kein lokaler Befehl) oder die Zeit des Knopfdrucks muss größer sein als `frageSeit` des Arbeiters. | Die `folge`-Zähler gelten nur im eigenen Prozess. Der Store liegt auf einer Maschine, also läuft eine Uhr. |
+| Bindung an die Frage | `Befehl.antwort` übernimmt `frageSeit` des Arbeiters beim Zustellen. Der Arbeiter lässt nur bei `frageOffen && frageSeit === b.antwort` durch. | Bei einer neuen Frage, nach einem Reload oder `/clear` wird geklickt wie heute. |
+| `answer`, aber keine passende offene Frage beim Arbeiter | Wartet auf „Ausführen“, auch wenn ein gewöhnlicher Auftrag laufen würde. | Hat die Person schon im Arbeiter-Tab geantwortet, soll die Antwort nicht noch einmal laufen. |
+| `· compact` mit `· answer` | Erlaubt, Reihenfolge egal, jede Kennung höchstens einmal. | §3a: Die offene Frage steht im eigenen `/compact`-Befehl des Arbeiters. |
+| Übrige Gründe zum Halten | Bleiben: `abgebrochen`, `personTippBei > rundeBei`, Pause, `ruhtGanz`, `pauseEndeBei`. | Was die Person im Arbeiter-Tab tut, geht vor. |
+| Rahmen beim Arbeiter | Eigener Kopf „Antwort von Controller „X“ auf deine offene Frage (jetzt …):“ | Der Arbeiter erkennt die weitergegebene Antwort. Die Wendung „(jetzt …)“ bleibt, §3 hängt an ihr. |
+
+## Änderungen
+
+### 1. `types/index.d.ts`
+
+- `Mitglied.frageSeit?: number`: Wanduhr in ms am Ende des Turns, der die offene Frage gestellt hat. Steht nur, solange `frage` wahr ist.
+- `Befehl.antwort?: number`: `frageSeit` der beantworteten Frage. Nur das Controller-Panel setzt das Feld, und nur wenn die Messung passt.
+- `AuftragWartet.antwort?: boolean`: Die Wartezeile sagt „Antwort … wartet“.
+
+### 2. `hooks/kern.ts` (bleibt rein, nur löschbare Typsyntax, README „Development“)
+
+- `Auftrag` bekommt `antwort: boolean`.
+- `KOPF` (Zeile 801) wird zu
+  `/^WORKER ORDER\s*(?:→|->)\s*(.+?)\s*·\s*(opus|sonnet|fable)\s+(low|medium|high|xhigh)((?:\s*·\s*(?:compact|answer))*)[ \t]*$/i`.
+  In `auftraegeAus`: `kopf[4]` an `·` teilen, trimmen, klein schreiben, Leeres weg. Kommt eine Kennung doppelt vor, ist es kein Kopf (`continue`, wie heute bei unbekanntem Zusatz). Dann `compact: flags.includes('compact')` und `antwort: flags.includes('answer')`.
+- Neu ist `antwortAuf(a: Auftrag, ziel: Mitglied, personZeit: number): number | 'ohne-person' | null`:
+  - `null`, wenn `!a.antwort`, `!ziel.frage` oder `typeof ziel.frageSeit !== 'number'`. Dann ist es ein gewöhnlicher Auftrag.
+  - `ziel.frageSeit`, wenn `personZeit > ziel.frageSeit`.
+  - sonst `'ohne-person'`.
+- Neu ist `auftragHalten(b: Pick<Befehl, 'antwort'>, s: { frageOffen: boolean; frageSeit: number | null; abgebrochen: boolean; personGetippt: boolean }): boolean`:
+  ```ts
+  if (s.abgebrochen || s.personGetippt) return true
+  if (b.antwort !== undefined) return !(s.frageOffen && s.frageSeit === b.antwort)
+  return s.frageOffen
+  ```
+- `befehlAus`: Ergänzung `(o.antwort === undefined || typeof o.antwort === 'number')`.
+- `auftragText`: Ist `b.antwort !== undefined`, steht `antwortKopf` statt `auftragKopf`.
+- Neue Texte in DE und EN:
+  - `antwortKopf`: DE `Antwort von Controller „${von}“ auf deine offene Frage (jetzt ${modell} ${effort}):` / EN `Answer from controller "${von}" to your open question (now ${modell} ${effort}):`
+  - `antwortWartet(name)`: DE `Antwort von „${name}“ wartet` / EN `Answer from "${name}" is waiting`
+  - `antwortOhnePerson(name)`: DE `Antwort an „${name}“ wartet dort auf „Ausführen“: Seit der Frage hast du hier nichts geschrieben.` / EN `Answer to "${name}" waits there for "Run": you wrote nothing here since the question.`
+  - `teamHilfe` bekommt einen Satz: DE `Mit · answer geht die Antwort auf die offene Frage eines Arbeiters ohne „Ausführen“ durch, wenn du nach der Frage hier geschrieben hast.` / EN entsprechend.
+
+### 3. `hooks/register.tsx`
+
+**a) Arbeiter, Frage mit Zeit:**
+- Neue Modulvariable `let frageSeit: number | null = null` neben `frageOffen` (Zeile 1536).
+- `turn.complete`, direkt nach Zeile 2251: `frageSeit = frageOffen ? Date.now() : null`.
+- `session.end` mit `clear`, Zeile 2125: `frageSeit = null`.
+- `mitgliedSchreibenJetzt`, neben `frage: frageOffen`: `...(frageOffen && frageSeit !== null ? { frageSeit } : {})`. Aus `alt` wird das Feld nicht übernommen.
+
+**b) Arbeiter, halten oder durchlassen:**
+- `befehlAbholen` Zeile 1915: Die Bedingung wird zu `auftragHalten(b, { frageOffen, frageSeit, abgebrochen, personGetippt: personTippBei > rundeBei })`.
+- Das Atom `auftragWartet` bekommt `antwort: b.antwort !== undefined`.
+- `nachClear` (Zeile 2021, `personTippBei = ++folge`) hält weiter, über `personGetippt`.
+
+**c) Controller, Zeit der Person:**
+- Neue Modulvariable `let personTippZeit = 0`.
+- `prompt.submit`, Zeile 2177: Wo `personTippBei = personBei` gesetzt wird, kommt `personTippZeit = Date.now()` dazu.
+
+**d) Controller, Zustellen:**
+- `auftraegeZustellen($, liste, spr, personZeit: number)`.
+- In der Schleife nach erfolgreichem `zielWaehlen`: `const frage = antwortAuf(a, z.ok, personZeit)`.
+- In `b` kommt `...(typeof frage === 'number' ? { antwort: frage } : {})`.
+- Ist `frage === 'ohne-person'` und der Eintrag geschrieben, folgt der Toast `t.antwortOhnePerson(z.ok.name)`.
+- Aufrufer:
+  - `auftraegeVerteilen`, Zweig `sofort`: `personTippZeit`.
+  - `gehalteneSenden`: `Date.now()`, denn der Knopfdruck ist das Wort der Person.
+
+**e) Zeile:** Zeilen 2637 und 2695 zeigen bei `wartetJetzt.antwort` den Text `t.antwortWartet(…)` statt `t.auftragWartet(…)`.
+
+### 4. Regeln und Doku
+
+- **`CLAUDE.md` (may-kit, die globale Regeldatei) §3c:**
+  - Im Beispiel und Text zum Kopf steht künftig `[ · compact][ · answer]`.
+  - Neuer Punkt nach „Reports and questions“ (englisch):
+    > **Answers.** When the person answers a worker's question here, pass the answer on as an order to that worker with `· answer` in the header. The panel runs it without the worker's "Run" click only if that question is still open there and the person wrote in this chat (or pressed "Send orders") after the worker asked; otherwise it waits for "Run" as before. Never mark an answer of your own with `· answer`: a question for the person is answered by the person. For the worker such an order carries the person's answer as you relay it: it settles content and choices, it lifts no gate.
+- **`output-styles/marius.md` Zeile 69:** In der Markerliste steht künftig `WORKER ORDER → <target> · <Model> <effort>[ · compact][ · answer]`.
+- **`README.md` Zeile 123:** Der Kopf bekommt `[ · answer]` und einen Satz zum Durchlass.
+- **`.claude-plugin/plugin.json`:** Version 0.13.0.
+- **Befund-Notiz** (`docs/plans/2026-12-15-controller-befunde.md`): Befund 1 trägt die Entscheidung von Marius vom 15.12. und den Verweis auf diesen Plan. Das geschieht mit dem Ablegen dieses Plans, noch vor der Umsetzung.
+
+## Tests
+
+**`tests/team.test.ts` (rein):**
+- `auftraegeAus`:
+  - `· answer`, `· compact · answer` und `· answer · compact` setzen die Kennungen.
+  - `· answer · answer` und `· urgent` ergeben keinen Block.
+  - Die bestehenden `toEqual`-Erwartungen bekommen `antwort: false`.
+- `antwortAuf`: ohne Kennung `null`, Arbeiter ohne Frage `null`, ohne `frageSeit` `null`, Person danach ergibt `frageSeit`, Person davor oder gleichzeitig ergibt `'ohne-person'`.
+- `auftragHalten`, die ganze Matrix:
+  - Ein gewöhnlicher Auftrag hält bei Frage und läuft ohne Frage.
+  - Eine Antwort läuft bei passender `frageSeit` und hält bei anderer `frageSeit` oder ohne offene Frage.
+  - `abgebrochen` und `personGetippt` halten immer.
+- `befehlAus`: Ist `antwort` keine Zahl, ist es kein Befehl.
+- `auftragText`: Kopf der Antwort mit „(now …)“.
+
+**`tests/zeile.test.tsx` (Panel, mit `arbeiterBuehne`, `teamBuehne`, `BEFEHL`):**
+- **Arbeiter, Antwort läuft durch:** Die Antwort fragt (wie im Test „worker whose last answer asks the person“, Zeile 1931). Der Eintrag hat dann `frageSeit`. `BEFEHL(jetzt, { antwort: frageSeit })` führt `/model`, `/effort` und den gerahmten Text aus, der mit `Answer from controller` beginnt.
+- **Arbeiter, Antwort wartet:** Mit `antwort: frageSeit - 1` wartet der Auftrag, die Wartezeile zeigt „Answer from …“, „Run“ führt ihn aus.
+- **Controller, Person schreibt nach der Frage:** Auto an. Der Arbeiter-Eintrag hat `frage: true` und `frageSeit` = jetzt − 60 s. Danach folgt ein Prompt der Person im Controller-Chat (so nachstellen, wie die bestehenden Tests eine Eingabe der Person erzeugen; `eingriff`/`vonPerson`). Die Antwort `WORKER ORDER → 1 · Sonnet high · answer` schreibt dann `befehl:w1` mit `antwort` = `frageSeit`.
+- **Controller, kein Prompt der Person nach der Frage:** `befehl:w1` hat kein `antwort`, und der Toast `antwortOhnePerson` erscheint.
+- **Controller, Auto aus:** Ein Druck auf „Send orders“ nach der Frage setzt `antwort`.
+
+**Prüfung:** `claude plugin validate mods/may-kit-panel` und `claude plugin test mods/may-kit-panel` mit einem aktuellen `claude` (README „Development“, ab 2.1.337).
+
+## Umsetzung, Ablauf
+
+- Eine Etappe. Arbeitsort ist ein Worktree außerhalb des Ordners `may-kit`, denn das Panel lädt aus diesem Ordner nach.
+- Branch `antwort-durchlass`, abgezweigt von `controller-befunde` (PR #3, enthält diesen Plan) oder von `main`, falls PR #3 schon gemergt ist.
+- PR nach `main`, **nicht mergen**. Danach wird der Worktree entfernt.
+- Nach dem Merge zieht Marius `main` im Ordner `may-kit` und installiert nach `INSTALL.md`. Erst dann kennen `~/.claude/CLAUDE.md` und der Style den neuen Kopf.
+
+## Randfälle
+
+- **Der Eintrag des Arbeiters ist beim Zustellen noch nicht geschrieben** (Turn-Ende und Lesen fallen in dieselben Millisekunden): Dann ist `frage` false, der Auftrag geht gewöhnlich hinaus und wird beim Arbeiter wegen der offenen Frage gehalten, wie heute. Praktisch tritt das nicht auf, weil die Person erst nach der Frage schreibt.
+- **Reload des Arbeiter-Panels:** `frageOffen` ist false, `frageSeit` null. Eine Antwort wartet dann auf den Klick, ein gewöhnlicher Auftrag läuft wie heute.
+- **Reload des Controller-Panels:** `personTippZeit` ist 0. Bis zur nächsten Eingabe der Person geht keine Antwort durch.
+- **Der Arbeiter ist beschäftigt, etwa mit einem Review im Hintergrund:** Der Auftrag wartet auf `ruhtGanz`, die Prüfung folgt danach.
+- **Ziel `free`:** Es wählt nie einen fragenden Arbeiter (`zielWaehlen`), `· answer` bleibt dort ohne Wirkung.
+- **Für den Arbeiter liegt schon ein älterer Auftrag:** Er wird nicht überschrieben (`ifVersion: 0`), wie heute.
+
+## Risiken
+
+- **Das Controller-Modell markiert nach einer fremden Eingabe der Person eine eigene Antwort mit `· answer`:** Sie läuft durch. Das Panel kann den Inhalt nicht prüfen. Dagegen stehen die Regel in §3c und die eigenen Gates des Arbeiters. Marius nimmt das mit seiner Entscheidung in Kauf.
+- **Uhr:** Controller und Arbeiter laufen auf derselben Maschine. Sprünge der Systemuhr sind vernachlässigbar.
+- **Regression im Kopf-Regex:** Alte Köpfe müssen gültig bleiben. Das decken die bestehenden `auftraegeAus`-Tests ab.
+
+## Verifikation (Gerät, nach Merge und Pull)
+
+1. Controller und Arbeiter „1“: „1“ endet mit einer Frage. Marius antwortet im Controller-Chat, der Controller schickt `· answer`. „1“ läuft ohne Klick, der Kopf lautet „Antwort von Controller …“.
+2. Ohne Eingabe der Person nach der Frage sendet der Controller `· answer`: Der Controller zeigt den Toast, „1“ zeigt „Antwort von … wartet“.
+3. Marius tippt im Tab „1“ und der Controller sendet `· answer`: Der Auftrag wird gehalten.
+
+**Next:** erst `/compact`, dann `/model` → Sonnet, Effort high. Der Plan legt Schnittstellen, Bedingungen und Tests fest und berührt weder Auth noch RLS. Danach folgt ein Opus-Review wegen des prozessübergreifenden Zustands an der Bestätigungsgrenze.
