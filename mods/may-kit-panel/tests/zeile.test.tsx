@@ -1244,6 +1244,91 @@ test('machine-switch pause: back on the old machine — a new process after 15 m
   expect(b.speicher.get('pause')).toMatchObject({ an: true })
 })
 
+// The new machine: handover files lying in the repo's .claude/uebergabe/ (the chats there have lost their history).
+function uebergabenImRepo(on: Parameters<TestBody>[1], dateien: Record<string, string>) {
+  const norm = (p: string) => p.split(String.fromCharCode(92)).join('/')
+  on('fs.list', (_, e, next) =>
+    norm(e.path).endsWith('/.claude/uebergabe')
+      ? ({ value: [...Object.keys(dateien).map(name => ({ name, kind: 'file', size: 1, mtimeMs: 1, isLink: false })), { name: 'README.md', kind: 'file', size: 1, mtimeMs: 1, isLink: false }, { name: 'alt', kind: 'dir', size: 0, mtimeMs: 0, isLink: false }] } as never)
+      : next(e),
+  )
+  on('fs.read', (_, e, next) => {
+    const name = norm(e.path).split('/.claude/uebergabe/')[1]
+    return name !== undefined && name in dateien ? ({ value: dateien[name] } as never) : next(e)
+  })
+}
+
+const REPO_UEBERGABEN = {
+  '1.md': '# Übergabe 1\nPanel-Rolle: arbeiter „M4“\n\nAufgabe: …',
+  '4.md': '# Übergabe 4\nAufgabe: …',
+}
+
+test('machine switch, new machine: ⏏ shows the number of handovers; a press hands this chat the next free one with its role', async ($, on) => {
+  const b = teamBuehne($, on, 's-1')
+  uebergabenImRepo(on, REPO_UEBERGABEN)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.warten()
+  const zeile = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  // README.md and folders do not count
+  expect((await zeile.find({ key: 'rechner' }))?.props.label).toBe('⏏ 2')
+  expect((await zeile.find({ key: 'rechner' }))?.props.variant).toBe('primary')
+  await zeile.press({ key: 'rechner' })
+  await zeile.unmount()
+  expect(b.speicher.get('pause')).toBeUndefined()
+  expect(b.vomPlugin).toHaveLength(1)
+  expect(b.vomPlugin[0]).toContain('you take over the session "1"')
+  expect(b.vomPlugin[0]).toContain('`.claude/uebergabe/1.md`')
+  expect(b.toasts.join()).toContain('Handover 1.md taken over')
+  // no tab title that matches the file: the person is told how to name the tab
+  expect(b.toasts.join()).toContain('/rename 1')
+  expect(b.speicher.get('uebergabeBelegt')).toEqual({ '1.md': { sitzung: 's-1', at: expect.any(Number) } })
+  // the role of the file is this chat's now
+  await b.warten()
+  const danach = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await danach.find({ key: 'team' }))?.props.label).toBe('Worker „M4“ · planner')
+  await danach.unmount()
+})
+
+test('machine switch, new machine: a file another chat holds is skipped; all held: told, nothing sent; a pause for the internet shows the plain button', async ($, on) => {
+  const b = teamBuehne($, on, 's-2')
+  uebergabenImRepo(on, REPO_UEBERGABEN)
+  b.speicher.set('uebergabeBelegt', { '1.md': { sitzung: 'andere', at: Date.now() - 60_000 } })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.warten()
+  const zeile = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await zeile.press({ key: 'rechner' })
+  await zeile.unmount()
+  expect(b.vomPlugin).toHaveLength(1)
+  expect(b.vomPlugin[0]).toContain('`.claude/uebergabe/4.md`')
+  // the first chat's claim stays, this chat's is added
+  expect(Object.keys(b.speicher.get('uebergabeBelegt') as object).sort()).toEqual(['1.md', '4.md'])
+  // nothing free any more: the same chat holds its own file (a second press takes it again at most), another one cannot
+  b.speicher.set('uebergabeBelegt', { '1.md': { sitzung: 'a', at: Date.now() }, '4.md': { sitzung: 'b', at: Date.now() } })
+  const nochmal = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await nochmal.press({ key: 'rechner' })
+  await nochmal.unmount()
+  expect(b.vomPlugin).toHaveLength(1)
+  expect(b.toasts.join()).toContain('Another chat has already taken over this handover')
+  // while a pause holds, the button is the pause's, not the takeover
+  b.pauseSetzen(true)
+  await b.pollen()
+  const pause = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await pause.find({ key: 'rechner' }))?.props.label).toBe('⏏')
+  await pause.unmount()
+})
+
+test('machine switch, new machine: without a handover folder the button is the plain one and a press starts the pause', async ($, on) => {
+  const b = teamBuehne($, on, 's-3')
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.warten()
+  const zeile = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await zeile.find({ key: 'rechner' }))?.props.label).toBe('⏏')
+  expect((await zeile.find({ key: 'rechner' }))?.props.variant).toBe('secondary')
+  await zeile.press({ key: 'rechner' })
+  await zeile.unmount()
+  expect(b.speicher.get('pause')).toMatchObject({ an: true, art: 'rechner' })
+})
+
 // Review 2026-12-09 of e803c5c: the findings, each as a test of the fixed behaviour.
 const ZUSAMMENFASSUNG = { messages: [{ role: 'user', text: 'Summary of the stage.', toolUses: [] }] }
 

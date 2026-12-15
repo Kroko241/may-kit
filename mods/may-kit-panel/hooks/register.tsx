@@ -49,6 +49,11 @@ import {
   uebergabeSchluessel,
   rolleZeile,
   rechnerPauseAlt,
+  uebergabeDateien,
+  uebergabeWaehlen,
+  uebergabeBelegen,
+  uebergabeBelegtAus,
+  uebergabeRolle,
 } from './kern.ts'
 import type { AutoSchritt, AutoWartet, HinweisArt, Auftrag } from './kern.ts'
 export {
@@ -142,6 +147,10 @@ const PAUSE_KEY = 'pause'
 // this session ran before (a reload keeps it, a new process does not).
 const rechnerAuftrag = atom({ plugin: 'may-kit-panel', key: 'rechnerAuftrag' } as const, null)
 const gestartet = atom({ plugin: 'may-kit-panel', key: 'gestartet' } as const, false)
+// The handover files lying in the repo (names), for the button's number on the new machine; and the claims on them
+// in the store (per machine): which chat took which file over, lapsing after an hour.
+const uebergaben = atom({ plugin: 'may-kit-panel', key: 'uebergaben' } as const, [] as string[])
+const UEBERGABE_KEY = 'uebergabeBelegt'
 // Controller and workers (2026-12-15, plan docs/plans/2026-12-15-controller-und-arbeiter.md): this chat's team
 // role, set by the person with /team and kept with the conversation like the auto switch; the controller's
 // picture of its team for the chip; the order a worker holds for the person's word.
@@ -1033,6 +1042,76 @@ async function rechnerAuftragPruefen($: Dollar, amEnde: boolean) {
   }
 }
 
+// ---------- Machine switch, the new machine (2026-12-15) ----------
+
+/** Last look into the handover folder (ms): at most one in UEBERGABEN_ABSTAND_MS unless forced. */
+let uebergabenBei = 0
+const UEBERGABEN_ABSTAND_MS = 30_000
+/** A takeover is under way (set before any wait): a second press must not send a second order. */
+let uebernimmt = false
+
+/**
+ * The handover files in `.claude/uebergabe/` of the repo, into the atom the button draws its number from. A missing
+ * folder or a refused read is an empty list, never an error.
+ */
+async function uebergabenLesen($: Dollar, erzwingen = false): Promise<string[]> {
+  const jetzt = Date.now()
+  if (!erzwingen && jetzt - uebergabenBei < UEBERGABEN_ABSTAND_MS) return read($, uebergaben).catch(() => [])
+  uebergabenBei = jetzt
+  const wurzel = await wurzelLesen($)
+  const dateien = wurzel
+    ? await $.fs.list(`${wurzel.replace(/[\\/]+$/, '')}/${UEBERGABE_ORDNER}`).then(
+        eintraege => uebergabeDateien(eintraege.filter(x => x.kind === 'file').map(x => x.name)),
+        () => [] as string[],
+      )
+    : []
+  const alt = await read($, uebergaben).catch(() => [] as string[])
+  if (JSON.stringify(alt) !== JSON.stringify(dateien)) await update($, uebergaben, () => dateien).catch(() => undefined)
+  return dateien
+}
+
+/**
+ * The press of ⏏ on the new machine with handovers lying there: this chat takes the one that fits it (its tab title
+ * names it, else the next free one), the claim goes into the store first, the role of the file is taken over, and
+ * the order to read it and carry on goes out. Nothing is written or deleted here: the model deletes the file.
+ */
+async function uebergabeUebernehmen($: Dollar) {
+  if (uebernimmt) return
+  uebernimmt = true
+  const t = TEXTE[await read($, sprache).catch((): Sprache => 'en')]
+  try {
+    const dateien = await uebergabenLesen($, true)
+    const schluessel = uebergabeSchluessel(await titelLesen($, true))
+    const sitzung = (await $.session.id().catch(() => '')).slice(0, 8)
+    const belegt = uebergabeBelegtAus(await $.store.get(UEBERGABE_KEY).catch(() => undefined))
+    const wahl = uebergabeWaehlen(dateien, schluessel, belegt, sitzung, Date.now())
+    if (wahl.datei === null) return void $.ui.toast(wahl.grund === 'belegt' ? t.uebergabeBelegt : t.uebergabeKeine)
+    const datei = wahl.datei
+    await $.store.set(UEBERGABE_KEY, uebergabeBelegen(belegt, datei, sitzung, Date.now()))
+    const wurzel = (await wurzelLesen($)).replace(/[\\/]+$/, '')
+    let text: string
+    try {
+      text = String(await $.fs.read(`${wurzel}/${UEBERGABE_ORDNER}/${datei}`))
+    } catch (err) {
+      // not read: the claim goes back, so another try or another chat can have the file
+      await $.store.set(UEBERGABE_KEY, belegt).catch(() => undefined)
+      return void $.ui.toast(t.uebergabeNichtGelesen(err instanceof Error ? err.message : String(err)))
+    }
+    // the role the file names, unless the person has given this chat one already
+    const rolle = uebergabeRolle(text)
+    if (rolle && !(await read($, team).catch(() => null))) {
+      await teamSetzen($, rolle)
+      await mitgliedSchreiben($)
+    }
+    const titel = datei.replace(/\.md$/i, '')
+    await auftragSenden($, tt => tt.rechnerWeiter(`${UEBERGABE_ORDNER}/${datei}`, titel), true)
+    $.ui.toast(t.uebergabeUebernommen(datei))
+    if (wahl.grund === 'frei' && schluessel !== titel) $.ui.toast(t.uebergabeUmbenennen(titel))
+  } finally {
+    uebernimmt = false
+  }
+}
+
 /** Lifts an old machine-switch pause: the person is back on this machine. Never an order to carry on. */
 async function rechnerZurueck($: Dollar) {
   const w = pauseWert(await $.store.get(PAUSE_KEY).catch(() => undefined))
@@ -1103,6 +1182,8 @@ function pauseUhrStarten($: Dollar) {
         .then(() => pauseLesen($))
         .catch(() => undefined)
         .then(() => nachClear($))
+        .catch(() => undefined)
+        .then(() => uebergabenLesen($))
         .catch(() => undefined)
         .then(() => herzschlag($))
         .then(() => void befehlAbholen($).catch(() => undefined)),
@@ -1884,6 +1965,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const r = await next(e)
     pauseUhrStarten($)
+    void uebergabenLesen($, true).catch(() => undefined)
     // a new process (not a reload of the panel) meeting a machine-switch pause that is old: the person is back on this machine
     if ((await read($, gestartet).catch(() => null)) !== true) {
       await rechnerZurueck($).catch(() => undefined)
@@ -2208,6 +2290,9 @@ export const register: Register = on => {
     const pauseJetzt = pauseWertJetzt !== false
     const kontoPauseJetzt = pauseWertJetzt === 'konto'
     const rechnerPauseJetzt = pauseWertJetzt === 'rechner'
+    // handovers lying in the repo: the button then takes one over (only while no pause holds)
+    const uebergabenJetzt = await read($, uebergaben).catch(() => [] as string[])
+    const uebernehmbar = !pauseJetzt && uebergabenJetzt.length > 0
     const hintergrundJetzt = await read($, reviewHintergrund)
     // controller or worker: the chip names the role and the team (the repo's folder unless the person named one)
     const teamJetzt = await read($, team)
@@ -2390,6 +2475,11 @@ export const register: Register = on => {
     // each chat's order. A press lifts it as ▶ does, and lifting never sends an order to carry on (the work lies on the
     // other machine now); a press during a pause for the internet or an account switch turns that one into it.
     const rechnerDruecken = async () => {
+      if (uebernehmbar) {
+        if (arbeitet) return $.ui.toast(t.arbeitet)
+        if (schrittLaeuft()) return $.ui.toast(t.schrittLaeuftNoch)
+        return uebergabeUebernehmen($).catch(err => $.ui.toast(t.nichtGesendet(err instanceof Error ? err.message : String(err))))
+      }
       try {
         if (rechnerPauseJetzt) {
           await $.store.set(PAUSE_KEY, { an: false, seit: Date.now(), art: 'rechner' })
@@ -2422,7 +2512,7 @@ export const register: Register = on => {
       ['auto', autoJetzt ? t.tippAutoAn : t.tippAutoAus],
       ['pause', pauseJetzt ? t.tippPauseAn : t.tippPauseAus],
       ['konto', kontoPauseJetzt ? t.tippKontoAn : t.tippKonto],
-      ['rechner', rechnerPauseJetzt ? t.tippRechnerAn : t.tippRechner],
+      ['rechner', rechnerPauseJetzt ? t.tippRechnerAn : uebernehmbar ? t.tippRechnerUebergabe(uebergabenJetzt.length) : t.tippRechner],
       ['live', laeuftRelease ? t.tipp.liveLaeuft : t.tipp.live],
       ['blitz', schnell ? t.tipp.blitzAn : t.tipp.blitzAus],
       ['schwer', schwerOhne ? t.tipp.schwerAn : t.tipp.schwerAus],
@@ -2556,7 +2646,13 @@ export const register: Register = on => {
         )}
         {mitTipp(
           'rechner',
-          <Button key="rechner" label={RECHNER} variant={rechnerPauseJetzt ? 'primary' : 'secondary'} dimColor={!rechnerPauseJetzt} onPress={rechnerDruecken} />,
+          <Button
+            key="rechner"
+            label={uebernehmbar ? `${RECHNER} ${uebergabenJetzt.length}` : RECHNER}
+            variant={rechnerPauseJetzt || uebernehmbar ? 'primary' : 'secondary'}
+            dimColor={!rechnerPauseJetzt && !uebernehmbar}
+            onPress={rechnerDruecken}
+          />,
         )}
         {mitRelease
           ? mitTipp(

@@ -143,6 +143,8 @@ declare module 'claude-code' {
       rechnerAuftrag: number | null
       /** True once this session ran before: a reload of the panel keeps it, a new process does not. */
       gestartet: boolean
+      /** The handover files lying in the repo's `.claude/uebergabe/` (names, since 2026-12-15): the number on ⏏ on the new machine. */
+      uebergaben: string[]
       /** Controller or worker (since 2026-12-15), kept with the conversation; null: no team role. */
       team: TeamRolle | null
       /** Controller only: the team as the store shows it, for the chip. */
