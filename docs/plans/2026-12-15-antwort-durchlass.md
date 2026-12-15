@@ -152,3 +152,19 @@ Fehlt eine Bedingung, wartet der Auftrag wie heute.
 3. Marius tippt im Tab „1“ und der Controller sendet `· answer`: Der Auftrag wird gehalten.
 
 **Next:** erst `/compact`, dann `/model` → Sonnet, Effort high. Der Plan legt Schnittstellen, Bedingungen und Tests fest und berührt weder Auth noch RLS. Danach folgt ein Opus-Review wegen des prozessübergreifenden Zustands an der Bestätigungsgrenze.
+
+## Review-Befunde cc1d879 (Opus, 15.12.)
+
+Offen, an Opus eskaliert. **PR #4 erst mergen, wenn H1 und H2 behoben sind.** Probe-Tests aus dem Review (`PROBE1`–`PROBE4`) liegen nur im Scratchpad und sind als Tests neu zu schreiben.
+
+| Nr | Grad | Stelle | Befund | Vorschlag des Reviews |
+|---|---|---|---|---|
+| H1 | High | `kern.ts` `antwortAuf`, `register.tsx` `auftraegeZustellen` | Zeigt der Arbeiter keine offene Frage, wird der `· answer`-Block ein gewöhnlicher Auftrag: ohne `antwort`, ohne Toast, er läuft sofort. Trifft: Person hat schon im Arbeiter-Tab geantwortet (läuft doppelt); Arbeiter nach Reload; `→ free · … · answer`. Widerspricht der Entscheidungstabelle oben; die Spezifikation von `antwortAuf` im Plan selbst ist falsch. | Jeder `· answer`-Block trägt `antwort`; ohne Frage oder Eingabe der Person ein Wächterwert, der immer hält. `free` mit `· answer` lehnt der Controller ab. |
+| H2 | High | `register.tsx` `frageOffen`, `frageSeit`, `session.start` | Beide leben nur im Modul. Nach einem Reload steht der Eintrag auf `frage:false`, gehaltene und neue Aufträge laufen in die offene Frage. Der Randfall „Reload“ oben stimmt so nicht. | In einem Session-Atom halten oder beim Start aus dem eigenen Eintrag zurückholen; dazu H1. |
+| M3 | Medium | `register.tsx` `gehaltenSeit` | Stellt der Arbeiter während des Controller-Turns eine neue Frage, bindet „Aufträge senden“ die ältere Antwort an sie (auch beim Halten wegen `AUTO_MAX`). | `Math.max(Start des Controller-Turns, personTippZeit)` festhalten; eigener Toast für den Knopf-Pfad („you wrote nothing here“ stimmt dort nicht). |
+| M4 | Medium | `kern.ts` `antwortKopf`, `CLAUDE.md` §3c | „lifts no gate“ steht nur beim Controller; §3c gilt für den Arbeiter nicht. Er kann ein weitergereichtes „Ja“ als Freigabe lesen. | Die Gate-Regel in den Kopf des Auftragstexts. |
+| L5 (Rest) | Low | `CLAUDE.md` §3c, `README.md` | „after the worker asked“ passt nicht zum Knopf-Pfad; „entscheide du“ ist nicht geregelt; ein ungültiger Kopf wird ohne Toast verworfen. | Mit H1 und M3 nachziehen. |
+| L6 | Low | `register.tsx` `personTippZeit` | `vonPerson` zählt auch `origin` `undefined`, `unclassified` und `sdk`; `/clear` setzt die Zeit nicht zurück. | Für die Zeit nur `composer`, `bridge`, `slack-ping`; bei `/clear` auf 0. |
+| L7 (Rest) | Low | `register.tsx` `auftraegeZustellen`, `wartendenAusfuehren` | Ist der Schlüssel belegt, geht die Antwort nur mit Toast verloren; „Ausführen“ kann den Antwort-Kopf in ein Gespräch ohne Frage schicken. | Nach H1 neu bewerten. |
+
+Behoben: Kopf-Beispiel und Widerspruch in §3c (L5), `store.set`-Mock samt Test für den belegten Schlüssel (L7).
