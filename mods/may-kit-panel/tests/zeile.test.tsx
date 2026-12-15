@@ -459,9 +459,13 @@ function autoBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an:
   })
   const speicher = new Map<string, unknown>()
   on('store.get', (_, e) => ({ value: speicher.get(e.key) }) as never)
-  // `ifVersion` (the panel writes `befehl:` keys with `ifVersion: 0`) is the engine's to decide under the
-  // store's lock; this stand-in does not model it, so no test here claims an order is not overwritten
-  on('store.set', (_, e) => (speicher.set(e.key, e.value), { value: undefined }) as never)
+  // The panel writes `befehl:` keys with `ifVersion: 0`: this stand-in turns such a write down while
+  // the key is taken, as the engine does (versions are not counted, it knows "absent" alone)
+  on('store.set', (_, e) => {
+    const belegt = (e as { ifVersion?: number }).ifVersion === 0 && speicher.has(e.key)
+    if (!belegt) speicher.set(e.key, e.value)
+    return { value: { isSet: !belegt, version: 1 } } as never
+  })
   let antwort = AUTO_ANTWORT
   on('session.messages', () => ({ value: [{ role: 'user', text: 'go' }, { role: 'assistant', text: antwort }] }) as never)
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
@@ -1843,6 +1847,20 @@ test('controller: an unknown target is said; a second `free` block finds no work
   expect(b.toasts.join()).toContain('No worker is free')
 })
 
+test('controller: an order already lying for a worker is not overwritten, and the toast says so', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['1'])
+  await alsController(b, $)
+  b.speicher.set('befehl:w1', { team: TEAM_ID, an: 'w1', text: 'older' })
+  b.antwortSetzen(['WORKER ORDER → 1 · Sonnet high', '```', 'newer', '```'].join('\n'))
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ text: 'older' })
+  expect(b.toasts.join()).toContain('still has an open order')
+})
+
 test('controller: the prompt carries the team line beside the model line, only with a living worker', async ($, on) => {
   const b = teamBuehne($, on, 'c-1')
   await alsController(b, $)
@@ -1954,6 +1972,231 @@ test('worker whose last answer asks the person: the order is held, Discard turns
   await zwei.unmount()
   expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
   expect(b.speicher.get('mitglied:w-1')).toMatchObject({ quittung: { id: 'b-2', status: 'ausgefuehrt' } })
+})
+
+// ── Answers to a worker's question (plan docs/plans/2026-12-15-antwort-durchlass.md) ────────────────
+
+async function fragend($: Parameters<TestBody>[0], on: Parameters<TestBody>[1]) {
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $)
+  b.befehle.length = 0
+  b.antwortSetzen('Done with part one. Shall I start part two?')
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  const eintrag = b.speicher.get('mitglied:w-1') as { frage: boolean; frageSeit: number }
+  expect(eintrag.frage).toBe(true)
+  return { b, frageSeit: eintrag.frageSeit }
+}
+
+test('worker that asks: the answer to exactly that question runs without "Run"', async ($, on) => {
+  const { b, frageSeit } = await fragend($, on)
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { antwort: frageSeit }))
+  await b.pollen()
+  expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
+  const text = b.eingang.at(-1)?.text ?? ''
+  expect(text.startsWith('Answer from controller "Controller" to your open question (now Sonnet high). ')).toBe(true)
+  expect(text).toContain('it lifts no gate')
+  expect(text.endsWith(':\n\nSay hello.')).toBe(true)
+  expect(b.eingang.at(-1)?.asUser).toBeFalsy()
+})
+
+test('worker that asks: an answer to another question waits, "Run" runs it', async ($, on) => {
+  const { b, frageSeit } = await fragend($, on)
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { antwort: frageSeit - 1 }))
+  await b.pollen()
+  expect(b.befehle).toEqual([])
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect(JSON.stringify(await ui.find({ key: 'auftrag-wartet' }))).toContain('Answer from')
+  await ui.press({ key: 'auftrag-ausfuehren' })
+  await b.warten()
+  await ui.unmount()
+  expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
+})
+
+const ANTWORT_BLOCK = ['Passed on.', 'WORKER ORDER → 1 · Sonnet high · answer', '```', 'Yes, start part two.', '```'].join('\n')
+
+function fragenderArbeiter(b: ReturnType<typeof teamBuehne>, frageSeit: number) {
+  arbeiterSetzen(b, ['1'])
+  b.speicher.set('mitglied:w1', { ...(b.speicher.get('mitglied:w1') as object), frage: true, frageSeit })
+}
+
+test('controller: after the person wrote, an answer block carries the question it answers', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  const frageSeit = Date.now() - 60_000
+  fragenderArbeiter(b, frageSeit)
+  await alsController(b, $)
+  await b.person('Tell 1: yes.')
+  b.antwortSetzen(ANTWORT_BLOCK)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ an: 'w1', antwort: frageSeit })
+})
+
+test('controller: without a word of the person since the question, the answer goes as one that waits, and says so', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  await alsController(b, $)
+  fragenderArbeiter(b, Date.now())
+  b.antwortSetzen(ANTWORT_BLOCK)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ antwort: -1 })
+  expect(b.toasts.join()).toContain('you wrote nothing here since the question')
+})
+
+test('controller, auto off: the press on "Send orders" is the person\'s word for the answer', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  const frageSeit = Date.now() - 60_000
+  fragenderArbeiter(b, frageSeit)
+  await alsController(b, $)
+  b.antwortSetzen(ANTWORT_BLOCK)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await ui.press({ key: 'auftraege' })
+  await b.warten()
+  await ui.unmount()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ antwort: frageSeit })
+})
+
+test('controller, auto off: a question asked after the answer was held is not answered by the press', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  await alsController(b, $)
+  b.antwortSetzen(ANTWORT_BLOCK)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  const weiter = () => {
+    const von = Date.now()
+    while (Date.now() < von + 3) {}
+  }
+  weiter()
+  fragenderArbeiter(b, Date.now())
+  weiter()
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await ui.press({ key: 'auftraege' })
+  await b.warten()
+  await ui.unmount()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ antwort: -1 })
+  expect(b.toasts.join()).toContain('the question came only after this order was written')
+})
+
+// review cc1d879: the probes PROBE1–4 as tests, and L5/L6
+const wartenMs = (n: number) => {
+  const von = Date.now()
+  while (Date.now() < von + n) {}
+}
+
+test('controller: an answer to a worker without an open question waits there for "Run", and says why (H1)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['1'])
+  await alsController(b, $)
+  await b.person('Tell 1: yes.')
+  b.antwortSetzen(ANTWORT_BLOCK)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ text: 'Yes, start part two.', antwort: -1 })
+  expect(b.toasts.join()).toContain('has no open question')
+})
+
+test('worker without an open question: an answer waits for "Run" instead of running as an order (H1)', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $)
+  b.befehle.length = 0
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { antwort: -1 }))
+  await b.pollen()
+  expect(b.befehle).toEqual([])
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect(JSON.stringify(await ui.find({ key: 'auftrag-wartet' }))).toContain('Answer from')
+  await ui.unmount()
+})
+
+test('worker reload: the open question comes back from the own entry, an order waits, the answer to it runs (H2)', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  const frageSeit = Date.now() - 5000
+  b.zustand.set('team', { rolle: 'arbeiter', name: '1', teamName: null })
+  b.speicher.set('mitglied:w-1', { sessionId: 'w-1', team: TEAM_ID, rolle: 'arbeiter', name: '1', modell: 'sonnet', effort: 'high', ruht: true, frage: true, frageSeit, seit: Date.now(), lebt: Date.now() })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.warten()
+  b.speicher.set('mitglied:c-1', CONTROLLER(Date.now()))
+  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ frage: true, frageSeit })
+  b.befehle.length = 0
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
+  await b.pollen()
+  expect(b.befehle).toEqual([])
+  b.speicher.delete('befehl:w-1')
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { id: 'b-2', antwort: frageSeit }))
+  await b.pollen()
+  expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
+})
+
+test('controller, auto off: a question asked while the controller\'s turn ran is not answered by the press (M3)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  arbeiterSetzen(b, ['1'])
+  await alsController(b, $)
+  await b.person('Status?')
+  wartenMs(3)
+  await b.beginn('t1')
+  wartenMs(3)
+  b.speicher.set('mitglied:w1', { ...(b.speicher.get('mitglied:w1') as object), frage: true, frageSeit: Date.now() })
+  wartenMs(3)
+  b.antwortSetzen(ANTWORT_BLOCK)
+  await b.ende('t1')
+  await b.warten()
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await ui.press({ key: 'auftraege' })
+  await b.warten()
+  await ui.unmount()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ antwort: -1 })
+  expect(b.toasts.join()).toContain('the question came only after this order was written')
+})
+
+test('controller: an answer to `free` is not sent, and the toast says so (H1)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['1', '2'])
+  b.speicher.set('mitglied:w1', { ...(b.speicher.get('mitglied:w1') as object), frage: true, frageSeit: Date.now() - 60_000 })
+  await alsController(b, $)
+  await b.person('Tell 1: yes.')
+  b.antwortSetzen(['x', 'WORKER ORDER → free · Sonnet high · answer', '```', 'Yes, start part two.', '```'].join('\n'))
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect([...b.speicher.keys()].filter(k => k.startsWith('befehl:'))).toEqual([])
+  expect(b.toasts.join()).toContain('needs a named worker, not \\"free\\"')
+})
+
+test('controller: a prompt from the SDK is no word of the person for an answer (L6)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  fragenderArbeiter(b, Date.now() - 60_000)
+  await alsController(b, $)
+  await $.prompt.submit({ text: 'Tell 1: yes.', wait: false, origin: { kind: 'sdk' } } as never)
+  b.antwortSetzen(ANTWORT_BLOCK)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ antwort: -1 })
+})
+
+test('controller: a header the panel cannot read is counted in a toast, not dropped silently (L5)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['1'])
+  await alsController(b, $)
+  b.antwortSetzen(['WORKER ORDER → 1 · Sonnet high · urgent', '```', 'x', '```'].join('\n'))
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect([...b.speicher.keys()].filter(k => k.startsWith('befehl:'))).toEqual([])
+  expect(b.toasts.join()).toContain('One WORKER ORDER block not read')
 })
 
 test('worker turns down an order of someone who is not the controller and an old one; a second run of one is dropped silently', async ($, on) => {

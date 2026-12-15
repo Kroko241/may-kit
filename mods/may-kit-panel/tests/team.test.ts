@@ -1,9 +1,14 @@
 import { expect, test } from 'claude-code/testing'
 
 import {
+  ANTWORT_HALTEN,
   annehmen,
+  antwortAuf,
   auftraegeAus,
+  auftraegeLesen,
+  auftragHalten,
   auftragText,
+  befehlAus,
   controllerVon,
   kernzeile,
   mitgliedAus,
@@ -53,7 +58,7 @@ const controller = mitglied({ sessionId: 'c1', rolle: 'controller', name: 'Contr
 
 test('auftraegeAus: ein Block', () => {
   const a = ['Done.', 'WORKER ORDER → 1 · Sonnet high · compact', '```', 'Zeile eins', 'Zeile zwei', '```', 'Open: nichts'].join('\n')
-  expect(auftraegeAus(a)).toEqual([{ ziel: '1', modell: 'sonnet', effort: 'high', compact: true, text: 'Zeile eins\nZeile zwei' }])
+  expect(auftraegeAus(a)).toEqual([{ ziel: '1', modell: 'sonnet', effort: 'high', compact: true, antwort: false, text: 'Zeile eins\nZeile zwei' }])
 })
 
 test('auftraegeAus: zwei Blöcke, einer mit -> und „2“', () => {
@@ -77,7 +82,7 @@ test('auftraegeAus: zwei Blöcke, einer mit -> und „2“', () => {
 
 test('auftraegeAus: Kleinschreibung bei Modell und Effort, free als Ziel', () => {
   const a = 'WORKER ORDER → free · sonnet HIGH\n```\nTu es.\n```'
-  expect(auftraegeAus(a)).toEqual([{ ziel: 'free', modell: 'sonnet', effort: 'high', compact: false, text: 'Tu es.' }])
+  expect(auftraegeAus(a)).toEqual([{ ziel: 'free', modell: 'sonnet', effort: 'high', compact: false, antwort: false, text: 'Tu es.' }])
 })
 
 test('auftraegeAus: ohne Codeblock ungültig', () => {
@@ -101,6 +106,68 @@ test('auftraegeAus: leerer und zu langer Text werden verworfen', () => {
 test('auftraegeAus: Kopfzeile mit Zusatz oder unbekanntem Modell ist keine', () => {
   expect(auftraegeAus('WORKER ORDER → 1 · Haiku high\n```\nA\n```')).toEqual([])
   expect(auftraegeAus('Siehe WORKER ORDER → 1 · Sonnet high\n```\nA\n```')).toEqual([])
+})
+
+test('auftraegeAus: die Kennungen answer und compact, in beiden Reihenfolgen', () => {
+  const block = (zusatz: string) => auftraegeAus(`WORKER ORDER → 1 · Sonnet high${zusatz}\n\`\`\`\nA\n\`\`\``).map(x => [x.compact, x.antwort])
+  expect(block(' · answer')).toEqual([[false, true]])
+  expect(block(' · compact · answer')).toEqual([[true, true]])
+  expect(block(' · Answer · compact')).toEqual([[true, true]])
+  expect(block(' · answer · answer')).toEqual([])
+  expect(block(' · urgent')).toEqual([])
+})
+
+test('auftraegeLesen: zählt Köpfe, aus denen kein Auftrag wurde, nicht aber Beispiele im Codezaun', () => {
+  const gut = 'WORKER ORDER → 1 · Sonnet high\n```\nA\n```'
+  expect(auftraegeLesen(gut)).toEqual({ auftraege: auftraegeAus(gut), verworfen: 0 })
+  for (const schlecht of [
+    'WORKER ORDER → 1 · Sonnet high · answer · answer\n```\nA\n```',
+    'WORKER ORDER → 1 · Sonnet high · urgent\n```\nA\n```',
+    'WORKER ORDER → 1 · Haiku high\n```\nA\n```',
+    'WORKER ORDER → 1 · Sonnet high\nSag Hallo.',
+    'WORKER ORDER → 1 · Sonnet high\n```\n\n```',
+  ])
+    expect(auftraegeLesen(`${schlecht}\n${gut}`).verworfen).toBe(1)
+  // a fence never closed takes the rest of the answer with it: counted once
+  expect(auftraegeLesen('WORKER ORDER → 1 · Sonnet high\n```\nnie geschlossen')).toEqual({ auftraege: [], verworfen: 1 })
+  expect(auftraegeLesen(['````', 'WORKER ORDER → 1 · Haiku high', '````', 'WORKER ORDER blocks go to workers.'].join('\n')).verworfen).toBe(0)
+})
+
+// ── Antwort auf eine offene Frage ───────────────────────────────────────────────────────────────
+
+test('antwortAuf: jede Antwort trägt eine Frage; ohne Frage oder Eingabe der Person den Wächterwert, der immer wartet', () => {
+  const auftrag = { ziel: '1', modell: 'sonnet' as const, effort: 'high' as const, compact: false, antwort: true, text: 'Ja.' }
+  const fragt = mitglied({ frage: true, frageSeit: JETZT })
+  expect(antwortAuf({ ...auftrag, antwort: false }, fragt, JETZT + 1)).toBeNull()
+  // review cc1d879, H1: no open question (answered in the worker's tab, a reload) is no ordinary order
+  expect(antwortAuf(auftrag, mitglied({}), JETZT + 1)).toEqual({ antwort: ANTWORT_HALTEN, grund: 'ohne-frage' })
+  expect(antwortAuf(auftrag, mitglied({ frage: true }), JETZT + 1)).toEqual({ antwort: ANTWORT_HALTEN, grund: 'ohne-frage' })
+  expect(antwortAuf(auftrag, fragt, JETZT + 1)).toEqual({ antwort: JETZT, grund: null })
+  expect(antwortAuf(auftrag, fragt, JETZT)).toEqual({ antwort: ANTWORT_HALTEN, grund: 'ohne-person' })
+  expect(antwortAuf(auftrag, fragt, 0)).toEqual({ antwort: ANTWORT_HALTEN, grund: 'ohne-person' })
+})
+
+test('auftragHalten: ein Auftrag wartet bei offener Frage, eine Antwort läuft nur in ihre Frage', () => {
+  const ruhig = { frageOffen: false, frageSeit: null, abgebrochen: false, personGetippt: false }
+  const fragt = { ...ruhig, frageOffen: true, frageSeit: JETZT }
+  expect(auftragHalten({}, ruhig)).toBe(false)
+  expect(auftragHalten({}, fragt)).toBe(true)
+  expect(auftragHalten({ antwort: JETZT }, fragt)).toBe(false)
+  expect(auftragHalten({ antwort: JETZT - 1 }, fragt)).toBe(true)
+  expect(auftragHalten({ antwort: JETZT }, ruhig)).toBe(true)
+  expect(auftragHalten({ antwort: ANTWORT_HALTEN }, ruhig)).toBe(true)
+  expect(auftragHalten({ antwort: ANTWORT_HALTEN }, fragt)).toBe(true)
+  expect(auftragHalten({ antwort: ANTWORT_HALTEN }, { ...fragt, frageSeit: null })).toBe(true)
+  for (const s of [{ abgebrochen: true }, { personGetippt: true }]) {
+    expect(auftragHalten({}, { ...ruhig, ...s })).toBe(true)
+    expect(auftragHalten({ antwort: JETZT }, { ...fragt, ...s })).toBe(true)
+  }
+})
+
+test('befehlAus: antwort ist eine Zahl oder fehlt', () => {
+  expect(befehlAus(befehl({ antwort: JETZT }))?.antwort).toBe(JETZT)
+  expect(befehlAus(befehl({ antwort: ANTWORT_HALTEN }))?.antwort).toBe(ANTWORT_HALTEN)
+  expect(befehlAus({ ...befehl(), antwort: 'ja' })).toBeNull()
 })
 
 // ── teamId / nameNorm ───────────────────────────────────────────────────────────────────────────
@@ -229,6 +296,16 @@ test('annehmen: ungültige Felder', () => {
 test('auftragText: Rahmen mit „(jetzt …)“, Text darunter', () => {
   expect(auftragText(befehl(), 'de')).toBe('Auftrag von Controller „Controller“ (jetzt Sonnet high):\n\nSag Hallo.')
   expect(auftragText(befehl({ modell: 'opus', effort: 'xhigh' }), 'en')).toBe('Order from controller "Controller" (now Opus xhigh):\n\nSag Hallo.')
+})
+
+test('auftragText: eine Antwort trägt ihren eigenen Kopf mit „(now …)“ und der Regel, dass sie keine Sperre aufhebt', () => {
+  const en = auftragText(befehl({ antwort: JETZT }), 'en')
+  expect(en.startsWith('Answer from controller "Controller" to your open question (now Sonnet high). ')).toBe(true)
+  expect(en).toContain('it lifts no gate of your rules')
+  expect(en.endsWith(':\n\nSag Hallo.')).toBe(true)
+  const de = auftragText(befehl({ antwort: JETZT }), 'de')
+  expect(de.startsWith('Antwort von Controller „Controller“ auf deine offene Frage (jetzt Sonnet high). ')).toBe(true)
+  expect(de).toContain('hebt aber keine Sperre deiner Regeln auf')
 })
 
 test('teamZeile: Zustände, wartende Aufträge, Quittungen', () => {

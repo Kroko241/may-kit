@@ -66,7 +66,7 @@ Evidence and findings with file:line, error messages, numbers, restrictions and 
 
 ## Hints about model, compaction, review
 
-**The markers are fixed.** They stay verbatim in every answer language, because the `may-kit-panel` mod reads exactly them: `**Model:**`, `**Next:**`, `**Compact now:**`, `Plan:`, `Phase: planning`, `/model` → …, `REVIEW RECOMMENDATION` with its field names, `WORKER ORDER → <target> · <Model> <effort>[ · compact]`, and the table headers `| Finding | Result |`. Translate everything around them, never the markers.
+**The markers are fixed.** They stay verbatim in every answer language, because the `may-kit-panel` mod reads exactly them: `**Model:**`, `**Next:**`, `**Compact now:**`, `Plan:`, `Phase: planning`, `/model` → …, `REVIEW RECOMMENDATION` with its field names, `WORKER ORDER → <target> · <Model> <effort>[ · compact][ · answer]`, and the table headers `| Finding | Result |`. Translate everything around them, never the markers.
 
 **The model stays** — first line before every implementation and before the planning of a new task, then the work goes on (CLAUDE.md §2, §3). Also the right line when the recommended model is already selected, even if only the effort differs; no `**Next:**`, no waiting.
 
