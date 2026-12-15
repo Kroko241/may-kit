@@ -49,6 +49,7 @@ type Mitglied = {
   auftrag?: { id: string; text: string; at: number } // letzter ausgeführter Auftrag, text ≤ 120 Zeichen
   quittung?: Quittung   // Ergebnis des letzten Befehls
   meldung?: string      // Kernzeile der letzten Antwort nach einem Auftrag (≤ 200 Zeichen), Etappe 5
+  frueher?: string[]    // frühere Session-IDs dieses Chats (/clear wechselt die ID), neueste zuerst, ≤ 3
 }
 type Quittung = { id: string; status: 'ausgefuehrt' | 'abgelehnt' | 'fehler'; grund?: string; at: number }
 ```
@@ -199,7 +200,7 @@ Etappe 2 bis 4 hängen voneinander ab und gehen nacheinander. Das Opus-Review ko
 - **Arbeiter im Turn, Auftrag kommt:** wartet bis `turn.complete`; danach prüft der Takt erneut. Hat die Antwort eine offene Frage: Knöpfe.
 - **Pause ⏸ / ⇄:** Arbeiter führt nichts aus, Controller stellt nichts zu (Auto hält ohnehin).
 - **Hot Reload des Panels:** Atome und Store bleiben; modulweite gehaltene Aufträge des Controllers gehen verloren → nach Reload erneut aus der letzten Antwort lesen ist nicht nötig, der Knopf verschwindet, Toast `auftraegeVerloren`. Akzeptiert.
-- **`/clear` im Arbeiter:** Rolle über `autoNachClear`-Muster mitnehmen; `sessionId` bleibt gleich, der Eintrag also auch.
+- **`/clear` (Arbeiter und Controller):** Der Prozess läuft unter einer **neuen** Session-ID weiter, ohne `session.start` (`claude-code.d.ts`, `SessionEndInput.reason`). Beim `session.end` mit `clear` verlassen `mitglied:<alteSid>` und `befehl:<alteSid>` sofort den Speicher. Spätestens im nächsten 2-s-Takt (oder beim nächsten Prompt) stellt `nachClear` die Rolle wieder her und schreibt den Eintrag unter der neuen ID mit `frueher: [alteSid, …]`. Ein Auftrag, der für die alte ID lag, liegt danach unter der neuen und wartet auf das Wort der Person (sie hat gerade selbst eingegriffen). `annehmen` erkennt Aufträge eines Controllers auch an dessen `frueher`-IDs. Gehaltene Aufträge des Controllers fallen weg (ihre Antwort ist nicht mehr im Chat).
 - **Compaction im Arbeiter durch den Auftrag selbst:** die Rolle steht mit `lasts: 'transcript'`, bleibt.
 - **Arbeiter-Session hat den Auftrag schon (doppelt):** `'doppelt'`, still verworfen.
 - **Store-Datei > 4 MiB:** nie erreicht (Einträge klein, Aufräumen); Schreibfehler werden still wiederholt.
@@ -232,7 +233,7 @@ Etappe 2 bis 4 hängen voneinander ab und gehen nacheinander. Das Opus-Review ko
 
 ## Review findings 0fa02f8 7f0c7ac efdc544 ae553b2 (Opus/high, 2026-12-15)
 
-**H1 (High, offen, Opus-Entscheidung): `/clear` wechselt die Session-ID.** Der Plan nimmt an, die ID bleibe gleich (Randfall „/clear im Arbeiter“, register.tsx beim `session.end`-Zweig `clear`). Laut `claude-code.d.ts:17334–17347` läuft der Prozess nach `/clear` unter einer neuen ID weiter, `session.start` feuert nicht, und `lasts: 'transcript'` beginnt leer (d.ts:19156). Folgen: `mitglied:<alteSid>` bleibt bis 3 min als Doppel stehen (Controller zählt doppelt → `zweiController`, Arbeiter lehnen mit `'controller'` ab, Auftrag im Auto-Pfad verloren; Arbeiter-Name wird `mehrdeutig`); `befehl:<alteSid>` wird von niemandem abgeholt. Zu entscheiden: alten Eintrag und `befehl:<alteSid>` bei `clear` löschen (die alte ID steht im Ereignis), Rolle nach `/clear` sofort wiederherstellen und neu schreiben (nicht erst beim nächsten Prompt der Person), Randfall im Plan berichtigen, Test mit wechselnder ID. Der Test-Stub hält `session.id` fest und sieht das nicht.
+**H1 (High, entschieden und behoben auf Opus, siehe Randfall „/clear“): `/clear` wechselt die Session-ID.** Der Plan nimmt an, die ID bleibe gleich (Randfall „/clear im Arbeiter“, register.tsx beim `session.end`-Zweig `clear`). Laut `claude-code.d.ts:17334–17347` läuft der Prozess nach `/clear` unter einer neuen ID weiter, `session.start` feuert nicht, und `lasts: 'transcript'` beginnt leer (d.ts:19156). Folgen: `mitglied:<alteSid>` bleibt bis 3 min als Doppel stehen (Controller zählt doppelt → `zweiController`, Arbeiter lehnen mit `'controller'` ab, Auftrag im Auto-Pfad verloren; Arbeiter-Name wird `mehrdeutig`); `befehl:<alteSid>` wird von niemandem abgeholt. Zu entscheiden: alten Eintrag und `befehl:<alteSid>` bei `clear` löschen (die alte ID steht im Ereignis), Rolle nach `/clear` sofort wiederherstellen und neu schreiben (nicht erst beim nächsten Prompt der Person), Randfall im Plan berichtigen, Test mit wechselnder ID. Der Test-Stub hält `session.id` fest und sieht das nicht.
 
 **Behoben (Commit nach diesem Abschnitt):**
 - M1: `/team` ist ein lokaler Befehl (`LOKALE_BEFEHLE`), und der Auftrag wird nur von Prompts gehalten, die einen Turn starten (`personTippBei`), nicht von `/model`, `/clear` usw.

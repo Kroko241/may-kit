@@ -289,3 +289,9 @@ test('teamZeile: die Warnung vor zwei Controllern überlebt das Kürzen, Zeilenu
   expect(z).toContain('two controllers')
   expect(z).not.toContain('\n')
 })
+
+test('annehmen: ein Auftrag von einer früheren ID des Controllers (vor seinem /clear) gilt', () => {
+  const neu = { ...controller, sessionId: 'c-neu', frueher: ['c1'] }
+  expect(annehmen(befehl(), ich, [neu, ich], JETZT)).toBe(true)
+  expect(annehmen(befehl({ von: 'c-fremd' }), ich, [neu, ich], JETZT)).toBe('controller')
+})

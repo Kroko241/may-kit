@@ -79,6 +79,11 @@ export type Mitglied = {
   quittung?: Quittung
   /** Core line of the last answer after an order, at most 200 characters. */
   meldung?: string
+  /**
+   * This chat's earlier session ids, newest first, at most 3: a /clear goes on under a new id, and an
+   * order the controller wrote before its own /clear still counts as its.
+   */
+  frueher?: string[]
 }
 
 /**

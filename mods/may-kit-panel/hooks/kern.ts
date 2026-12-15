@@ -868,7 +868,8 @@ export function annehmen(b: Befehl, ich: Mitglied, alle: Mitglied[], jetzt: numb
   if (!MODELLE.includes(b.modell) || !EFFORTS.includes(b.effort) || typeof b.text !== 'string' || !b.text.trim() || b.text.length > AUFTRAG_MAX) return 'ungueltig'
   if (b.team !== ich.team) return 'team'
   const c = controllerVon(ich.team, alle, jetzt)
-  if (typeof c === 'string' || c.sessionId !== b.von) return 'controller'
+  // the controller's earlier ids count too: its /clear goes on under a new one (review 2026-12-15, H1)
+  if (typeof c === 'string' || (c.sessionId !== b.von && !(Array.isArray(c.frueher) && c.frueher.includes(b.von)))) return 'controller'
   if (jetzt - b.at > BEFEHL_ALT_MS) return 'alt'
   if (ich.auftrag?.id === b.id) return 'doppelt'
   return true

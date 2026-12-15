@@ -1011,6 +1011,8 @@ function pauseUhrStarten($: Dollar) {
         .catch(() => undefined)
         .then(() => pauseLesen($))
         .catch(() => undefined)
+        .then(() => nachClear($))
+        .catch(() => undefined)
         .then(() => herzschlag($))
         .then(() => void befehlAbholen($).catch(() => undefined)),
     )
@@ -1265,6 +1267,12 @@ let letzterHerzschlag = 0
 let gehalten: Auftrag[] = []
 /** The team role carried over a /clear, like auto mode. undefined: nothing to carry. */
 let teamNachClear: TeamRolle | null | undefined
+/**
+ * What a /clear left of this chat's place in the team (review 2026-12-15, H1): the process goes on under a
+ * NEW session id, no session.start fires. The old id, the order that lay for it, and the entry's history,
+ * carried to the new id by nachClear().
+ */
+let clearVon: { sid: string; befehl: unknown; frueher: string[]; auftrag?: Mitglied['auftrag']; quittung?: Mitglied['quittung'] } | null = null
 /** Writes of the member entry run one after the other: a late one must not drop what an earlier one added. */
 let schreibKette: Promise<unknown> = Promise.resolve()
 
@@ -1318,13 +1326,13 @@ async function mitgliederLesen($: Dollar): Promise<Mitglied[]> {
  * the fields only it writes (`auftrag`, `quittung`, `meldung`) unless `teil` brings new ones. Nothing without a
  * role. A failed write (the store file is locked) is silent: the next beat writes again.
  */
-function mitgliedSchreiben($: Dollar, teil?: Partial<Pick<Mitglied, 'auftrag' | 'quittung' | 'meldung'>>): Promise<void> {
+function mitgliedSchreiben($: Dollar, teil?: Partial<Pick<Mitglied, 'auftrag' | 'quittung' | 'meldung' | 'frueher'>>): Promise<void> {
   const lauf = schreibKette.then(() => mitgliedSchreibenJetzt($, teil)).catch(() => undefined)
   schreibKette = lauf
   return lauf as Promise<void>
 }
 
-async function mitgliedSchreibenJetzt($: Dollar, teil?: Partial<Pick<Mitglied, 'auftrag' | 'quittung' | 'meldung'>>): Promise<void> {
+async function mitgliedSchreibenJetzt($: Dollar, teil?: Partial<Pick<Mitglied, 'auftrag' | 'quittung' | 'meldung' | 'frueher'>>): Promise<void> {
   const rolle = await read($, team).catch(() => null)
   if (!rolle) return
   const sid = await $.session.id()
@@ -1343,6 +1351,7 @@ async function mitgliedSchreibenJetzt($: Dollar, teil?: Partial<Pick<Mitglied, '
     ...(alt?.auftrag ? { auftrag: alt.auftrag } : {}),
     ...(alt?.quittung ? { quittung: alt.quittung } : {}),
     ...(alt?.meldung ? { meldung: alt.meldung } : {}),
+    ...(Array.isArray(alt?.frueher) ? { frueher: alt.frueher } : {}),
     ...(teil ?? {}),
     sessionId: sid,
     team: teamId(await wurzelLesen($), rolle.teamName),
@@ -1709,6 +1718,35 @@ async function wartendenVerwerfen($: Dollar, spr: Sprache) {
   $.ui.toast(TEXTE[spr].auftragAbgelehnt(TEXTE[spr].ablehnGrund.person))
 }
 
+/**
+ * After a /clear, once the session answers with its new id: the role comes back (a value kept with the
+ * conversation starts empty after /clear), the entry is written under the new id with the old one in
+ * `frueher`, and an order that lay for the old id lies now for the new one, held for the person's word:
+ * they have just stepped in on this chat. Called by the 2-s clock and by the next prompt, whichever comes first.
+ */
+async function nachClear($: Dollar) {
+  if (teamNachClear === undefined) return
+  const sid = await $.session.id().catch(() => '')
+  // still the old conversation's id: the engine has not gone on yet
+  if (!sid || sid === clearVon?.sid) return
+  const rolle = teamNachClear
+  const c = clearVon
+  teamNachClear = undefined
+  clearVon = null
+  if (!rolle) return
+  await teamSetzen($, rolle)
+  const b = c ? befehlAus(c.befehl) : null
+  if (b && rolle.rolle === 'arbeiter') {
+    await $.store.set(BEFEHL_PRAEFIX + sid, { ...b, an: sid }, { ifVersion: 0 }).catch(() => undefined)
+    personTippBei = ++folge
+  }
+  await mitgliedSchreiben($, {
+    ...(c ? { frueher: c.frueher } : {}),
+    ...(c?.auftrag ? { auftrag: c.auftrag } : {}),
+    ...(c?.quittung ? { quittung: c.quittung } : {}),
+  })
+}
+
 /** `/team …`: sets, shows or removes this chat's role. The answer is the command's output line. */
 async function teamBefehl($: Dollar, args: string, spr: Sprache): Promise<string> {
   const t = TEXTE[spr]
@@ -1777,6 +1815,27 @@ export const register: Register = on => {
       pauseUebernommen = false
       weiterNachRunde = null
       teamNachClear = await read($, team).catch(() => null)
+      // the conversation ends, the id goes with it (H1): the old entry leaves the store at once, so nobody
+      // counts this chat twice; an order lying for the old id is taken along to the new one
+      clearVon = null
+      if (teamNachClear) {
+        const alt = mitgliedAus(await $.store.get(MITGLIED_PRAEFIX + e.sessionId).catch(() => undefined))
+        const befehl = await $.store.get(BEFEHL_PRAEFIX + e.sessionId).catch(() => undefined)
+        await $.store.delete(MITGLIED_PRAEFIX + e.sessionId).catch(() => undefined)
+        if (befehl !== undefined) await $.store.delete(BEFEHL_PRAEFIX + e.sessionId).catch(() => undefined)
+        clearVon = {
+          sid: e.sessionId,
+          befehl,
+          frueher: [e.sessionId, ...(Array.isArray(alt?.frueher) ? alt.frueher : [])].slice(0, 3),
+          ...(alt?.auftrag ? { auftrag: alt.auftrag } : {}),
+          ...(alt?.quittung ? { quittung: alt.quittung } : {}),
+        }
+      }
+      // what the old conversation said is over: no open question, no interrupted turn, no held orders
+      frageOffen = false
+      abgebrochen = false
+      gehalten = []
+      ruhtSeit = Date.now()
     } else {
       // the chat is over: its entry goes, so the controller does not wait for a worker that is gone
       await mitgliedLoeschen($).catch(() => undefined)
@@ -1835,12 +1894,8 @@ export const register: Register = on => {
       autoNachClear = null
       if (war) await autoSetzen($, true).catch(() => undefined)
     }
-    // the team role stays over a /clear (the session id, so the store entry, stays too)
-    if (teamNachClear !== undefined) {
-      const rolle = teamNachClear
-      teamNachClear = undefined
-      if (rolle) await teamSetzen($, rolle).catch(() => undefined)
-    }
+    // the team role stays over a /clear; the id changes, nachClear moves the entry (if the clock has not yet)
+    if (teamNachClear !== undefined) await nachClear($).catch(() => undefined)
     // the tab title may have been renamed since: the person's prompt is the moment to look again (30 s at most)
     if (wer === 'person') void titelLesen($).catch(() => undefined)
     // a typed /model or /compact is no prompt of the person's that would start auto mode's count over

@@ -1253,9 +1253,9 @@ test('account-switch pause: an empty account file is no switch; the file the pau
 const WURZEL = 'C:\\Repo\\planner'
 const TEAM_ID = 'c:/repo/planner#'
 
-function teamBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], sid: string) {
+function teamBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], sid: string | (() => string)) {
   const b = autoBuehne($, on, false)
-  on('session.id', () => ({ value: sid }) as never)
+  on('session.id', () => ({ value: typeof sid === 'string' ? sid : sid() }) as never)
   on('session.root', () => ({ value: WURZEL }) as never)
   on('store.keys', () => ({ value: [...b.speicher.keys()] }) as never)
   on('store.delete', (_, e) => (b.speicher.delete(e.key), { value: undefined }) as never)
@@ -1401,8 +1401,8 @@ test('controller: the prompt carries the team line beside the model line, only w
 
 // ── Worker: takes over the controller's order ───────────────────────────────────────────────────────
 
-function arbeiterBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1]) {
-  const b = teamBuehne($, on, 'w-1')
+function arbeiterBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], sid: string | (() => string) = 'w-1') {
+  const b = teamBuehne($, on, sid)
   const befehle: string[] = []
   on('command.list', () => ({ value: [{ name: 'model' }, { name: 'effort' }] }) as never)
   on('command.run', (_, e) => (befehle.push(`/${e.command} ${e.args}`), { text: '' }))
@@ -1558,4 +1558,51 @@ test('controller: an answer without orders takes back the ones held for the butt
   const ohne = await $.ui.mount({ ...BAND, surface: 'vscode' })
   expect(await ohne.find({ key: 'auftraege' })).toBeUndefined()
   await ohne.unmount()
+})
+
+// Review 2026-12-15, H1: /clear goes on under a new session id, without session.start.
+test('worker /clear: the entry moves to the new id, the order lying for the old one follows and waits for the person', async ($, on) => {
+  let sid = 'w-1'
+  const b = arbeiterBuehne($, on, () => sid)
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }) as never)
+  await alsArbeiter(b, $)
+  b.befehle.length = 0
+  await b.beginn('t1')
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
+  await $.session.end({ reason: 'clear', sessionId: 'w-1', resume: {} } as never)
+  expect(b.speicher.has('mitglied:w-1')).toBe(false)
+  sid = 'w-2'
+  await b.pollen()
+  expect(b.speicher.has('befehl:w-1')).toBe(false)
+  expect(b.speicher.get('befehl:w-2')).toMatchObject({ id: 'b-1', an: 'w-2' })
+  expect(b.speicher.get('mitglied:w-2')).toMatchObject({ rolle: 'arbeiter', name: '1', team: TEAM_ID, frueher: ['w-1'] })
+  // held for the person: nothing switched, the buttons show
+  expect(b.befehle).toEqual([])
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect(await ui.find({ key: 'auftrag-ausfuehren' })).toBeDefined()
+  await ui.press({ key: 'auftrag-ausfuehren' })
+  await b.warten()
+  await ui.unmount()
+  expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
+})
+
+test('controller /clear: the old entry leaves at once, the new one names the old id; held orders are dropped', async ($, on) => {
+  let sid = 'c-1'
+  const b = teamBuehne($, on, () => sid)
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }) as never)
+  arbeiterSetzen(b, ['1'])
+  await alsController(b, $)
+  b.antwortSetzen(ZWEI_AUFTRAEGE)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  await $.session.end({ reason: 'clear', sessionId: 'c-1', resume: {} } as never)
+  expect(b.speicher.has('mitglied:c-1')).toBe(false)
+  sid = 'c-2'
+  await b.pollen()
+  expect(b.speicher.get('mitglied:c-2')).toMatchObject({ rolle: 'controller', frueher: ['c-1'] })
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect(await ui.find({ key: 'auftraege' })).toBeUndefined()
+  expect((await ui.find({ key: 'team' }))?.props.label).toBe('Controller · planner (1)')
+  await ui.unmount()
 })
