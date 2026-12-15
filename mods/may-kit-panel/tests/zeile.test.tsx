@@ -459,10 +459,13 @@ function autoBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an:
   })
   const speicher = new Map<string, unknown>()
   on('store.get', (_, e) => ({ value: speicher.get(e.key) }) as never)
-  // `ifVersion` (the panel writes `befehl:` keys with `ifVersion: 0`) is the engine's to decide under the
-  // store's lock; this stand-in does not model it (every write is answered as set), so no test here
-  // claims an order is not overwritten
-  on('store.set', (_, e) => (speicher.set(e.key, e.value), { value: { isSet: true, version: 1 } }) as never)
+  // The panel writes `befehl:` keys with `ifVersion: 0`: this stand-in turns such a write down while
+  // the key is taken, as the engine does (versions are not counted, it knows "absent" alone)
+  on('store.set', (_, e) => {
+    const belegt = (e as { ifVersion?: number }).ifVersion === 0 && speicher.has(e.key)
+    if (!belegt) speicher.set(e.key, e.value)
+    return { value: { isSet: !belegt, version: 1 } } as never
+  })
   let antwort = AUTO_ANTWORT
   on('session.messages', () => ({ value: [{ role: 'user', text: 'go' }, { role: 'assistant', text: antwort }] }) as never)
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
@@ -1842,6 +1845,20 @@ test('controller: an unknown target is said; a second `free` block finds no work
   expect(b.speicher.get('befehl:w1')).toMatchObject({ text: 'first' })
   expect(b.toasts.join()).toContain('No worker \\"7\\" in the team')
   expect(b.toasts.join()).toContain('No worker is free')
+})
+
+test('controller: an order already lying for a worker is not overwritten, and the toast says so', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['1'])
+  await alsController(b, $)
+  b.speicher.set('befehl:w1', { team: TEAM_ID, an: 'w1', text: 'older' })
+  b.antwortSetzen(['WORKER ORDER → 1 · Sonnet high', '```', 'newer', '```'].join('\n'))
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ text: 'older' })
+  expect(b.toasts.join()).toContain('still has an open order')
 })
 
 test('controller: the prompt carries the team line beside the model line, only with a living worker', async ($, on) => {
