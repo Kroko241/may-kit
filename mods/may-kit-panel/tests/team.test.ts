@@ -1,0 +1,255 @@
+import { expect, test } from 'claude-code/testing'
+
+import {
+  annehmen,
+  auftraegeAus,
+  auftragText,
+  controllerVon,
+  nameNorm,
+  teamId,
+  teamZeile,
+  titelAus,
+  zielWaehlen,
+} from '../hooks/kern.ts'
+import type { Befehl, Mitglied } from '../types'
+
+const JETZT = Date.parse('2026-12-15T14:00:00')
+const TEAM = teamId('C:\\Repo\\planner', null)
+
+const mitglied = (teil: Partial<Mitglied>): Mitglied => ({
+  sessionId: 's1',
+  team: TEAM,
+  rolle: 'arbeiter',
+  name: '1',
+  modell: 'sonnet',
+  effort: 'high',
+  ruht: true,
+  frage: false,
+  seit: JETZT - 600_000,
+  lebt: JETZT - 10_000,
+  ...teil,
+})
+
+const befehl = (teil: Partial<Befehl> = {}): Befehl => ({
+  id: 'b1',
+  team: TEAM,
+  von: 'c1',
+  vonName: 'Controller',
+  an: 's1',
+  modell: 'sonnet',
+  effort: 'high',
+  compact: false,
+  text: 'Sag Hallo.',
+  at: JETZT - 1000,
+  ...teil,
+})
+
+const controller = mitglied({ sessionId: 'c1', rolle: 'controller', name: 'Controller' })
+
+// ── auftraegeAus ────────────────────────────────────────────────────────────────────────────────
+
+test('auftraegeAus: ein Block', () => {
+  const a = ['Done.', 'WORKER ORDER → 1 · Sonnet high · compact', '```', 'Zeile eins', 'Zeile zwei', '```', 'Open: nichts'].join('\n')
+  expect(auftraegeAus(a)).toEqual([{ ziel: '1', modell: 'sonnet', effort: 'high', compact: true, text: 'Zeile eins\nZeile zwei' }])
+})
+
+test('auftraegeAus: zwei Blöcke, einer mit -> und „2“', () => {
+  const a = [
+    'WORKER ORDER → 1 · Opus xhigh',
+    '```',
+    'A',
+    '```',
+    'Text dazwischen',
+    'WORKER ORDER -> „2“ · Fable low',
+    '```',
+    'B',
+    '```',
+  ].join('\n')
+  const r = auftraegeAus(a)
+  expect(r.map(x => [x.ziel, x.modell, x.effort, x.compact, x.text])).toEqual([
+    ['1', 'opus', 'xhigh', false, 'A'],
+    ['2', 'fable', 'low', false, 'B'],
+  ])
+})
+
+test('auftraegeAus: Kleinschreibung bei Modell und Effort, free als Ziel', () => {
+  const a = 'WORKER ORDER → free · sonnet HIGH\n```\nTu es.\n```'
+  expect(auftraegeAus(a)).toEqual([{ ziel: 'free', modell: 'sonnet', effort: 'high', compact: false, text: 'Tu es.' }])
+})
+
+test('auftraegeAus: ohne Codeblock ungültig', () => {
+  expect(auftraegeAus('WORKER ORDER → 1 · Sonnet high\nSag Hallo.')).toEqual([])
+  expect(auftraegeAus('WORKER ORDER → 1 · Sonnet high\n```\nnie geschlossen')).toEqual([])
+})
+
+test('auftraegeAus: Block innerhalb eines Codezauns zählt nicht', () => {
+  const a = ['Beispiel:', '````', 'WORKER ORDER → 1 · Sonnet high', '```', 'X', '```', '````', 'Ende'].join('\n')
+  expect(auftraegeAus(a)).toEqual([])
+  // after the fence closed, a real block counts again
+  expect(auftraegeAus(`${a}\nWORKER ORDER → 2 · Sonnet high\n\`\`\`\nY\n\`\`\``).map(x => x.ziel)).toEqual(['2'])
+})
+
+test('auftraegeAus: leerer und zu langer Text werden verworfen', () => {
+  expect(auftraegeAus('WORKER ORDER → 1 · Sonnet high\n```\n\n```')).toEqual([])
+  expect(auftraegeAus(`WORKER ORDER → 1 · Sonnet high\n\`\`\`\n${'x'.repeat(8001)}\n\`\`\``)).toEqual([])
+  expect(auftraegeAus(`WORKER ORDER → 1 · Sonnet high\n\`\`\`\n${'x'.repeat(8000)}\n\`\`\``)).toHaveLength(1)
+})
+
+test('auftraegeAus: Kopfzeile mit Zusatz oder unbekanntem Modell ist keine', () => {
+  expect(auftraegeAus('WORKER ORDER → 1 · Haiku high\n```\nA\n```')).toEqual([])
+  expect(auftraegeAus('Siehe WORKER ORDER → 1 · Sonnet high\n```\nA\n```')).toEqual([])
+})
+
+// ── teamId / nameNorm ───────────────────────────────────────────────────────────────────────────
+
+test('teamId: Schreibweise der Wurzel egal, Teamname trennt', () => {
+  expect(teamId('C:\\A\\b\\', null)).toBe(teamId('c:/a/b', null))
+  expect(teamId('c:/a/b', 'X')).not.toBe(teamId('c:/a/b', null))
+  expect(teamId('c:/a/b', 'X')).toBe(teamId('c:/a/b', ' x '))
+})
+
+test('nameNorm: Anführungszeichen und Leerraum', () => {
+  expect(nameNorm('„1“')).toBe('1')
+  expect(nameNorm(' "Zwei  A" ')).toBe('zwei a')
+})
+
+// ── titelAus ────────────────────────────────────────────────────────────────────────────────────
+
+test('titelAus: custom-title schlägt ai-title, auch wenn ai-title später steht', () => {
+  const t = ['{"type":"custom-title","customTitle":"3"}', '{"type":"ai-title","aiTitle":"Etwas"}', '{"type":"user"}'].join('\n')
+  expect(titelAus(t)).toBe('3')
+})
+
+test('titelAus: ai-title, wenn kein custom-title; die letzte gewinnt', () => {
+  const t = ['{"type":"ai-title","aiTitle":"Alt"}', '{"type":"ai-title","aiTitle":"Neu"}'].join('\n')
+  expect(titelAus(t)).toBe('Neu')
+})
+
+test('titelAus: abgeschnittene erste Zeile und kaputtes JSON stören nicht', () => {
+  const t = ['"type":"custom-title","customTitle":"kaputt"}', '{"type":"ai-title","aiTitle":"Heil"}', '{"type":"custom-title" kaputt'].join('\n')
+  expect(titelAus(t, true)).toBe('Heil')
+})
+
+test('titelAus: kein Fund → null; Titel auf 60 Zeichen gekürzt', () => {
+  expect(titelAus('{"type":"user"}\n')).toBeNull()
+  expect(titelAus(`{"type":"custom-title","customTitle":"${'a'.repeat(80)}"}`)).toHaveLength(60)
+})
+
+// ── zielWaehlen / controllerVon ─────────────────────────────────────────────────────────────────
+
+test('zielWaehlen: Name im Team; anderes Team unsichtbar', () => {
+  const alle = [mitglied({ sessionId: 'a', name: '1' }), mitglied({ sessionId: 'b', name: '1', team: teamId('c:/anders', null) })]
+  const r = zielWaehlen('„1“', TEAM, alle, 'sonnet', JETZT)
+  expect(r).toEqual({ ok: alle[0] })
+  expect(zielWaehlen('1', teamId('c:/leer', null), alle, 'sonnet', JETZT)).toEqual({ grund: 'unbekannt' })
+})
+
+test('zielWaehlen: zwei gleiche Namen → mehrdeutig, ein toter daneben stört nicht', () => {
+  const zwei = [mitglied({ sessionId: 'a' }), mitglied({ sessionId: 'b' })]
+  expect(zielWaehlen('1', TEAM, zwei, 'sonnet', JETZT)).toEqual({ grund: 'mehrdeutig' })
+  const tot = [mitglied({ sessionId: 'a' }), mitglied({ sessionId: 'b', lebt: JETZT - 600_000 })]
+  expect(zielWaehlen('1', TEAM, tot, 'sonnet', JETZT)).toEqual({ ok: tot[0] })
+})
+
+test('zielWaehlen: tot', () => {
+  expect(zielWaehlen('1', TEAM, [mitglied({ lebt: JETZT - 600_000 })], 'sonnet', JETZT)).toEqual({ grund: 'tot' })
+})
+
+test('zielWaehlen: free bevorzugt das gleiche Modell, dann das am längsten ruhende', () => {
+  const alle = [
+    mitglied({ sessionId: 'a', name: '1', modell: 'opus', seit: JETZT - 900_000 }),
+    mitglied({ sessionId: 'b', name: '2', modell: 'sonnet', seit: JETZT - 100_000 }),
+    mitglied({ sessionId: 'c', name: '3', modell: 'sonnet', seit: JETZT - 500_000 }),
+  ]
+  expect(zielWaehlen('free', TEAM, alle, 'sonnet', JETZT)).toEqual({ ok: alle[2] })
+  expect(zielWaehlen('free', TEAM, alle, 'fable', JETZT)).toEqual({ ok: alle[0] })
+})
+
+test('zielWaehlen: free nimmt nie eine Session mit offener Frage, eine beschäftigte oder tote', () => {
+  const alle = [
+    mitglied({ sessionId: 'a', name: '1', frage: true }),
+    mitglied({ sessionId: 'b', name: '2', ruht: false }),
+    mitglied({ sessionId: 'c', name: '3', lebt: JETZT - 600_000 }),
+  ]
+  expect(zielWaehlen('free', TEAM, alle, 'sonnet', JETZT)).toEqual({ grund: 'kein-freier' })
+})
+
+test('controllerVon: keiner, einer, mehrere (Tote und andere Teams zählen nicht)', () => {
+  expect(controllerVon(TEAM, [mitglied({})], JETZT)).toBe('keiner')
+  expect(controllerVon(TEAM, [controller], JETZT)).toBe(controller)
+  expect(controllerVon(TEAM, [controller, { ...controller, sessionId: 'c2' }], JETZT)).toBe('mehrere')
+  expect(controllerVon(TEAM, [controller, { ...controller, sessionId: 'c2', lebt: JETZT - 600_000 }], JETZT)).toBe(controller)
+  expect(controllerVon(TEAM, [controller, { ...controller, sessionId: 'c2', team: teamId('c:/x', null) }], JETZT)).toBe(controller)
+})
+
+// ── annehmen ────────────────────────────────────────────────────────────────────────────────────
+
+const ich = mitglied({})
+const alle = [controller, ich]
+
+test('annehmen: gültiger Auftrag', () => {
+  expect(annehmen(befehl(), ich, alle, JETZT)).toBe(true)
+})
+
+test('annehmen: anderes Team', () => {
+  expect(annehmen(befehl({ team: teamId('c:/x', null) }), ich, alle, JETZT)).toBe('team')
+})
+
+test('annehmen: Absender ist nicht der Controller, oder es gibt keinen', () => {
+  expect(annehmen(befehl({ von: 'fremd' }), ich, alle, JETZT)).toBe('controller')
+  expect(annehmen(befehl(), ich, [ich], JETZT)).toBe('controller')
+})
+
+test('annehmen: zwei lebende Controller → controller', () => {
+  expect(annehmen(befehl(), ich, [...alle, { ...controller, sessionId: 'c2' }], JETZT)).toBe('controller')
+})
+
+test('annehmen: älter als 6 Stunden', () => {
+  expect(annehmen(befehl({ at: JETZT - 7 * 3_600_000 }), ich, alle, JETZT)).toBe('alt')
+  expect(annehmen(befehl({ at: JETZT - 5 * 3_600_000 }), ich, alle, JETZT)).toBe(true)
+})
+
+test('annehmen: derselbe Auftrag lief schon', () => {
+  const lief = mitglied({ auftrag: { id: 'b1', text: 'x', at: JETZT - 5000 } })
+  expect(annehmen(befehl(), lief, [controller, lief], JETZT)).toBe('doppelt')
+})
+
+test('annehmen: ungültige Felder', () => {
+  expect(annehmen(befehl({ modell: 'haiku' as never }), ich, alle, JETZT)).toBe('ungueltig')
+  expect(annehmen(befehl({ effort: 'max' as never }), ich, alle, JETZT)).toBe('ungueltig')
+  expect(annehmen(befehl({ text: '  ' }), ich, alle, JETZT)).toBe('ungueltig')
+  expect(annehmen(befehl({ text: 'x'.repeat(8001) }), ich, alle, JETZT)).toBe('ungueltig')
+})
+
+// ── auftragText / teamZeile ─────────────────────────────────────────────────────────────────────
+
+test('auftragText: Rahmen mit „(jetzt …)“, Text darunter', () => {
+  expect(auftragText(befehl(), 'de')).toBe('Auftrag von Controller „Controller“ (jetzt Sonnet high):\n\nSag Hallo.')
+  expect(auftragText(befehl({ modell: 'opus', effort: 'xhigh' }), 'en')).toBe('Order from controller "Controller" (now Opus xhigh):\n\nSag Hallo.')
+})
+
+test('teamZeile: Zustände, wartende Aufträge, Quittungen', () => {
+  const w1 = mitglied({ sessionId: 'a', name: '1', ruht: false, seit: JETZT - 12 * 60_000, auftrag: { id: 'x', text: 'Etappe 3', at: JETZT } })
+  const w2 = mitglied({ sessionId: 'b', name: '2', modell: 'opus', effort: 'xhigh', frage: true, quittung: { id: 'q', status: 'abgelehnt', grund: 'controller', at: JETZT - 60_000 } })
+  const w3 = mitglied({ sessionId: 'c', name: '3', lebt: JETZT - 900_000 })
+  const z = teamZeile(controller, [controller, w1, w2, w3], [befehl({ an: 'a' })], JETZT)
+  expect(z).toContain('may-kit team planner:')
+  expect(z).toContain('„1“ Sonnet high, busy 12 min (order Etappe 3)')
+  expect(z).toContain('„2“ Opus xhigh, idle, asks the person')
+  expect(z).toContain('„3“ gone')
+  expect(z).toContain('Orders pending: „1“ (busy)')
+  expect(z).toContain('„2“ rejected')
+})
+
+test('teamZeile: höchstens 600 Zeichen bei zehn Arbeitern', () => {
+  const viele = Array.from({ length: 10 }, (_, i) =>
+    mitglied({ sessionId: `s${i}`, name: String(i + 1), ruht: false, auftrag: { id: `x${i}`, text: 'Ein langer Auftragstext, der gekürzt werden muss', at: JETZT }, quittung: { id: 'q', status: 'fehler', grund: 'ein langer Grund', at: JETZT - 1000 } }),
+  )
+  const z = teamZeile(controller, [controller, ...viele], viele.map((m, i) => befehl({ id: `b${i}`, an: m.sessionId })), JETZT)
+  expect(z.length).toBeLessThanOrEqual(600)
+})
+
+test('teamZeile: zwei Controller werden gemeldet', () => {
+  const z = teamZeile(controller, [controller, { ...controller, sessionId: 'c2' }], [], JETZT)
+  expect(z).toContain('two controllers')
+})

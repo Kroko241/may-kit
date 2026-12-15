@@ -39,6 +39,58 @@ export type Vorher = { modell: string; effort: string | null }
 /** The panel's language: German when the `language` setting says so, English otherwise. */
 export type Sprache = 'de' | 'en'
 
+/**
+ * Controller and workers (plan docs/plans/2026-12-15-controller-und-arbeiter.md): the result of the last
+ * order a worker ran or turned down. Written by the worker's panel into its own `mitglied:<sessionId>`.
+ */
+export type Quittung = { id: string; status: 'ausgefuehrt' | 'abgelehnt' | 'fehler'; grund?: string; at: number }
+
+/**
+ * One chat that carries a team role, as it shows in the machine-wide `$.store` under `mitglied:<sessionId>`.
+ * Only the session itself writes its entry. `lebt` is the last sign of life in ms.
+ */
+export type Mitglied = {
+  sessionId: string
+  /** `teamId()`: repo root plus the optional team name. */
+  team: string
+  rolle: 'controller' | 'arbeiter'
+  /** "1", "2" … for a worker; free for a controller (display only). */
+  name: string
+  modell: string | null
+  effort: string | null
+  /** No turn runs and no step of the panel runs. */
+  ruht: boolean
+  /** The last answer ends with an open question to the person. */
+  frage: boolean
+  /** Since when the session rests or is busy, ms. */
+  seit: number
+  lebt: number
+  /** The last order run here; `text` at most 120 characters. */
+  auftrag?: { id: string; text: string; at: number }
+  quittung?: Quittung
+  /** Core line of the last answer after an order, at most 200 characters. */
+  meldung?: string
+}
+
+/**
+ * An order for one worker: `$.store` key `befehl:<sessionId of the worker>`. Written only by the
+ * controller's panel, deleted only by the worker's panel. `an` is the worker's sessionId (the key's tail).
+ */
+export type Befehl = {
+  id: string
+  team: string
+  von: string
+  vonName: string
+  an: string
+  modell: 'opus' | 'sonnet' | 'fable'
+  effort: 'low' | 'medium' | 'high' | 'xhigh'
+  /** Compact first (with the worker's own last /compact hint, else without instructions). */
+  compact: boolean
+  /** The order text, 1–8000 characters. */
+  text: string
+  at: number
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'may-kit-panel': {
