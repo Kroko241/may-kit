@@ -35,7 +35,7 @@ import {
   titelAus,
   mitgliedAus,
   befehlAus,
-  auftraegeAus,
+  auftraegeLesen,
   zielWaehlen,
   teamZeile,
   kernzeile,
@@ -1538,14 +1538,23 @@ let ruhtSeit = Date.now()
 let frageOffen = false
 /** Wall clock at the end of the turn that asked it: an answer from the controller names this question by it. */
 let frageSeit: number | null = null
-/** Wall clock of the person's last prompt here: as controller, what an answer block needs to pass (0: none since the load). */
+/**
+ * Wall clock of the person's last prompt here, typed or sent from a phone or Slack (not `sdk`, `unclassified`
+ * or no origin: review cc1d879, L6): as controller, what an answer block needs to pass (0: none since the load
+ * or the last /clear).
+ */
 let personTippZeit = 0
+/** Wall clock at the start of this chat's last main turn: the controller's orders are written in it (M3). */
+let rundeZeit = 0
 /** An order was submitted and its turn has not ended: that turn's closing line becomes the entry's `meldung`. */
 let meldungOffen = false
 let letzterHerzschlag = 0
 /** Orders of the controller's last answer that wait for the "Send orders" button (auto mode off, a pause, the person wrote into the turn). A reload loses them. */
 let gehalten: Auftrag[] = []
-/** Wall clock at which they were held: the button's word covers only what was asked before the answer lay there. */
+/**
+ * What the button's word covers for held answers: questions asked before the turn that wrote them began, or
+ * before the person wrote into it (review cc1d879, M3: a question asked while that turn ran is not answered).
+ */
 let gehaltenSeit = 0
 /** The team role carried over a /clear, like auto mode. undefined: nothing to carry. */
 let teamNachClear: TeamRolle | null | undefined
@@ -1701,6 +1710,23 @@ function herzschlag($: Dollar) {
 }
 
 
+/** Where the person's own typing comes from (L6): the composer, a phone (bridge), Slack. */
+const TIPP_QUELLEN = new Set(['composer', 'bridge', 'slack-ping'])
+
+/**
+ * After a reload of the panel the module starts with no open question, while the chat still waits for the
+ * person's answer: the own entry in the store (written at that turn's end) brings it back, with its time, so
+ * an order is held and the controller's answer still finds its question (review cc1d879, H2). A new process
+ * finds no entry (the session's end took it out) and starts as before.
+ */
+async function frageZurueckholen($: Dollar) {
+  if (frageOffen) return
+  const ich = await ichLesen($)
+  if (!ich?.frage) return
+  frageOffen = true
+  frageSeit = typeof ich.frageSeit === 'number' ? ich.frageSeit : null
+}
+
 /** This chat's own member entry as the store has it (null before its first write). */
 async function ichLesen($: Dollar): Promise<Mitglied | null> {
   const sid = await $.session.id().catch(() => '')
@@ -1719,7 +1745,7 @@ async function befehleLesen($: Dollar): Promise<Befehl[]> {
  * the entry `befehl:<worker>` is written only while none lies there (`ifVersion: 0`: an older order is not
  * overwritten), and every order that cannot go says why in a toast. Returns how many were written.
  */
-async function auftraegeZustellen($: Dollar, liste: Auftrag[], spr: Sprache, personZeit: number): Promise<number> {
+async function auftraegeZustellen($: Dollar, liste: Auftrag[], spr: Sprache, person: { zeit: number; knopf: boolean }): Promise<number> {
   const t = TEXTE[spr]
   let ich = await ichLesen($)
   if (!ich) {
@@ -1738,6 +1764,11 @@ async function auftraegeZustellen($: Dollar, liste: Auftrag[], spr: Sprache, per
   }
   let geschrieben = 0
   for (const a of liste) {
+    // an answer is for the one worker that asked: `free` never picks one that asks (review cc1d879, H1)
+    if (a.antwort && a.ziel === 'free') {
+      $.ui.toast(t.antwortFrei)
+      continue
+    }
     // `free` skips a worker that still has an order lying: a second block of the same answer takes another one
     const belegt = new Set((await befehleLesen($)).map(b => b.an))
     const kandidaten = a.ziel === 'free' ? alle.filter(m => !belegt.has(m.sessionId)) : alle
@@ -1746,7 +1777,7 @@ async function auftraegeZustellen($: Dollar, liste: Auftrag[], spr: Sprache, per
       $.ui.toast(z.grund === 'unbekannt' ? t.zielUnbekannt(a.ziel) : z.grund === 'mehrdeutig' ? t.zielMehrdeutig(a.ziel) : z.grund === 'tot' ? t.zielTot(a.ziel) : t.keinFreier)
       continue
     }
-    const frage = antwortAuf(a, z.ok, personZeit)
+    const frage = antwortAuf(a, z.ok, person.zeit)
     const b: Befehl = {
       id: `${jetzt}-${Math.random().toString(36).slice(2, 8)}`,
       team: ich.team,
@@ -1758,14 +1789,15 @@ async function auftraegeZustellen($: Dollar, liste: Auftrag[], spr: Sprache, per
       compact: a.compact,
       text: a.text,
       at: jetzt,
-      ...(typeof frage === 'number' ? { antwort: frage } : {}),
+      ...(frage ? { antwort: frage.antwort } : {}),
     }
     try {
       const r = await $.store.set(BEFEHL_PRAEFIX + z.ok.sessionId, b, { ifVersion: 0 })
       if (r && r.isSet === false) $.ui.toast(t.auftragBelegt(z.ok.name))
       else {
         geschrieben++
-        if (frage === 'ohne-person') $.ui.toast(t.antwortOhnePerson(z.ok.name))
+        if (frage?.grund === 'ohne-frage') $.ui.toast(t.antwortOhneFrage(z.ok.name))
+        else if (frage?.grund === 'ohne-person') $.ui.toast((person.knopf ? t.antwortNachAuftrag : t.antwortOhnePerson)(z.ok.name))
       }
     } catch (err) {
       $.ui.toast(t.nichtGesendet(err instanceof Error ? err.message : String(err)))
@@ -1785,9 +1817,10 @@ async function auftraegeVerteilen($: Dollar) {
   const rolle = await read($, team).catch(() => null)
   if (rolle?.rolle !== 'controller') return
   const msgs = await $.session.messages()
-  const liste = auftraegeAus(Array.isArray(msgs) ? textDerRunde(msgs) : '')
+  const { auftraege: liste, verworfen } = auftraegeLesen(Array.isArray(msgs) ? textDerRunde(msgs) : '')
   const spr = await read($, sprache).catch((): Sprache => 'en')
   const t = TEXTE[spr]
+  if (verworfen > 0) $.ui.toast(t.kopfVerworfen(verworfen))
   // an answer without orders takes back what an older one left waiting for the button
   if (liste.length === 0) {
     if (gehalten.length > 0) {
@@ -1801,12 +1834,12 @@ async function auftraegeVerteilen($: Dollar) {
   if (sofort && autoFolge + liste.length <= AUTO_MAX) {
     autoFolge += liste.length
     gehalten = []
-    await auftraegeZustellen($, liste, spr, personTippZeit)
+    await auftraegeZustellen($, liste, spr, { zeit: personTippZeit, knopf: false })
     return
   }
   if (sofort) $.ui.toast(t.autoPause.grenze(AUTO_MAX))
   gehalten = liste
-  gehaltenSeit = Date.now()
+  gehaltenSeit = Math.max(rundeZeit, personTippZeit)
   const ich = await ichLesen($)
   if (ich) await teamStandSetzen($, ich).catch(() => undefined)
 }
@@ -1816,7 +1849,7 @@ async function gehalteneSenden($: Dollar, spr: Sprache) {
   const liste = gehalten
   gehalten = []
   // the press is the person's word, but not on a question a worker asked after these orders were written
-  await auftraegeZustellen($, liste, spr, gehaltenSeit)
+  await auftraegeZustellen($, liste, spr, { zeit: gehaltenSeit, knopf: true })
 }
 
 /** The team line for the controller's prompt (English): null unless the chat is a controller with a living worker beside it. */
@@ -2078,6 +2111,8 @@ async function teamBefehl($: Dollar, args: string, spr: Sprache): Promise<string
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const r = await next(e)
+    // before the clock polls: a reload of the panel must not forget the open question (review cc1d879, H2)
+    await frageZurueckholen($).catch(() => undefined)
     pauseUhrStarten($)
     // the takeover and the press to confirm are this process's: the atom `uebernommen` keeps what a reload must not forget
     uebernommenDatei = null
@@ -2140,6 +2175,7 @@ export const register: Register = on => {
       // what the old conversation said is over: no open question, no interrupted turn, no held orders
       frageOffen = false
       frageSeit = null
+      personTippZeit = 0
       meldungOffen = false
       abgebrochen = false
       gehalten = []
@@ -2160,6 +2196,7 @@ export const register: Register = on => {
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
       rundeBei = ++folge
+      rundeZeit = Date.now()
       // the pause order that came too late for the turn before starts a turn of its own: that one is
       // warned already (review 2026-12-05, M1: it got a second order)
       laufend = { turnId: e.turnId, gewarnt: istPauseBefehl(e.text) }
@@ -2193,7 +2230,7 @@ export const register: Register = on => {
       personBei = ++folge
       if (!(e.command && LOKALE_BEFEHLE.has(e.command.name))) {
         personTippBei = personBei
-        personTippZeit = Date.now()
+        if (e.origin && TIPP_QUELLEN.has(e.origin.kind)) personTippZeit = Date.now()
       }
     }
     else if (wer === 'andere') andereBei = ++folge

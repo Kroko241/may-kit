@@ -42,10 +42,12 @@ Fehlt eine Bedingung, wartet der Auftrag wie heute.
 - `KOPF` (Zeile 801) wird zu
   `/^WORKER ORDER\s*(?:→|->)\s*(.+?)\s*·\s*(opus|sonnet|fable)\s+(low|medium|high|xhigh)((?:\s*·\s*(?:compact|answer))*)[ \t]*$/i`.
   In `auftraegeAus`: `kopf[4]` an `·` teilen, trimmen, klein schreiben, Leeres weg. Kommt eine Kennung doppelt vor, ist es kein Kopf (`continue`, wie heute bei unbekanntem Zusatz). Dann `compact: flags.includes('compact')` und `antwort: flags.includes('answer')`.
-- Neu ist `antwortAuf(a: Auftrag, ziel: Mitglied, personZeit: number): number | 'ohne-person' | null`:
-  - `null`, wenn `!a.antwort`, `!ziel.frage` oder `typeof ziel.frageSeit !== 'number'`. Dann ist es ein gewöhnlicher Auftrag.
-  - `ziel.frageSeit`, wenn `personZeit > ziel.frageSeit`.
-  - sonst `'ohne-person'`.
+- Neu ist `antwortAuf(a, ziel, personZeit): { antwort: number; grund: null | 'ohne-frage' | 'ohne-person' } | null` (Fassung nach Review H1):
+  - `null` nur, wenn `!a.antwort`. Dann ist es ein gewöhnlicher Auftrag.
+  - `{ antwort: ANTWORT_HALTEN (-1), grund: 'ohne-frage' }`, wenn `!ziel.frage` oder `typeof ziel.frageSeit !== 'number'`.
+  - `{ antwort: ziel.frageSeit, grund: null }`, wenn `personZeit > ziel.frageSeit`.
+  - sonst `{ antwort: ANTWORT_HALTEN, grund: 'ohne-person' }`.
+  - Jeder `· answer`-Block trägt damit `antwort`. Der Wächterwert gleicht keiner `frageSeit`, die Antwort wartet beim Arbeiter also immer auf „Ausführen“.
 - Neu ist `auftragHalten(b: Pick<Befehl, 'antwort'>, s: { frageOffen: boolean; frageSeit: number | null; abgebrochen: boolean; personGetippt: boolean }): boolean`:
   ```ts
   if (s.abgebrochen || s.personGetippt) return true
@@ -133,10 +135,10 @@ Fehlt eine Bedingung, wartet der Auftrag wie heute.
 ## Randfälle
 
 - **Der Eintrag des Arbeiters ist beim Zustellen noch nicht geschrieben** (Turn-Ende und Lesen fallen in dieselben Millisekunden): Dann ist `frage` false, der Auftrag geht gewöhnlich hinaus und wird beim Arbeiter wegen der offenen Frage gehalten, wie heute. Praktisch tritt das nicht auf, weil die Person erst nach der Frage schreibt.
-- **Reload des Arbeiter-Panels:** `frageOffen` ist false, `frageSeit` null. Eine Antwort wartet dann auf den Klick, ein gewöhnlicher Auftrag läuft wie heute.
+- **Reload des Arbeiter-Panels** (Fassung nach Review H2): `session.start` holt `frage` und `frageSeit` aus dem eigenen Eintrag im Store zurück, bevor die Uhr pollt. Ein gewöhnlicher Auftrag wartet weiter, die passende Antwort läuft durch. Ein neuer Prozess findet keinen Eintrag, denn `session.end` hat ihn gelöscht.
 - **Reload des Controller-Panels:** `personTippZeit` ist 0. Bis zur nächsten Eingabe der Person geht keine Antwort durch.
 - **Der Arbeiter ist beschäftigt, etwa mit einem Review im Hintergrund:** Der Auftrag wartet auf `ruhtGanz`, die Prüfung folgt danach.
-- **Ziel `free`:** Es wählt nie einen fragenden Arbeiter (`zielWaehlen`), `· answer` bleibt dort ohne Wirkung.
+- **Ziel `free`:** Der Controller sendet einen `· answer`-Block an `free` nicht und meldet das per Toast (`antwortFrei`).
 - **Für den Arbeiter liegt schon ein älterer Auftrag:** Er wird nicht überschrieben (`ifVersion: 0`), wie heute.
 
 ## Risiken
@@ -155,7 +157,7 @@ Fehlt eine Bedingung, wartet der Auftrag wie heute.
 
 ## Review-Befunde cc1d879 (Opus, 15.12.)
 
-Offen, an Opus eskaliert. **PR #4 erst mergen, wenn H1 und H2 behoben sind.** Probe-Tests aus dem Review (`PROBE1`–`PROBE4`) liegen nur im Scratchpad und sind als Tests neu zu schreiben.
+**Stand 15.12.:** Alle Befunde sind behoben oder neu bewertet (Tabelle „Ergebnis“ unten). Die Probe-Tests `PROBE1`–`PROBE4` stehen jetzt als Tests in `tests/zeile.test.tsx`, gekennzeichnet mit (H1), (H2) und (M3).
 
 | Nr | Grad | Stelle | Befund | Vorschlag des Reviews |
 |---|---|---|---|---|
@@ -168,3 +170,17 @@ Offen, an Opus eskaliert. **PR #4 erst mergen, wenn H1 und H2 behoben sind.** Pr
 | L7 (Rest) | Low | `register.tsx` `auftraegeZustellen`, `wartendenAusfuehren` | Ist der Schlüssel belegt, geht die Antwort nur mit Toast verloren; „Ausführen“ kann den Antwort-Kopf in ein Gespräch ohne Frage schicken. | Nach H1 neu bewerten. |
 
 Behoben: Kopf-Beispiel und Widerspruch in §3c (L5), `store.set`-Mock samt Test für den belegten Schlüssel (L7).
+
+### Ergebnis
+
+| Nr | Ergebnis | Umsetzung |
+|---|---|---|
+| H1 | behoben | `antwortAuf` gibt jedem `· answer`-Block `antwort`. Ohne Frage oder ohne Eingabe der Person ist es `ANTWORT_HALTEN` (-1), mit Toast `antwortOhneFrage`, `antwortOhnePerson` oder `antwortNachAuftrag`. `free` mit `· answer` sendet der Controller nicht (`antwortFrei`). |
+| H2 | behoben | `frageZurueckholen` in `session.start`, vor `pauseUhrStarten`: `frage` und `frageSeit` kommen aus dem eigenen Eintrag zurück. |
+| M3 | behoben | `gehaltenSeit = Math.max(rundeZeit, personTippZeit)`. `rundeZeit` ist die Wanduhr bei `turn.start` des Hauptturns. Im Knopf-Pfad heißt der Toast `antwortNachAuftrag`. |
+| M4 | behoben | `antwortKopf` trägt die Gate-Regel: Die Antwort klärt Inhalt und Wahl, sie hebt keine Sperre auf (Freigabe, zweites Wort, destruktiver Eingriff, Eskalation). |
+| L5 (Rest) | behoben | §3c und README beschreiben den Knopf-Pfad. „Entscheide du“ ist geregelt: Die Wahl des Controllers gilt als Antwort der Person, und der Auftrag sagt, dass die Person sie ihm überlassen hat. Ein unlesbarer Kopf führt zu einem Toast (`auftraegeLesen().verworfen`, `kopfVerworfen`). |
+| L6 | behoben | `personTippZeit` zählt nur `composer`, `bridge` und `slack-ping`. `/clear` setzt sie auf 0. |
+| L7 (Rest) | verworfen | Nach H1 zeigt die Wartezeile „Antwort von … wartet“. Ob die Antwort trotz fehlender Frage laufen soll, entscheidet die Person mit „Ausführen“. Ist der Schlüssel belegt, verhält sich die Antwort wie jeder andere Auftrag: Toast `auftragBelegt`, der Controller sendet neu. |
+
+Prüfung: `claude plugin test` (2.1.348) mit 223 Tests grün, `claude plugin validate` bestanden. In `kern.ts` stehen 19 Typwarnungen, auf `main` 21.

@@ -1,9 +1,11 @@
 import { expect, test } from 'claude-code/testing'
 
 import {
+  ANTWORT_HALTEN,
   annehmen,
   antwortAuf,
   auftraegeAus,
+  auftraegeLesen,
   auftragHalten,
   auftragText,
   befehlAus,
@@ -115,17 +117,34 @@ test('auftraegeAus: die Kennungen answer und compact, in beiden Reihenfolgen', (
   expect(block(' · urgent')).toEqual([])
 })
 
+test('auftraegeLesen: zählt Köpfe, aus denen kein Auftrag wurde, nicht aber Beispiele im Codezaun', () => {
+  const gut = 'WORKER ORDER → 1 · Sonnet high\n```\nA\n```'
+  expect(auftraegeLesen(gut)).toEqual({ auftraege: auftraegeAus(gut), verworfen: 0 })
+  for (const schlecht of [
+    'WORKER ORDER → 1 · Sonnet high · answer · answer\n```\nA\n```',
+    'WORKER ORDER → 1 · Sonnet high · urgent\n```\nA\n```',
+    'WORKER ORDER → 1 · Haiku high\n```\nA\n```',
+    'WORKER ORDER → 1 · Sonnet high\nSag Hallo.',
+    'WORKER ORDER → 1 · Sonnet high\n```\n\n```',
+  ])
+    expect(auftraegeLesen(`${schlecht}\n${gut}`).verworfen).toBe(1)
+  // a fence never closed takes the rest of the answer with it: counted once
+  expect(auftraegeLesen('WORKER ORDER → 1 · Sonnet high\n```\nnie geschlossen')).toEqual({ auftraege: [], verworfen: 1 })
+  expect(auftraegeLesen(['````', 'WORKER ORDER → 1 · Haiku high', '````', 'WORKER ORDER blocks go to workers.'].join('\n')).verworfen).toBe(0)
+})
+
 // ── Antwort auf eine offene Frage ───────────────────────────────────────────────────────────────
 
-test('antwortAuf: nur mit Kennung, offener Frage und einer Eingabe der Person danach', () => {
+test('antwortAuf: jede Antwort trägt eine Frage; ohne Frage oder Eingabe der Person den Wächterwert, der immer wartet', () => {
   const auftrag = { ziel: '1', modell: 'sonnet' as const, effort: 'high' as const, compact: false, antwort: true, text: 'Ja.' }
   const fragt = mitglied({ frage: true, frageSeit: JETZT })
   expect(antwortAuf({ ...auftrag, antwort: false }, fragt, JETZT + 1)).toBeNull()
-  expect(antwortAuf(auftrag, mitglied({}), JETZT + 1)).toBeNull()
-  expect(antwortAuf(auftrag, mitglied({ frage: true }), JETZT + 1)).toBeNull()
-  expect(antwortAuf(auftrag, fragt, JETZT + 1)).toBe(JETZT)
-  expect(antwortAuf(auftrag, fragt, JETZT)).toBe('ohne-person')
-  expect(antwortAuf(auftrag, fragt, 0)).toBe('ohne-person')
+  // review cc1d879, H1: no open question (answered in the worker's tab, a reload) is no ordinary order
+  expect(antwortAuf(auftrag, mitglied({}), JETZT + 1)).toEqual({ antwort: ANTWORT_HALTEN, grund: 'ohne-frage' })
+  expect(antwortAuf(auftrag, mitglied({ frage: true }), JETZT + 1)).toEqual({ antwort: ANTWORT_HALTEN, grund: 'ohne-frage' })
+  expect(antwortAuf(auftrag, fragt, JETZT + 1)).toEqual({ antwort: JETZT, grund: null })
+  expect(antwortAuf(auftrag, fragt, JETZT)).toEqual({ antwort: ANTWORT_HALTEN, grund: 'ohne-person' })
+  expect(antwortAuf(auftrag, fragt, 0)).toEqual({ antwort: ANTWORT_HALTEN, grund: 'ohne-person' })
 })
 
 test('auftragHalten: ein Auftrag wartet bei offener Frage, eine Antwort läuft nur in ihre Frage', () => {
@@ -136,6 +155,9 @@ test('auftragHalten: ein Auftrag wartet bei offener Frage, eine Antwort läuft n
   expect(auftragHalten({ antwort: JETZT }, fragt)).toBe(false)
   expect(auftragHalten({ antwort: JETZT - 1 }, fragt)).toBe(true)
   expect(auftragHalten({ antwort: JETZT }, ruhig)).toBe(true)
+  expect(auftragHalten({ antwort: ANTWORT_HALTEN }, ruhig)).toBe(true)
+  expect(auftragHalten({ antwort: ANTWORT_HALTEN }, fragt)).toBe(true)
+  expect(auftragHalten({ antwort: ANTWORT_HALTEN }, { ...fragt, frageSeit: null })).toBe(true)
   for (const s of [{ abgebrochen: true }, { personGetippt: true }]) {
     expect(auftragHalten({}, { ...ruhig, ...s })).toBe(true)
     expect(auftragHalten({ antwort: JETZT }, { ...fragt, ...s })).toBe(true)
@@ -144,6 +166,7 @@ test('auftragHalten: ein Auftrag wartet bei offener Frage, eine Antwort läuft n
 
 test('befehlAus: antwort ist eine Zahl oder fehlt', () => {
   expect(befehlAus(befehl({ antwort: JETZT }))?.antwort).toBe(JETZT)
+  expect(befehlAus(befehl({ antwort: ANTWORT_HALTEN }))?.antwort).toBe(ANTWORT_HALTEN)
   expect(befehlAus({ ...befehl(), antwort: 'ja' })).toBeNull()
 })
 
@@ -275,9 +298,14 @@ test('auftragText: Rahmen mit „(jetzt …)“, Text darunter', () => {
   expect(auftragText(befehl({ modell: 'opus', effort: 'xhigh' }), 'en')).toBe('Order from controller "Controller" (now Opus xhigh):\n\nSag Hallo.')
 })
 
-test('auftragText: eine Antwort trägt ihren eigenen Kopf mit „(now …)“', () => {
-  expect(auftragText(befehl({ antwort: JETZT }), 'en')).toBe('Answer from controller "Controller" to your open question (now Sonnet high):\n\nSag Hallo.')
-  expect(auftragText(befehl({ antwort: JETZT }), 'de')).toBe('Antwort von Controller „Controller“ auf deine offene Frage (jetzt Sonnet high):\n\nSag Hallo.')
+test('auftragText: eine Antwort trägt ihren eigenen Kopf mit „(now …)“ und der Regel, dass sie keine Sperre aufhebt', () => {
+  const en = auftragText(befehl({ antwort: JETZT }), 'en')
+  expect(en.startsWith('Answer from controller "Controller" to your open question (now Sonnet high). ')).toBe(true)
+  expect(en).toContain('it lifts no gate of your rules')
+  expect(en.endsWith(':\n\nSag Hallo.')).toBe(true)
+  const de = auftragText(befehl({ antwort: JETZT }), 'de')
+  expect(de.startsWith('Antwort von Controller „Controller“ auf deine offene Frage (jetzt Sonnet high). ')).toBe(true)
+  expect(de).toContain('hebt aber keine Sperre deiner Regeln auf')
 })
 
 test('teamZeile: Zustände, wartende Aufträge, Quittungen', () => {
