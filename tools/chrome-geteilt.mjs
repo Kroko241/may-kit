@@ -98,12 +98,17 @@ async function starteChrome() {
     ],
     { detached: true, stdio: "ignore" },
   );
-  chrome.on("error", (e) => console.error(`chrome-geteilt: cannot start ${exe}: ${e.message}`));
+  let fehler = false;
+  chrome.on("error", (e) => {
+    fehler = true;
+    console.error(`chrome-geteilt: cannot start ${exe}: ${e.message}`);
+  });
   chrome.unref();
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 60 && !fehler; i++) {
     await new Promise((r) => setTimeout(r, 250));
     if (await chromeErreichbar()) return;
   }
+  if (fehler) return;
   console.error(
     `chrome-geteilt: Chrome does not answer on ${BROWSER_URL}. Is another Chrome with the profile ${PROFIL} still running without the debug port? Then close that Chrome.`,
   );

@@ -94,25 +94,29 @@ $addByHand  = "claude mcp add -e CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS=1 --sco
 $hasNode    = [bool](Get-Command node -ErrorAction SilentlyContinue)
 $hasClaude  = [bool](Get-Command claude -ErrorAction SilentlyContinue)
 
-# missing | ours | other | unknown (node is missing or the config file cannot be read)
+# missing | ours (runs the link) | stale (runs another file of that name) | other | unknown (node is missing or
+# the config file cannot be read)
 $entry = 'unknown'
 if ($hasNode) {
-    $entry = node (Join-Path $repo 'tools\chrome-eintrag.cjs')
+    $entry = node (Join-Path $repo 'tools\chrome-eintrag.cjs') $chromeLink
     if ($LASTEXITCODE -ne 0) { $entry = 'unknown' }
 }
 
 if ($RemoveChrome) {
+    # Decide on the entry before the link is touched: with the link gone and the entry left, the next run would
+    # not know where the setup stood. So no entry reading or no claude means stop, nothing changed.
+    if ($entry -eq 'unknown') { throw 'Cannot tell whether the MCP server chrome-devtools is ours (node missing or ~/.claude.json unreadable) - nothing was changed.' }
     if ($entry -eq 'ours') {
-        if ($hasClaude) {
-            claude mcp remove chrome-devtools --scope user | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw 'Could not remove the MCP server chrome-devtools.' }
-            Write-Host 'removed   MCP server chrome-devtools'
-        } else {
-            Write-Host 'skipped   claude is missing - by hand: claude mcp remove chrome-devtools -s user'
-        }
+        if (-not $hasClaude) { throw 'claude is missing - nothing was changed. By hand: claude mcp remove chrome-devtools -s user, then run this again.' }
+        claude mcp remove chrome-devtools --scope user | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Could not remove the MCP server chrome-devtools.' }
+        Write-Host 'removed   MCP server chrome-devtools'
+    } elseif ($entry -ne 'missing') {
+        Write-Host 'kept      MCP server chrome-devtools is not ours (it does not run tools\chrome-geteilt.mjs here)'
     }
     $item = Get-Item $chromeLink -Force -ErrorAction SilentlyContinue
-    if ($item -and $item.LinkType -and ($item.Target | Select-Object -First 1) -eq $chromeSrc) {
+    # Any link to a file of that name is the kit's: a link into another clone or a removed worktree goes too.
+    if ($item -and $item.LinkType -and (Split-Path ($item.Target | Select-Object -First 1) -Leaf) -eq 'chrome-geteilt.mjs') {
         [System.IO.File]::Delete($chromeLink)
         Write-Host 'removed   tools\chrome-geteilt.mjs (link)'
     } elseif ($item -and -not $item.LinkType) {
@@ -120,7 +124,8 @@ if ($RemoveChrome) {
         Move-Item $chromeLink "$chromeLink.bak-$stamp"
         Write-Host "backed up tools\chrome-geteilt.mjs -> chrome-geteilt.mjs.bak-$stamp"
     }
-} elseif ($Chrome -or $entry -eq 'ours' -or (Test-Path $chromeLink)) {
+} elseif ($Chrome -or $entry -eq 'ours') {
+  try {
     $ready = $true
     if (-not $hasNode) {
         if ($Chrome) { throw 'The shared Chrome needs Node.' }
@@ -140,12 +145,15 @@ if ($RemoveChrome) {
         if (-not (Test-Path $toolsDir)) { New-Item -ItemType Directory -Path $toolsDir | Out-Null }
         Set-KitLink $chromeSrc $chromeLink 'File' 'tools\chrome-geteilt.mjs'
 
-        $pkg = Join-Path $mcpDir 'node_modules\chrome-devtools-mcp\package.json'
+        # The version file alone proves nothing: an install that was cut off leaves it without the program.
+        $pkgDir = Join-Path $mcpDir 'node_modules\chrome-devtools-mcp'
         $have = $null
-        if (Test-Path $pkg) { $have = (Get-Content $pkg -Raw | ConvertFrom-Json).version }
-        if ($have -eq $chromeMcpVersion) {
+        try { $have = (Get-Content (Join-Path $pkgDir 'package.json') -Raw -ErrorAction Stop | ConvertFrom-Json).version } catch { }
+        if ($have -eq $chromeMcpVersion -and (Test-Path (Join-Path $pkgDir 'build\src\bin\chrome-devtools-mcp.js'))) {
             Write-Host "ok        chrome-devtools-mcp $chromeMcpVersion"
         } else {
+            # A leftover of a cut-off install counts as installed for npm (same version in its tree): clear it first.
+            if (Test-Path $pkgDir) { Remove-Item $pkgDir -Recurse -Force }
             # npm.cmd, not npm: PowerShell would pick npm.ps1, which changes how arguments arrive.
             npm.cmd install --prefix $mcpDir "chrome-devtools-mcp@$chromeMcpVersion" --save-exact --no-audit --no-fund | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "npm could not install chrome-devtools-mcp@$chromeMcpVersion." }
@@ -154,10 +162,12 @@ if ($RemoveChrome) {
 
         if ($entry -eq 'ours') {
             Write-Host 'ok        MCP server chrome-devtools'
-        } elseif ($entry -eq 'other') {
-            Write-Host 'kept      MCP server chrome-devtools is set up differently. To switch: claude mcp remove chrome-devtools -s user, then:'
+        } elseif ($entry -eq 'other' -or $entry -eq 'stale') {
+            Write-Host 'kept      MCP server chrome-devtools does not run the link above. To switch: claude mcp remove chrome-devtools -s user, then:'
             Write-Host "          $addByHand"
-        } elseif ($entry -eq 'missing' -and $hasClaude) {
+        } elseif ($entry -eq 'missing' -and $Chrome -and $hasClaude) {
+            # Only on request: a plain run never brings back an entry the user took out on purpose.
+            # The quoted '--' keeps every PowerShell version from reading it as its own end-of-parameters marker.
             claude mcp add -e CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS=1 --scope user chrome-devtools '--' node $chromeLink | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'Could not add the MCP server chrome-devtools.' }
             Write-Host 'added     MCP server chrome-devtools'
@@ -165,6 +175,11 @@ if ($RemoveChrome) {
             Write-Host "skipped   MCP server chrome-devtools - add by hand: $addByHand"
         }
     }
+  } catch {
+    # An unattended run (the panel) must not fail the whole installer over the optional Chrome; a requested one does.
+    if ($Chrome) { throw }
+    Write-Host "warning   chrome: $($_.Exception.Message) - run install.ps1 -Chrome to see it and repair"
+  }
 } else {
     Write-Host 'skipped   chrome: run "install.ps1 -Chrome" to set up the shared Chrome for browser tests'
 }

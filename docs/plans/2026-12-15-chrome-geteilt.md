@@ -113,6 +113,23 @@ ist **je Rechner**. Beides braucht einen rechnerweiten Teil.
 Vor Teil 2 zu klären: Schließen bei Session-Ende statt Stop (Vorschlag oben); ob die rechnerweite Sperre ins Mod
 `may-kit-sperren` gehört oder in ein kleines eigenes Mod `may-kit-browser`.
 
+## Review findings 9befe76
+
+Opus/high, keine Critical/High. Behoben in der Folge von 9befe76 (Trockenlauf im Wegwerf-Zuhause, 17 Fälle):
+
+| Befund | Ergebnis |
+|---|---|
+| M1 `-RemoveChrome` kann von späterem Lauf rückgängig gemacht werden (claude fehlt, Konfig unlesbar, Link auf anderen Klon) | fixed: erst Eintrag klären, bei `unknown`/„claude fehlt“ Abbruch ohne Änderung; Link jedes Ziels namens `chrome-geteilt.mjs` wird entfernt |
+| M2 Lauf ohne Schalter trägt von Hand entfernten Eintrag wieder ein | fixed: Eintrag nur mit `-Chrome`; ohne Schalter nur Pflege, und nur bei Eintrag „ours“ |
+| M3 Eigentümerschaft nur am Dateinamen | fixed: `chrome-eintrag.cjs <Link>` vergleicht den Pfad; gleicher Name, anderer Pfad = `stale`, bleibt unangetastet |
+| L1 halb installiertes Paket gilt als fertig | fixed: Version **und** `build\…\chrome-devtools-mcp.js`; fehlt eins, Paketordner löschen, neu installieren (npm hielt die Version sonst für vorhanden) |
+| L2 Chrome-Fehler lassen den Panel-Lauf scheitern | fixed: ohne `-Chrome` nur `warning`, mit `-Chrome` Abbruch |
+| L5 fehlgeschlagener Chrome-Start wartet 15 s | fixed: Schleife endet beim `error` |
+| L7 Doku (Paketordner bleibt, `mkdir -p`, `--`-Kommentar) | fixed |
+| L3 npm offline über 120 s Panel-Zeitlimit | discarded: tritt nur bei Versionswechsel auf; ein abgebrochener Lauf wird durch L1 beim nächsten repariert |
+| L4 `CLAUDE_CONFIG_DIR` ≠ `%USERPROFILE%\.claude` (mehrere claude-switch-Konten) | discarded: Eintrag liegt je Konfig-Ordner, Link/Paket immer unter dem Benutzerordner; gewollt, `-RemoveChrome` wirkt je Konfig-Ordner |
+| L6 veralteter Link (entfernter Worktree) wird erst bei geänderter `install.ps1` repariert | discarded: Panel-Auslöser ist der Blob; von Hand repariert ihn jeder Lauf |
+
 ## Stand
 
 - 2026-12-15: Plan (Arbeiter „3“).
