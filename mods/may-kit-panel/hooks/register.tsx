@@ -45,6 +45,10 @@ import {
   controllerVon,
   lebendig,
   istRechnerBefehl,
+  UEBERGABE_ORDNER,
+  uebergabeSchluessel,
+  rolleZeile,
+  rechnerPauseAlt,
 } from './kern.ts'
 import type { AutoSchritt, AutoWartet, HinweisArt, Auftrag } from './kern.ts'
 export {
@@ -133,6 +137,11 @@ const auto = atom({ plugin: 'may-kit-panel', key: 'auto' } as const, false)
 // before an account switch, since 2026-12-09).
 const pause = atom({ plugin: 'may-kit-panel', key: 'pause' } as const, false)
 const PAUSE_KEY = 'pause'
+// Machine switch (2026-12-15, plan docs/plans/2026-12-15-rechnerwechsel.md): the start of the machine-switch pause
+// this chat has had its order for (a reload keeps it, so the order goes out once per chat and pause), and whether
+// this session ran before (a reload keeps it, a new process does not).
+const rechnerAuftrag = atom({ plugin: 'may-kit-panel', key: 'rechnerAuftrag' } as const, null)
+const gestartet = atom({ plugin: 'may-kit-panel', key: 'gestartet' } as const, false)
 // Controller and workers (2026-12-15, plan docs/plans/2026-12-15-controller-und-arbeiter.md): this chat's team
 // role, set by the person with /team and kept with the conversation like the auto switch; the controller's
 // picture of its team for the chip; the order a worker holds for the person's word.
@@ -846,6 +855,10 @@ let pauseAn = false
 // Since 2026-12-15 a third: "rechner" (a machine switch: only git survives, every chat leaves a handover file).
 export type PauseArt = 'netz' | 'konto' | 'rechner'
 let pauseArt: PauseArt = 'netz'
+/** When the pause on now began (the store's `seit`), null when unknown. */
+let pauseSeit: number | null = null
+/** The machine-switch pause whose order is being sent (a variable, set before any wait: two reads at once send once). */
+let rechnerImGang: number | null = null
 /** The account file's content when the account-switch pause began, and the file; null when unreadable. */
 let pauseKonto: string | null = null
 let pauseDatei: string | null = null
@@ -950,11 +963,13 @@ async function pauseLesen($: Dollar, amEnde = false) {
     pauseArt = wert.art
     pauseKonto = wert.konto
     pauseDatei = wert.datei
+    pauseSeit = wert.seit
   }
   // the transition first, before any wait: a read at the same moment then sees it done
   if (an && !warAn) await pauseBeginnt($, amEnde)
   else if (!an && warAn) pauseEndet($, amEnde)
   else if (an && !amEnde) pauseWarnen($)
+  if (an) await rechnerAuftragPruefen($, amEnde).catch(() => undefined)
   const zeigen = an ? pauseArt : false
   if ((await read($, pause).catch(() => null)) !== zeigen) await update($, pause, () => zeigen).catch(() => undefined)
 }
@@ -965,12 +980,65 @@ async function pauseLesen($: Dollar, amEnde = false) {
  */
 function pauseWarnen($: Dollar): boolean {
   const l = laufend
-  if (!pauseAn || !l || l.gewarnt || pauseUebernommen) return false
+  // the machine-switch order (it names a file) goes out from rechnerAuftragPruefen
+  if (!pauseAn || pauseArt === 'rechner' || !l || l.gewarnt || pauseUebernommen) return false
   l.gewarnt = true
   pausiert ??= { personBei }
   const art = pauseArt
   spaeter($, () => auftragSenden($, t => (art === 'konto' ? t.kontoBefehl : t.pauseBefehl), false))
   return true
+}
+
+/** The handover file of this chat: its tab title as the key, else the first 8 characters of the session id. */
+async function rechnerPfad($: Dollar): Promise<string> {
+  const schluessel = uebergabeSchluessel(await titelLesen($, true)) ?? (await $.session.id().catch(() => 'chat')).slice(0, 8)
+  return `${UEBERGABE_ORDNER}/${schluessel}.md`
+}
+
+/**
+ * The order of a machine-switch pause, once per chat and pause (the start of the pause is the mark): into the
+ * running turn after its tool calls under way, else (a chat at rest, a turn's end) as a prompt of its own that waits
+ * until the session rests. Also a chat at rest gets it, as it loses its history too; not one without a history
+ * (no turn yet) and not one the person has taken over. The mark is set before the order goes out.
+ */
+async function rechnerAuftragPruefen($: Dollar, amEnde: boolean) {
+  const seit = pauseSeit
+  if (!pauseAn || pauseArt !== 'rechner' || seit === null || pauseUebernommen || rechnerImGang === seit) return
+  // set before any wait: two reads at the same moment send once
+  rechnerImGang = seit
+  const vorbei = () => {
+    if (rechnerImGang === seit) rechnerImGang = null
+  }
+  try {
+    if ((await read($, rechnerAuftrag).catch(() => null)) === seit) return vorbei()
+    if ((await $.session.turns().catch(() => 0)) === 0) return vorbei()
+    // a turn that was warned by another pause's order ends first; its end brings the order (laufend is null then)
+    if (!amEnde && laufend?.gewarnt === true) return vorbei()
+    const pfad = await rechnerPfad($)
+    const rolle = rolleZeile(await read($, team).catch(() => null))
+    // the pause may have ended, or the chat become the person's, while we read
+    if (!pauseAn || pauseArt !== 'rechner' || pauseSeit !== seit || pauseUebernommen) return vorbei()
+    await update($, rechnerAuftrag, () => seit)
+    const l = laufend
+    pausiert ??= { personBei }
+    if (l && !l.gewarnt && !amEnde) {
+      l.gewarnt = true
+      spaeter($, () => auftragSenden($, t => t.rechnerBefehl(pfad, rolle), false))
+    } else {
+      // without wait: false, so it waits until the session rests
+      spaeter($, () => auftragSenden($, t => t.rechnerBefehl(pfad, rolle), true))
+    }
+  } catch {
+    vorbei()
+  }
+}
+
+/** Lifts an old machine-switch pause: the person is back on this machine. Never an order to carry on. */
+async function rechnerZurueck($: Dollar) {
+  const w = pauseWert(await $.store.get(PAUSE_KEY).catch(() => undefined))
+  if (!rechnerPauseAlt(w, Date.now())) return
+  await $.store.set(PAUSE_KEY, { an: false, seit: Date.now(), art: 'rechner' })
+  $.ui.toast(TEXTE[await read($, sprache).catch((): Sprache => 'en')].rechnerZurueck)
 }
 
 async function pauseBeginnt($: Dollar, amEnde: boolean) {
@@ -990,6 +1058,11 @@ function pauseEndet($: Dollar, amEnde: boolean) {
   pausiert = null
   pauseUebernommen = false
   pauseEndeBei = Date.now()
+  // a machine-switch pause never carries on: the work lies on the other machine now, two machines at one task would be harm
+  if (pauseArt === 'rechner') {
+    weiterNachRunde = null
+    return
+  }
   // only a chat the pause stopped, and only if the person has not written to it since
   if (!p || p.personBei !== personBei) return
   // the turn the pause order ended still runs (or ends right now): its answer decides
@@ -1084,6 +1157,8 @@ const SCHWER = '🏋'
 const PAUSE = '⏸'
 // The account-switch pause, right of it (2026-12-09); highlighted while that pause holds.
 const KONTO = '⇄'
+// The machine-switch pause, right of it (2026-12-15); highlighted while that pause holds.
+const RECHNER = '⏏'
 
 // A small turning arc, grey at half strength so it reads on light and dark themes.
 const SPINNER =
@@ -1809,6 +1884,11 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const r = await next(e)
     pauseUhrStarten($)
+    // a new process (not a reload of the panel) meeting a machine-switch pause that is old: the person is back on this machine
+    if ((await read($, gestartet).catch(() => null)) !== true) {
+      await rechnerZurueck($).catch(() => undefined)
+      await update($, gestartet, () => true).catch(() => undefined)
+    }
     void pauseLesen($).catch(() => undefined)
     // /team (2026-12-15): the command, the clean-up of what closed sessions left, this chat's own entry
     void $.command
@@ -1900,7 +1980,7 @@ export const register: Register = on => {
       const agenten = await $.agent.list().catch(() => [])
       if (agenten.some(a => a.id === e.agentId)) {
         const t = TEXTE[await read($, sprache).catch((): Sprache => 'en')]
-        return { deny: pauseArt === 'konto' ? t.kontoAgent : t.pauseAgent }
+        return { deny: pauseArt === 'konto' ? t.kontoAgent : pauseArt === 'rechner' ? t.rechnerAgent : t.pauseAgent }
       }
     }
     return next(e)
@@ -1915,6 +1995,8 @@ export const register: Register = on => {
     else if (wer === 'andere') andereBei = ++folge
     // after the count: a pause lifted at this very moment does not send its order to go on beside the
     // person's own prompt
+    // the person's own prompt on this machine, long after a machine-switch pause began: they are back here
+    if (wer === 'person' && !istPauseBefehl(e.text)) await rechnerZurueck($).catch(() => undefined)
     await pauseLesen($).catch(() => undefined)
     if (autoNachClear !== null) {
       const war = autoNachClear
@@ -1963,7 +2045,7 @@ export const register: Register = on => {
         // message that starts a turn takes none: that turn gets the order at its start)
         if (!e.isMeta || e.turnId !== undefined) {
           const t = TEXTE[await read($, sprache).catch((): Sprache => 'en')]
-          zusatz.push(pauseArt === 'konto' ? t.kontoZeile : t.pauseZeile)
+          zusatz.push(pauseArt === 'konto' ? t.kontoZeile : pauseArt === 'rechner' ? t.rechnerZeile : t.pauseZeile)
         }
         // it wakes a resting chat: that one carries on afterwards, unless it waits for the person's answer
         if (laufend === null && pausiert === null && !(await letzteAntwort($).then(offeneFrage, () => true))) pausiert = { personBei }
@@ -2125,6 +2207,7 @@ export const register: Register = on => {
     const pauseWertJetzt = (await read($, pause)) as boolean | PauseArt
     const pauseJetzt = pauseWertJetzt !== false
     const kontoPauseJetzt = pauseWertJetzt === 'konto'
+    const rechnerPauseJetzt = pauseWertJetzt === 'rechner'
     const hintergrundJetzt = await read($, reviewHintergrund)
     // controller or worker: the chip names the role and the team (the repo's folder unless the person named one)
     const teamJetzt = await read($, team)
@@ -2275,7 +2358,7 @@ export const register: Register = on => {
     const pauseDruecken = async () => {
       try {
         const neu = !pauseJetzt
-        await $.store.set(PAUSE_KEY, neu ? { an: true, seit: Date.now(), art: 'netz' } : { an: false, seit: Date.now(), art: kontoPauseJetzt ? 'konto' : 'netz' })
+        await $.store.set(PAUSE_KEY, neu ? { an: true, seit: Date.now(), art: 'netz' } : { an: false, seit: Date.now(), art: kontoPauseJetzt ? 'konto' : rechnerPauseJetzt ? 'rechner' : 'netz' })
         $.ui.toast(neu ? t.pauseAnToast : t.pauseAusToast)
       } catch (err) {
         return $.ui.toast(t.pauseNichtGeschrieben(err instanceof Error ? err.message : String(err)))
@@ -2303,6 +2386,23 @@ export const register: Register = on => {
       }
       void pauseLesen($).catch(() => undefined)
     }
+    // The machine-switch pause (2026-12-15): the same switch with the kind "rechner" and its start as the mark of
+    // each chat's order. A press lifts it as ▶ does, and lifting never sends an order to carry on (the work lies on the
+    // other machine now); a press during a pause for the internet or an account switch turns that one into it.
+    const rechnerDruecken = async () => {
+      try {
+        if (rechnerPauseJetzt) {
+          await $.store.set(PAUSE_KEY, { an: false, seit: Date.now(), art: 'rechner' })
+          $.ui.toast(t.rechnerAusToast)
+        } else {
+          await $.store.set(PAUSE_KEY, { an: true, seit: Date.now(), art: 'rechner' })
+          $.ui.toast(t.rechnerAnToast)
+        }
+      } catch (err) {
+        return $.ui.toast(t.pauseNichtGeschrieben(err instanceof Error ? err.message : String(err)))
+      }
+      void pauseLesen($).catch(() => undefined)
+    }
     const hintergrundAbhaken = () => {
       // the second press of the double click that started it (review 2026-12-09, L1)
       if (doppelklick('review')) return
@@ -2322,6 +2422,7 @@ export const register: Register = on => {
       ['auto', autoJetzt ? t.tippAutoAn : t.tippAutoAus],
       ['pause', pauseJetzt ? t.tippPauseAn : t.tippPauseAus],
       ['konto', kontoPauseJetzt ? t.tippKontoAn : t.tippKonto],
+      ['rechner', rechnerPauseJetzt ? t.tippRechnerAn : t.tippRechner],
       ['live', laeuftRelease ? t.tipp.liveLaeuft : t.tipp.live],
       ['blitz', schnell ? t.tipp.blitzAn : t.tipp.blitzAus],
       ['schwer', schwerOhne ? t.tipp.schwerAn : t.tipp.schwerAus],
@@ -2337,6 +2438,7 @@ export const register: Register = on => {
       auto: t.auto,
       pause: PAUSE,
       konto: KONTO,
+      rechner: t.rechnerName,
       live: t.live,
       blitz: BLITZ,
       schwer: SCHWER,
@@ -2451,6 +2553,10 @@ export const register: Register = on => {
         {mitTipp(
           'konto',
           <Button key="konto" label={KONTO} variant={kontoPauseJetzt ? 'primary' : 'secondary'} dimColor={!kontoPauseJetzt} onPress={kontoDruecken} />,
+        )}
+        {mitTipp(
+          'rechner',
+          <Button key="rechner" label={RECHNER} variant={rechnerPauseJetzt ? 'primary' : 'secondary'} dimColor={!rechnerPauseJetzt} onPress={rechnerDruecken} />,
         )}
         {mitRelease
           ? mitTipp(

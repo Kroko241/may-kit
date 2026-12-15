@@ -139,6 +139,10 @@ declare module 'claude-code' {
        * "rechner" (a machine switch: only git survives).
        */
       pause: false | 'netz' | 'konto' | 'rechner'
+      /** The start of the machine-switch pause this chat has had its order for (since 2026-12-15); null: none yet. */
+      rechnerAuftrag: number | null
+      /** True once this session ran before: a reload of the panel keeps it, a new process does not. */
+      gestartet: boolean
       /** Controller or worker (since 2026-12-15), kept with the conversation; null: no team role. */
       team: TeamRolle | null
       /** Controller only: the team as the store shows it, for the chip. */
