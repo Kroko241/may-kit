@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { CoreEngineInterface, ElementConstructor, Register, RenderChildren, SvgProps } from 'claude-code'
 
-import type { AuftragWartet, Befehl, Hinweis, Mitglied, Modellwahl, ReviewHintergrund, Sprache, TeamRolle, TeamStand, Vorher } from '../types'
+import type { AuftragWartet, Befehl, Hinweis, Hintergrund, Mitglied, Modellwahl, ReviewHintergrund, Sprache, TeamRolle, TeamStand, Vorher } from '../types'
 import {
   modellKurz,
   modellRang,
@@ -39,6 +39,13 @@ import {
   zielWaehlen,
   teamZeile,
   kernzeile,
+  hintergrundNach,
+  hintergrundHaelt,
+  HINTERGRUND_MAX_MS,
+  reviewStand,
+  reviewSchonDa,
+  shasAus,
+  istReviewAuftrag,
   annehmen,
   auftragText,
   antwortAuf,
@@ -1541,21 +1548,28 @@ let frageOffen = false
 /** Wall clock at the end of the turn that asked it: an answer from the controller names this question by it. */
 let frageSeit: number | null = null
 /**
- * Wall clock of the person's last prompt here, typed or sent from a phone or Slack (not `sdk`, `unclassified`
- * or no origin: review cc1d879, L6): as controller, what an answer block needs to pass (0: none since the load
- * or the last /clear).
+ * Wall clock of the person's last prompt here, typed or sent from a phone or Slack; `sdk`, `unclassified` or no
+ * origin count only in an interactive session (review cc1d879, L6; 0f419fb, M2: an editor host may stamp the
+ * person's own typing that way, a headless run never): as controller, what an answer block needs to pass (0:
+ * none since the load or the last /clear).
  */
 let personTippZeit = 0
+/** The session runs interactively (a terminal or an editor, not `claude -p`): set at session.start. */
+let interaktiv = false
 /** Wall clock at the start of this chat's last main turn: the controller's orders are written in it (M3). */
 let rundeZeit = 0
-/** An order was submitted and its turn has not ended: that turn's closing line becomes the entry's `meldung`. */
-let meldungOffen = false
+/** Background work (not subagents) the last turn of the main loop left running, from `classic.Stop` (Befund 5). */
+let hintergrundListe: Hintergrund[] = []
+/** The commits of a review an order started in this turn (not yet over): the entry shows it as running (Befund 2). */
+let rundeReview: string[] | null = null
+/** The order in the entry is being worked on: from its entry until the entry finds this chat at rest (Befund 3). */
+let auftragAktiv = false
 let letzterHerzschlag = 0
 /** Orders of the controller's last answer that wait for the "Send orders" button (auto mode off, a pause, the person wrote into the turn). A reload loses them. */
 let gehalten: Auftrag[] = []
 /**
- * What the button's word covers for held answers: questions asked before the turn that wrote them began, or
- * before the person wrote into it (review cc1d879, M3: a question asked while that turn ran is not answered).
+ * What the button's word covers for held answers: questions asked before the turn that wrote them began (review
+ * cc1d879, M3; 0f419fb, M1: a question asked while that turn ran is not answered, whatever the person typed into it).
  */
 let gehaltenSeit = 0
 /**
@@ -1626,13 +1640,13 @@ async function mitgliederLesen($: Dollar): Promise<Mitglied[]> {
  * the fields only it writes (`auftrag`, `quittung`, `meldung`) unless `teil` brings new ones. Nothing without a
  * role. A failed write (the store file is locked) is silent: the next beat writes again.
  */
-function mitgliedSchreiben($: Dollar, teil?: Partial<Pick<Mitglied, 'auftrag' | 'quittung' | 'meldung' | 'frueher'>>): Promise<void> {
+function mitgliedSchreiben($: Dollar, teil?: Partial<Pick<Mitglied, 'auftrag' | 'quittung' | 'meldung' | 'meldungAt' | 'frueher'>>): Promise<void> {
   const lauf = schreibKette.then(() => mitgliedSchreibenJetzt($, teil)).catch(() => undefined)
   schreibKette = lauf
   return lauf as Promise<void>
 }
 
-async function mitgliedSchreibenJetzt($: Dollar, teil?: Partial<Pick<Mitglied, 'auftrag' | 'quittung' | 'meldung' | 'frueher'>>): Promise<void> {
+async function mitgliedSchreibenJetzt($: Dollar, teil?: Partial<Pick<Mitglied, 'auftrag' | 'quittung' | 'meldung' | 'meldungAt' | 'frueher'>>): Promise<void> {
   const rolle = await read($, team).catch(() => null)
   if (!rolle) return
   const sid = await $.session.id()
@@ -1642,16 +1656,24 @@ async function mitgliedSchreibenJetzt($: Dollar, teil?: Partial<Pick<Mitglied, '
     ruhtZustand = ruht
     ruhtSeit = jetzt
   }
+  // the order is over once this chat is found resting (a chain after it still belongs to it, a later turn does not)
+  if (ruht) auftragAktiv = false
   const name = rolle.name ?? (await titelLesen($)) ?? ''
   const lauf = await aktuellLesen($)
   const key = MITGLIED_PRAEFIX + sid
   const alt = mitgliedAus(await $.store.get(key).catch(() => undefined))
   const t = TEXTE[await read($, sprache).catch((): Sprache => 'en')]
+  // what the controller sees of this chat besides rest and question (Befunde 2, 3, 5): always read afresh, never carried over
+  const autoAn = await read($, auto).catch(() => false)
+  const hgReview = await read($, reviewHintergrund).catch(() => null)
+  const review = reviewStand(await read($, hinweis).catch(() => null), hgReview, rundeReview)
+  const agenten = andereAgenten(await laufendeAgenten($), hgReview)
+  const hintergrundJetzt = hintergrundListe.filter(h => jetzt - h.seit < HINTERGRUND_MAX_MS)
   const m: Mitglied = {
     ...(alt?.auftrag ? { auftrag: alt.auftrag } : {}),
     ...(alt?.quittung ? { quittung: alt.quittung } : {}),
-    // a new order starts the report over
-    ...(alt?.meldung && !teil?.auftrag ? { meldung: alt.meldung } : {}),
+    // a new order starts the report over; text and time go together
+    ...(alt?.meldung && !teil?.auftrag ? { meldung: alt.meldung, ...(typeof alt.meldungAt === 'number' ? { meldungAt: alt.meldungAt } : {}) } : {}),
     ...(Array.isArray(alt?.frueher) ? { frueher: alt.frueher } : {}),
     ...(teil ?? {}),
     sessionId: sid,
@@ -1663,6 +1685,11 @@ async function mitgliedSchreibenJetzt($: Dollar, teil?: Partial<Pick<Mitglied, '
     ruht,
     frage: frageOffen,
     ...(frageOffen && frageSeit !== null ? { frageSeit } : {}),
+    ...(autoAn ? { auto: true } : {}),
+    ...(review ? { review } : {}),
+    ...(agenten ? { agenten: true } : {}),
+    ...(hintergrundJetzt.length > 0 ? { hintergrund: hintergrundJetzt } : {}),
+    ...(auftragAktiv ? { auftragLaeuft: true } : {}),
     seit: ruhtSeit,
     lebt: jetzt,
   }
@@ -1729,8 +1756,13 @@ const TIPP_QUELLEN = new Set(['composer', 'bridge', 'slack-ping'])
  * finds no entry (the session's end took it out) and starts as before.
  */
 async function frageZurueckholen($: Dollar) {
-  if (frageOffen) return
   const ich = await ichLesen($)
+  // the background work a reload must not forget either (Befund 5): a new process finds no entry and starts empty
+  if (Array.isArray(ich?.hintergrund)) {
+    const dazu = ich.hintergrund.filter(h => typeof h?.id === 'string' && typeof h.seit === 'number' && typeof h.was === 'string' && !hintergrundListe.some(x => x.id === h.id))
+    hintergrundListe = [...hintergrundListe, ...dazu].slice(0, 5)
+  }
+  if (frageOffen) return
   if (!ich?.frage) return
   frageOffen = true
   frageSeit = typeof ich.frageSeit === 'number' ? ich.frageSeit : null
@@ -1778,8 +1810,15 @@ async function auftraegeZustellen($: Dollar, liste: Auftrag[], spr: Sprache, per
       $.ui.toast(t.antwortFrei)
       continue
     }
+    const offen = await befehleLesen($)
+    // a review of commits that a worker already reviews, or will start by itself (auto mode), is not ordered twice (Befund 2)
+    const schon = reviewSchonDa(a.text, ich.team, alle, offen, jetzt)
+    if (schon) {
+      $.ui.toast(t.reviewSchon(schon.name, schon.sha.slice(0, 7)))
+      continue
+    }
     // `free` skips a worker that still has an order lying: a second block of the same answer takes another one
-    const belegt = new Set((await befehleLesen($)).map(b => b.an))
+    const belegt = new Set(offen.map(b => b.an))
     const kandidaten = a.ziel === 'free' ? alle.filter(m => !belegt.has(m.sessionId)) : alle
     const z = zielWaehlen(a.ziel, ich.team, kandidaten, a.modell, jetzt)
     if ('grund' in z) {
@@ -1858,7 +1897,8 @@ async function auftraegeVerteilenJetzt($: Dollar, schluss: string, antwort: bool
   }
   if (sofort) $.ui.toast(t.autoPause.grenze(AUTO_MAX))
   gehalten = liste
-  gehaltenSeit = Math.max(rundeZeit, personTippZeit)
+  // the turn's start only (review 0f419fb, M1): a question asked while this turn ran is not answered by what the person typed into it
+  gehaltenSeit = rundeZeit
   const ich = await ichLesen($)
   if (ich) await teamStandSetzen($, ich).catch(() => undefined)
 }
@@ -1972,10 +2012,12 @@ async function befehlHolen($: Dollar): Promise<{ roh: unknown; nehmen: () => Pro
   }
 }
 
-/** Whether this chat is at rest: no turn, no step of the panel, no button handing over, no pause, no compaction, no subagent but a review in the background. */
+/** Whether this chat is at rest: no turn, no step of the panel, no button handing over, no pause, no compaction, no background command, no subagent but a review in the background. */
 async function ruhtGanz($: Dollar): Promise<boolean> {
   if (laufend !== null || schrittLaeuft() || sperre() !== null || pauseAn) return false
   if (await read($, komprimiert).catch(() => false)) return false
+  // a background command of the last turn (a wait for a lock, a long run) holds the next order, 20 min at most (Befund 5)
+  if (hintergrundHaelt(hintergrundListe, Date.now())) return false
   const ids = await laufendeAgenten($)
   return !andereAgenten(ids, await read($, reviewHintergrund).catch(() => null))
 }
@@ -2086,12 +2128,15 @@ async function auftragAusfuehren($: Dollar, b: Befehl, nehmen: () => Promise<boo
     // The order is entered before it goes in: that starts the report over, and the turn's end (which may come
     // before submit returns) writes the new one behind it.
     eintrag = { id: b.id, text: b.text.slice(0, 120), at: Date.now() }
+    auftragAktiv = true
+    // an order for a review: this chat shows the review as running while the turn lasts (prompt.submit sees only the framed text)
+    if (istReviewAuftrag(b.text)) rundeReview = shasAus(b.text).length > 0 ? shasAus(b.text) : null
     await mitgliedSchreiben($, { auftrag: { ...eintrag, hash: textHash(b.text) } })
     gelaufen = false
-    meldungOffen = true
     const r = await $.prompt.submit({ text: auftragText(b, spr) })
     if (r.drop !== undefined) {
-      meldungOffen = false
+      auftragAktiv = false
+      rundeReview = null
       // it never ran: no fingerprint, so sending it again is no "same order as last time" (review bc3a4ff)
       await mitgliedSchreiben($, { auftrag: eintrag, quittung: quittung('fehler', r.drop) })
       return $.ui.toast(t.nichtGesendet(r.drop))
@@ -2101,6 +2146,10 @@ async function auftragAusfuehren($: Dollar, b: Befehl, nehmen: () => Promise<boo
   } catch (err) {
     const grund = err instanceof Error ? err.message : String(err)
     const ohneHash = gelaufen === false && eintrag ? { auftrag: eintrag } : {}
+    if (gelaufen === false) {
+      auftragAktiv = false
+      rundeReview = null
+    }
     await mitgliedSchreiben($, { ...ohneHash, quittung: quittung('fehler', grund) }).catch(() => undefined)
     $.ui.toast(t.auftragNichtAusgefuehrt(grund))
   } finally {
@@ -2197,6 +2246,7 @@ async function teamBefehl($: Dollar, args: string, spr: Sprache): Promise<string
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const r = await next(e)
+    interaktiv = e.isInteractive === true
     // before the clock polls: a reload of the panel must not forget the open question (review cc1d879, H2)
     await frageZurueckholen($).catch(() => undefined)
     await verteiltBisSetzen($).catch(() => undefined)
@@ -2236,6 +2286,8 @@ export const register: Register = on => {
   // /clear: the conversation ends, the process goes on without a new session.start. Auto mode is carried
   // over to the next prompt; what the pause knew of this conversation's turns is over.
   on('session.end', async ($, e, next) => {
+    // a write of the own entry still on its way must not land after the delete below and bring the entry back
+    await schreibKette.catch(() => undefined)
     if (e.reason === 'clear') {
       autoNachClear = await read($, auto).catch(() => null)
       laufend = null
@@ -2264,7 +2316,9 @@ export const register: Register = on => {
       frageSeit = null
       personTippZeit = 0
       verteiltBis = null
-      meldungOffen = false
+      hintergrundListe = []
+      rundeReview = null
+      auftragAktiv = false
       abgebrochen = false
       gehalten = []
       ruhtSeit = Date.now()
@@ -2318,7 +2372,8 @@ export const register: Register = on => {
       personBei = ++folge
       if (!(e.command && LOKALE_BEFEHLE.has(e.command.name))) {
         personTippBei = personBei
-        if (e.origin && TIPP_QUELLEN.has(e.origin.kind)) personTippZeit = Date.now()
+        // `wer === 'person'` leaves only these origins (composer, bridge, slack-ping, sdk, unclassified, none)
+        if ((e.origin && TIPP_QUELLEN.has(e.origin.kind)) || interaktiv) personTippZeit = Date.now()
       }
     }
     else if (wer === 'andere') andereBei = ++folge
@@ -2339,6 +2394,11 @@ export const register: Register = on => {
     if (startetRelease(e.text)) await update($, releaseLaeuft, () => true).catch(() => undefined)
     // the person answered otherwise (or the switch's own order went out): the hint is spent
     if (!gehoertZumWechsel(e.command?.name)) await update($, modellwahl, () => null).catch(() => undefined)
+    // a review the order starts (not a recommendation's own button): the entry shows it as running (Befund 2)
+    if (startetReview(e.text, e.command?.name) || startetParallelReview(e.text)) {
+      const shas = shasAus(e.text)
+      rundeReview = shas.length > 0 ? shas : null
+    }
     if (startetParallelReview(e.text)) {
       // typed or sent: the review runs in the background, the row moves on to the compaction (the panel's own
       // start has done both already, this changes nothing then)
@@ -2388,6 +2448,16 @@ export const register: Register = on => {
     return zusatz.length > 0 ? next({ ...e, context: [...(e.context ?? []), ...zusatz] }) : next(e)
   })
 
+  // Background work the turn leaves running (Befund 5): the main loop's only; it holds the next order. The hook
+  // writes module state and the own entry and passes the event on unchanged, whatever fails.
+  on('classic.Stop', async ($, e, next) => {
+    if (e.agent_id === undefined) {
+      hintergrundListe = hintergrundNach(hintergrundListe, e.background_tasks, Date.now())
+      void mitgliedSchreiben($).catch(() => undefined)
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
   on('turn.complete', async ($, e, next) => {
     if (e.agentId === undefined) {
       // the turn the pause order went into: what it ends with is the pause's, not a stage's
@@ -2396,9 +2466,10 @@ export const register: Register = on => {
       frageOffen = e.reason === 'answer' && offeneFrage(e.answer)
       frageSeit = frageOffen ? Date.now() : null
       abgebrochen = e.reason !== 'answer'
-      // the end of the turn an order started: its closing line is what the worker reports (an interrupted turn reports nothing)
-      const gemeldet = meldungOffen && e.reason === 'answer' ? kernzeile(e.answer) : ''
-      meldungOffen = false
+      // every turn's closing line is what the worker reports (an interrupted turn reports nothing, the old line stays)
+      const gemeldet = e.reason === 'answer' ? kernzeile(e.answer) : ''
+      // a review an order started ran in this turn: it is over with it
+      rundeReview = null
       await pauseLesen($, true).catch(() => undefined)
       // lifted while this turn ran: what follows is decided on its answer, below
       let nachPause = weiterNachRunde
@@ -2483,7 +2554,7 @@ export const register: Register = on => {
       if (nachPause && !kette) void weiterMachen($, nachPause, gelesen).catch(() => undefined)
       // a chain that waited for this turn to end (the compaction after a review in the background)
       rundenWarterWecken($, e.reason === 'answer' ? 'antwort' : 'abbruch')
-      void mitgliedSchreiben($, gemeldet ? { meldung: gemeldet } : undefined).catch(() => undefined)
+      void mitgliedSchreiben($, gemeldet ? { meldung: gemeldet, meldungAt: Date.now() } : undefined).catch(() => undefined)
     }
     return next(e)
   })

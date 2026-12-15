@@ -435,11 +435,16 @@ function autoBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an:
   const eingang: Array<{ text: string; turnId?: string; context?: readonly string[]; vomPlugin: boolean; origin?: { kind: string }; asUser?: boolean }> = []
   const toasts: string[] = []
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('prompt.submit', (_, e) => {
+  // a test may let the engine's submit begin its turn (the real one returns with it): see worker "shows as running"
+  let beiSubmit: ((e: { text: string; origin?: { kind: string } }) => Promise<void>) | null = null
+  on('prompt.submit', async (_, e) => {
     if (e.origin?.kind === 'plugin') vomPlugin.push(e.text)
     eingang.push({ text: e.text, turnId: e.turnId, context: e.context, vomPlugin: e.origin?.kind === 'plugin', origin: e.origin, asUser: (e as { asUser?: boolean }).asUser })
+    if (beiSubmit) await beiSubmit(e)
     return { text: e.text, context: e.context }
   })
+  // nothing beneath the plugins answers the classic Stop: the panel's hook only reads it
+  on('classic.Stop', () => ({}) as never)
   on('ui.toast', (_, e) => {
     toasts.push(JSON.stringify(e))
     return { value: undefined } as never
@@ -517,6 +522,8 @@ function autoBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an:
     antwortSetzen: (text: string) => void (antwort = text),
     zeilenSetzen: (liste: { role: string; text: string; uuid: string }[] | null) => void (zeilen = liste),
     agentenSetzen: (liste: unknown[]) => void (agenten = liste),
+    uhr,
+    beiSubmitSetzen: (f: typeof beiSubmit) => void (beiSubmit = f),
   }
 }
 
@@ -1915,8 +1922,8 @@ test('worker at rest: /model, /effort, then the order framed, receipt written, o
   b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
   await b.pollen()
   expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
-  const auftrag = b.eingang.find(e => e.text.startsWith('Order from controller'))
-  expect(auftrag?.text).toBe('Order from controller "Controller" (now Sonnet high):\n\nSay hello.')
+  const auftrag = b.eingang.find(e => e.text.startsWith('Order from the controller'))
+  expect(auftrag?.text).toBe('Order from the controller (now Sonnet high):\n\nSay hello.')
   expect(auftrag?.origin?.kind).toBe('plugin')
   expect(auftrag?.asUser).toBeFalsy()
   expect(b.speicher.has('befehl:w-1')).toBe(false)
@@ -2007,7 +2014,7 @@ test('worker that asks: the answer to exactly that question runs without "Run"',
   await b.pollen()
   expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
   const text = b.eingang.at(-1)?.text ?? ''
-  expect(text.startsWith('Answer from controller "Controller" to your open question (now Sonnet high). ')).toBe(true)
+  expect(text.startsWith('Answer from the controller to your open question (now Sonnet high). ')).toBe(true)
   expect(text).toContain('it lifts no gate')
   expect(text.endsWith(':\n\nSay hello.')).toBe(true)
   expect(b.eingang.at(-1)?.asUser).toBeFalsy()
@@ -2185,16 +2192,56 @@ test('controller: an answer to `free` is not sent, and the toast says so (H1)', 
   expect(b.toasts.join()).toContain('needs a named worker, not \\"free\\"')
 })
 
-test('controller: a prompt from the SDK is no word of the person for an answer (L6)', async ($, on) => {
+test('controller: a prompt from the SDK counts as the person\'s word in an interactive session (0f419fb, M2)', async ($, on) => {
   const b = teamBuehne($, on, 'c-1')
   b.zustand.set('auto', true)
-  fragenderArbeiter(b, Date.now() - 60_000)
+  const frageSeit = Date.now() - 60_000
+  fragenderArbeiter(b, frageSeit)
   await alsController(b, $)
   await $.prompt.submit({ text: 'Tell 1: yes.', wait: false, origin: { kind: 'sdk' } } as never)
   b.antwortSetzen(ANTWORT_BLOCK)
   await b.beginn('t1')
   await b.ende('t1')
   await b.warten()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ antwort: frageSeit })
+})
+
+test('controller in a headless run: a prompt from the SDK is no word of the person for an answer (L6)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  fragenderArbeiter(b, Date.now() - 60_000)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: false })
+  await $.command.run({ command: 'team', args: 'controller' })
+  await b.warten()
+  await $.prompt.submit({ text: 'Tell 1: yes.', wait: false, origin: { kind: 'sdk' } } as never)
+  b.antwortSetzen(ANTWORT_BLOCK)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ antwort: -1 })
+})
+
+// 0f419fb, M1 (PROBE-A): the person types into the running turn after the question came during it
+test('controller, auto off: what the person typed into the running turn does not answer a question asked during it (M1)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  arbeiterSetzen(b, ['1'])
+  await alsController(b, $)
+  await b.person('Status?')
+  wartenMs(3)
+  await b.beginn('t1')
+  wartenMs(3)
+  b.speicher.set('mitglied:w1', { ...(b.speicher.get('mitglied:w1') as object), frage: true, frageSeit: Date.now() })
+  wartenMs(3)
+  // the person writes into the turn after the question came
+  await b.person('And one more thing')
+  wartenMs(3)
+  b.antwortSetzen(ANTWORT_BLOCK)
+  await b.ende('t1')
+  await b.warten()
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await ui.press({ key: 'auftraege' })
+  await b.warten()
+  await ui.unmount()
   expect(b.speicher.get('befehl:w1')).toMatchObject({ antwort: -1 })
 })
 
@@ -2478,4 +2525,194 @@ test('machine-switch pause: without a tab title the order names the file by the 
   await b.pollen()
   expect(rechnerAuftraege(b)).toHaveLength(1)
   expect(rechnerAuftraege(b)[0]).toContain('`.claude/uebergabe/a1b2c3d4.md`')
+})
+
+// ── Befunde 2–5 (docs/plans/2026-12-16-controller-befunde-2-5.md) ───────────────────────────────────
+
+const SCHALE = (id: string, mehr: Record<string, unknown> = {}) => ({ id, type: 'shell', status: 'running', description: 'wait for lock', command: 'until git status; do sleep 5; done', ...mehr })
+const stopMit = ($: Parameters<TestBody>[0], tasks: unknown[]) => $.classic.Stop({ stop_hook_active: false, background_tasks: tasks } as never)
+
+test('worker: a background command of the last turn holds the order back, its end lets it run (Befund 5)', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $)
+  b.befehle.length = 0
+  await b.beginn('t1')
+  await b.ende('t1')
+  await stopMit($, [SCHALE('t1')])
+  await b.warten()
+  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ ruht: true, hintergrund: [{ id: 't1', was: 'until git status; do sleep 5; done' }] })
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
+  await b.pollen()
+  await b.pollen()
+  expect(b.befehle).toEqual([])
+  expect(b.speicher.has('befehl:w-1')).toBe(true)
+  // the command ended (its notification started a turn, whose Stop reports no task)
+  await stopMit($, [])
+  await b.warten()
+  expect(b.speicher.get('mitglied:w-1')).not.toHaveProperty('hintergrund')
+  await b.pollen()
+  expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
+})
+
+test('worker: a background command holds orders for 20 minutes at most, also after a reload of the panel (Befund 5)', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  b.zustand.set('team', { rolle: 'arbeiter', name: '1', teamName: null })
+  const jetzt = Date.now()
+  const eintrag = { sessionId: 'w-1', team: TEAM_ID, rolle: 'arbeiter', name: '1', modell: 'sonnet', effort: 'high', ruht: true, frage: false, seit: jetzt, lebt: jetzt }
+  // seen 21 min ago: no longer holds
+  b.speicher.set('mitglied:w-1', { ...eintrag, hintergrund: [{ id: 't1', seit: jetzt - 21 * 60_000, was: 'npm run dev' }] })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.warten()
+  b.speicher.set('mitglied:c-1', CONTROLLER(Date.now()))
+  b.befehle.length = 0
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
+  await b.pollen()
+  expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
+  // seen a minute ago: the reload gets it back and holds the next order
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  b.speicher.set('mitglied:w-1', { ...(b.speicher.get('mitglied:w-1') as object), hintergrund: [{ id: 't2', seit: Date.now() - 60_000, was: 'npm run dev' }] })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.warten()
+  b.speicher.set('mitglied:c-1', CONTROLLER(Date.now()))
+  b.befehle.length = 0
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { id: 'b-2', text: 'Say goodbye.' }))
+  await b.pollen()
+  expect(b.befehle).toEqual([])
+})
+
+test('worker: a subagent in the Stop list does not hold (the agent list covers it), a subagent\'s own Stop changes nothing (Befund 5)', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $)
+  b.befehle.length = 0
+  await stopMit($, [{ id: 'a1', type: 'subagent', status: 'running', description: 'review' }])
+  await $.classic.Stop({ stop_hook_active: false, agent_id: 'a1', background_tasks: [SCHALE('t1')] } as never)
+  await b.warten()
+  expect(b.speicher.get('mitglied:w-1')).not.toHaveProperty('hintergrund')
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
+  await b.pollen()
+  expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
+})
+
+test('worker: every turn\'s closing line is the report, with its time, an interrupted one changes nothing (Befund 3)', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $)
+  b.antwortSetzen('**Done:** typed by the person.')
+  await b.person('Do it')
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  const erst = b.speicher.get('mitglied:w-1') as { meldung?: string; meldungAt?: number }
+  expect(erst.meldung).toBe('Done: typed by the person.')
+  expect(typeof erst.meldungAt).toBe('number')
+  await b.beginn('t2')
+  await b.ende('t2', { reason: 'interrupted', isAborted: true })
+  await b.warten()
+  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ meldung: 'Done: typed by the person.', meldungAt: erst.meldungAt })
+})
+
+test('worker: the order shows as running while it is worked on and not once the chat rests; `auftrag` stays (Befund 3)', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  let waehrend: unknown = null
+  // the engine's submit returns with the turn: this one begins it
+  b.beiSubmitSetzen(async e => {
+    if (e.origin?.kind === 'plugin' && e.text.startsWith('Order from')) {
+      await $.turn.start({ text: e.text, turnId: 'tq' })
+      waehrend = b.speicher.get('mitglied:w-1')
+    }
+  })
+  await alsArbeiter(b, $)
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
+  await b.pollen()
+  expect(waehrend).toMatchObject({ ruht: false, auftragLaeuft: true, auftrag: { id: 'b-1' } })
+  b.antwortSetzen('**Done:** order done.')
+  await b.ende('tq')
+  await b.warten()
+  const danach = b.speicher.get('mitglied:w-1')
+  expect(danach).toMatchObject({ ruht: true, auftrag: { id: 'b-1' }, meldung: 'Done: order done.' })
+  expect(danach).not.toHaveProperty('auftragLaeuft')
+  // a later turn of its own: no order shown
+  await b.beginn('t2')
+  await b.warten()
+  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ ruht: false })
+  expect(b.speicher.get('mitglied:w-1')).not.toHaveProperty('auftragLaeuft')
+})
+
+test('worker: the entry shows a recommended review with the auto switch, and a review an order started as running (Befund 2)', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ review: { stand: 'empfohlen', shas: ['3f2a1b9'] } })
+  expect(b.speicher.get('mitglied:w-1')).not.toHaveProperty('auto')
+  // the controller's review order: the entry shows it running while its turn lasts, then no review at all
+  b.antwortSetzen('**Done:** nothing to add.')
+  await b.person('Moving on')
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { text: 'Start review: commits 2b3c729c3, Opus/high.' }))
+  await b.beginn('t2')
+  await b.ende('t2')
+  await b.warten()
+  b.speicher.set('mitglied:c-1', CONTROLLER(Date.now()))
+  await b.pollen()
+  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ review: { stand: 'laeuft', shas: ['2b3c729c3'] } })
+  await b.beginn('t3')
+  b.antwortSetzen('**Done:** reviewed.')
+  await b.ende('t3')
+  await b.warten()
+  // the order's review is over with its turn; the worker's own recommendation, never started, still stands
+  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ review: { stand: 'empfohlen', shas: ['3f2a1b9'] } })
+})
+
+test('controller: a review order for commits a worker already reviews, or will start itself, is not delivered (Befund 2)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['2', '7'])
+  b.speicher.set('mitglied:w2', { ...(b.speicher.get('mitglied:w2') as object), auto: true, review: { stand: 'laeuft', shas: ['2b3c729c3'] } })
+  await alsController(b, $)
+  b.antwortSetzen(['WORKER ORDER → 7 · Opus high', '```', 'Start review: commits 2b3c729, Opus/high.', '```'].join('\n'))
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.speicher.has('befehl:w7')).toBe(false)
+  expect(b.toasts.join()).toContain('2b3c729')
+  expect(b.toasts.join()).toContain('already runs at \\"2\\"')
+  // another commit, or work that is no review: delivered
+  b.antwortSetzen(['WORKER ORDER → 7 · Opus high', '```', 'Start review: commits 3f2a1b9, Opus/high.', '```'].join('\n'))
+  await b.beginn('t2')
+  await b.ende('t2')
+  await b.warten()
+  expect(b.speicher.get('befehl:w7')).toMatchObject({ text: 'Start review: commits 3f2a1b9, Opus/high.' })
+})
+
+test('controller: a recommendation without auto does not block, with auto the worker starts it itself (Befund 2)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['7'])
+  b.speicher.set('mitglied:w7', { ...(b.speicher.get('mitglied:w7') as object), auto: false, review: { stand: 'empfohlen', shas: ['2b3c729'] } })
+  await alsController(b, $)
+  b.antwortSetzen(['WORKER ORDER → 7 · Opus high', '```', 'Start review: commits 2b3c729, Opus/high.', '```'].join('\n'))
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.speicher.get('befehl:w7')).toMatchObject({ an: 'w7' })
+  b.speicher.delete('befehl:w7')
+  b.speicher.set('mitglied:w7', { ...(b.speicher.get('mitglied:w7') as object), auto: true })
+  await b.beginn('t2')
+  await b.ende('t2')
+  await b.warten()
+  expect(b.speicher.has('befehl:w7')).toBe(false)
+  expect(b.toasts.join()).toContain('starts there by itself')
+})
+
+test('controller: the header names the team, never the controller\'s tab title (Befund 4)', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $)
+  b.speicher.set('mitglied:c-1', { ...CONTROLLER(Date.now()), name: 'Übergabe Rechnerwechsel per Controller/Arbeiter' })
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { vonName: 'Übergabe Rechnerwechsel per Controller/Arbeiter' }))
+  await b.pollen()
+  const text = b.eingang.find(e => e.vomPlugin)?.text ?? ''
+  expect(text.startsWith('Order from the controller (now Sonnet high):')).toBe(true)
+  expect(text).not.toContain('Rechnerwechsel')
 })
