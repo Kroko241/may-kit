@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { CoreEngineInterface, ElementConstructor, Register, RenderChildren, SvgProps } from 'claude-code'
 
-import type { Befehl, Hinweis, Mitglied, Modellwahl, ReviewHintergrund, Sprache, TeamRolle, TeamStand, Vorher } from '../types'
+import type { AuftragWartet, Befehl, Hinweis, Mitglied, Modellwahl, ReviewHintergrund, Sprache, TeamRolle, TeamStand, Vorher } from '../types'
 import {
   modellKurz,
   modellRang,
@@ -43,6 +43,8 @@ import {
   auftragText,
   antwortAuf,
   auftragHalten,
+  textHash,
+  wiederholt,
   teamArgs,
   controllerVon,
   lebendig,
@@ -872,7 +874,7 @@ const PAUSE_POLL_MS = 2000
 const PAUSE_SENDEN_MS = 50
 let pauseAn = false
 // Since 2026-12-09 two kinds: "netz" (the internet may go) and "konto" (an account switch with claude-switch:
-// the thinking is gone afterwards, so the order asks for a note of state and reasoning). The kind of the pause
+// only what stands in the chat and in files counts afterwards, so the order asks for a note of the working state). The kind of the pause
 // last seen on; it stays when the pause ends, so the order to go on knows which pause that was. A value
 // without `art` (an older panel on this machine) is "netz".
 // Since 2026-12-15 a third: "rechner" (a machine switch: only git survives, every chat leaves a handover file).
@@ -1556,6 +1558,13 @@ let gehalten: Auftrag[] = []
  * before the person wrote into it (review cc1d879, M3: a question asked while that turn ran is not answered).
  */
 let gehaltenSeit = 0
+/**
+ * The `uuid` of the newest message the controller has searched for `WORKER ORDER` blocks (Befund 6): the next
+ * answer's end reads only what came after it. `session.messages()` leaves out messages marked meta (a peer's
+ * `SendMessage`, a plugin's order): without this, a turn begun by one reached back over it into the turn before
+ * and sent that turn's orders again. null: not known (no ranged read yet, a host without uuids, after /clear).
+ */
+let verteiltBis: string | null = null
 /** The team role carried over a /clear, like auto mode. undefined: nothing to carry. */
 let teamNachClear: TeamRolle | null | undefined
 /**
@@ -1813,11 +1822,21 @@ async function auftraegeZustellen($: Dollar, liste: Auftrag[], spr: Sprache, per
  * last prompt); else they wait for the button. An open question in the same answer holds nothing back: it
  * is the person's, the order another chat's.
  */
-async function auftraegeVerteilen($: Dollar) {
+function auftraegeVerteilen($: Dollar, schluss: string, antwort: boolean): Promise<void> {
+  // one after the other: two turn ends close together must not both read from the same mark (review bc3a4ff)
+  const lauf = verteilKette.then(() => auftraegeVerteilenJetzt($, schluss, antwort)).catch(() => undefined)
+  verteilKette = lauf
+  return lauf as Promise<void>
+}
+
+async function auftraegeVerteilenJetzt($: Dollar, schluss: string, antwort: boolean) {
   const rolle = await read($, team).catch(() => null)
   if (rolle?.rolle !== 'controller') return
-  const msgs = await $.session.messages()
-  const { auftraege: liste, verworfen } = auftraegeLesen(Array.isArray(msgs) ? textDerRunde(msgs) : '')
+  // read at every end of a main turn, also an interrupted one: what such a turn wrote is passed over, never
+  // sent with a later answer (review bc3a4ff, High)
+  const text = await neueBloeckeLesen($, schluss)
+  if (!antwort) return
+  const { auftraege: liste, verworfen } = auftraegeLesen(text)
   const spr = await read($, sprache).catch((): Sprache => 'en')
   const t = TEXTE[spr]
   if (verworfen > 0) $.ui.toast(t.kopfVerworfen(verworfen))
@@ -1842,6 +1861,54 @@ async function auftraegeVerteilen($: Dollar) {
   gehaltenSeit = Math.max(rundeZeit, personTippZeit)
   const ich = await ichLesen($)
   if (ich) await teamStandSetzen($, ich).catch(() => undefined)
+}
+
+/** `auftraegeVerteilen` runs one at a time. */
+let verteilKette: Promise<unknown> = Promise.resolve()
+/** What one `{ after }` read returns at most: a fuller batch means more lies behind it. */
+const NACHRICHTEN_MAX = 4096
+
+/**
+ * The text the controller wrote since the last turn's end: every assistant message after `verteiltBis`, read
+ * on in batches. When the marked message is gone (compaction, rewind: the read is refused), only this turn's
+ * closing text `schluss`, which certainly is this turn's (review bc3a4ff: the reach-back of textDerRunde would
+ * bring the old duplicate back), and the mark goes to the newest message. Without a mark (no read yet since
+ * /clear, a host without uuids) the last turn as before, `{ last: 400 }` (a turn longer than that loses its
+ * earliest blocks there).
+ */
+async function neueBloeckeLesen($: Dollar, schluss: string): Promise<string> {
+  type Zeile = { role: string; text: string; toolResults?: readonly unknown[]; uuid?: string }
+  if (verteiltBis !== null) {
+    const teile: string[] = []
+    for (;;) {
+      const neu = (await $.session.messages({ after: verteiltBis }).catch(() => null)) as Zeile[] | { deny: string } | null
+      if (!Array.isArray(neu)) {
+        await verteiltBisSetzen($).catch(() => undefined)
+        return [...teile, schluss].join('\n')
+      }
+      teile.push(...neu.filter(m => m.role === 'assistant' && m.text.trim()).map(m => m.text))
+      const letzte = neu.at(-1)?.uuid
+      if (!letzte || neu.length < NACHRICHTEN_MAX) {
+        if (letzte) verteiltBis = letzte
+        return teile.join('\n')
+      }
+      verteiltBis = letzte
+    }
+  }
+  const msgs = (await $.session.messages({ last: 400 }).catch(() => $.session.messages())) as Zeile[] | { deny: string }
+  if (!Array.isArray(msgs)) return schluss
+  verteiltBis = msgs.at(-1)?.uuid ?? null
+  return textDerRunde(msgs)
+}
+
+/**
+ * The mark goes to the newest message, so nothing written before is sent (again): at the panel's load (a
+ * reload in the middle of a turn passes over that turn's earlier blocks, a rare loss taken for no duplicate)
+ * and when the chat becomes controller (review bc3a4ff: blocks written before must not go out with its first answer).
+ */
+async function verteiltBisSetzen($: Dollar) {
+  const msgs = (await $.session.messages({ last: 1 }).catch(() => null)) as { uuid?: string }[] | { deny: string } | null
+  verteiltBis = Array.isArray(msgs) ? (msgs.at(-1)?.uuid ?? null) : null
 }
 
 /** The "Send orders" button: the held orders go out now (the person's press is the release). */
@@ -1961,9 +2028,19 @@ async function befehlAbholen($: Dollar) {
       return
     }
     if (Date.now() - pauseEndeBei < 5_000 || !(await ruhtGanz($))) return
-    if (auftragHalten(b, { frageOffen, frageSeit, abgebrochen, personGetippt: personTippBei > rundeBei })) {
+    // the text the worker ran last, under a new id (Befund 6): waits for "Run", a repeat may be meant
+    const nochmal = wiederholt(b, ich, Date.now())
+    if (auftragHalten(b, { frageOffen, frageSeit, abgebrochen, personGetippt: personTippBei > rundeBei, wiederholt: nochmal })) {
       const alt = await read($, auftragWartet).catch(() => null)
-      if (alt?.id !== b.id) await update($, auftragWartet, () => ({ id: b.id, vonName: b.vonName, modell: b.modell, effort: b.effort, ...(b.antwort !== undefined ? { antwort: true } : {}) })).catch(() => undefined)
+      if (alt?.id !== b.id)
+        await update($, auftragWartet, () => ({
+          id: b.id,
+          vonName: b.vonName,
+          modell: b.modell,
+          effort: b.effort,
+          ...(b.antwort !== undefined ? { antwort: true } : {}),
+          ...(nochmal ? { wiederholt: true } : {}),
+        })).catch(() => undefined)
       return
     }
     await auftragAusfuehren($, b, gefunden.nehmen, spr)
@@ -1982,6 +2059,9 @@ async function auftragAusfuehren($: Dollar, b: Befehl, nehmen: () => Promise<boo
   const t = TEXTE[spr]
   const nr = schrittBeginn()
   const quittung = (status: 'ausgefuehrt' | 'fehler', grund?: string) => ({ id: b.id, status, ...(grund ? { grund: grund.slice(0, 100) } : {}), at: Date.now() })
+  // the entry as written before submit, and whether submit got it in (null: not that far yet)
+  let eintrag: { id: string; text: string; at: number } | null = null
+  let gelaufen: boolean | null = null
   try {
     if (!(await nehmen())) return
     await update($, auftragWartet, () => null).catch(() => undefined)
@@ -2005,18 +2085,23 @@ async function auftragAusfuehren($: Dollar, b: Befehl, nehmen: () => Promise<boo
     if (await halt()) return zurueckLegen(stopGrund())
     // The order is entered before it goes in: that starts the report over, and the turn's end (which may come
     // before submit returns) writes the new one behind it.
-    await mitgliedSchreiben($, { auftrag: { id: b.id, text: b.text.slice(0, 120), at: Date.now() } })
+    eintrag = { id: b.id, text: b.text.slice(0, 120), at: Date.now() }
+    await mitgliedSchreiben($, { auftrag: { ...eintrag, hash: textHash(b.text) } })
+    gelaufen = false
     meldungOffen = true
     const r = await $.prompt.submit({ text: auftragText(b, spr) })
     if (r.drop !== undefined) {
       meldungOffen = false
-      await mitgliedSchreiben($, { quittung: quittung('fehler', r.drop) })
+      // it never ran: no fingerprint, so sending it again is no "same order as last time" (review bc3a4ff)
+      await mitgliedSchreiben($, { auftrag: eintrag, quittung: quittung('fehler', r.drop) })
       return $.ui.toast(t.nichtGesendet(r.drop))
     }
+    gelaufen = true
     await mitgliedSchreiben($, { quittung: quittung('ausgefuehrt') })
   } catch (err) {
     const grund = err instanceof Error ? err.message : String(err)
-    await mitgliedSchreiben($, { quittung: quittung('fehler', grund) }).catch(() => undefined)
+    const ohneHash = gelaufen === false && eintrag ? { auftrag: eintrag } : {}
+    await mitgliedSchreiben($, { ...ohneHash, quittung: quittung('fehler', grund) }).catch(() => undefined)
     $.ui.toast(t.auftragNichtAusgefuehrt(grund))
   } finally {
     schrittEnde(nr)
@@ -2103,6 +2188,7 @@ async function teamBefehl($: Dollar, args: string, spr: Sprache): Promise<string
     rolle = { rolle: 'arbeiter', name: a.name, teamName: a.teamName }
   }
   await teamSetzen($, rolle)
+  if (rolle.rolle === 'controller') await verteiltBisSetzen($).catch(() => undefined)
   await mitgliedSchreiben($)
   const id = teamId(await wurzelLesen($), rolle.teamName)
   return t.teamGesetzt(`${wort(rolle.rolle)}${rolle.name ? ` „${rolle.name}“` : ''} · ${teamAnzeige(id)}`)
@@ -2113,6 +2199,7 @@ export const register: Register = on => {
     const r = await next(e)
     // before the clock polls: a reload of the panel must not forget the open question (review cc1d879, H2)
     await frageZurueckholen($).catch(() => undefined)
+    await verteiltBisSetzen($).catch(() => undefined)
     pauseUhrStarten($)
     // the takeover and the press to confirm are this process's: the atom `uebernommen` keeps what a reload must not forget
     uebernommenDatei = null
@@ -2176,6 +2263,7 @@ export const register: Register = on => {
       frageOffen = false
       frageSeit = null
       personTippZeit = 0
+      verteiltBis = null
       meldungOffen = false
       abgebrochen = false
       gehalten = []
@@ -2389,7 +2477,7 @@ export const register: Register = on => {
         // reading the transcript failed: keep the buttons as they were
       }
       // controller: the WORKER ORDER blocks of this answer (not awaited, and apart from the evaluation above)
-      if (e.reason === 'answer') void auftraegeVerteilen($).catch(() => undefined)
+      void auftraegeVerteilen($, e.reason === 'answer' ? e.answer : '', e.reason === 'answer').catch(() => undefined)
       // after the pause: a chain started on this answer carries on in place of the order to go on; without
       // the answer read, weiterMachen reads it itself
       if (nachPause && !kette) void weiterMachen($, nachPause, gelesen).catch(() => undefined)
@@ -2456,6 +2544,7 @@ export const register: Register = on => {
     const teamJetzt = await read($, team)
     const teamStandJetzt = teamJetzt?.rolle === 'controller' ? await read($, teamStand) : null
     const wartetJetzt = teamJetzt?.rolle === 'arbeiter' ? await read($, auftragWartet) : null
+    const wartendText = (w: AuftragWartet | null) => (w?.antwort ? t.antwortWartet : w?.wiederholt ? t.auftragWiederholtWartet : t.auftragWartet)
     const teamChip = teamJetzt
       ? `${teamStandJetzt?.konflikt ? '⚠ ' : ''}${teamJetzt.rolle === 'controller' ? t.controllerWort : `${t.arbeiterWort}${teamJetzt.name ? ` „${teamJetzt.name}“` : ''}`} · ${teamAnzeige(teamId(await wurzelLesen($), teamJetzt.teamName))}${teamStandJetzt ? ` (${teamStandJetzt.mitglieder})` : ''}`
       : null
@@ -2692,7 +2781,7 @@ export const register: Register = on => {
     // The same texts as a list beneath the row, for the buttons drawn now; "?" opens and closes it.
     const namen: Record<string, string> = {
       team: 'Team',
-      auftrag: (wartetJetzt?.antwort ? t.antwortWartet : t.auftragWartet)(wartetJetzt?.vonName ?? ''),
+      auftrag: wartendText(wartetJetzt)(wartetJetzt?.vonName ?? ''),
       modell: t.modell,
       zurueck: t.zurueck,
       review: t.review,
@@ -2750,7 +2839,7 @@ export const register: Register = on => {
           ? mitTipp(
               'auftrag',
               <Box key="auftrag-wartet" flexDirection="row" alignItems="center" columnGap={1}>
-                <Text>{(wartetJetzt.antwort ? t.antwortWartet : t.auftragWartet)(wartetJetzt.vonName)}</Text>
+                <Text>{wartendText(wartetJetzt)(wartetJetzt.vonName)}</Text>
                 <Button key="auftrag-ausfuehren" label={t.auftragAusfuehren} variant="primary" onPress={auftragAusfuehrenDruecken} />
                 <Button key="auftrag-verwerfen" label={t.auftragVerwerfen} variant="secondary" onPress={auftragVerwerfenDruecken} />
               </Box>,

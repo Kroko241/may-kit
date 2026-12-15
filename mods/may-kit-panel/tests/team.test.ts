@@ -16,7 +16,9 @@ import {
   teamArgs,
   teamId,
   teamZeile,
+  textHash,
   titelAus,
+  wiederholt,
   zielWaehlen,
 } from '../hooks/kern.ts'
 import type { Befehl, Mitglied } from '../types'
@@ -162,6 +164,20 @@ test('auftragHalten: ein Auftrag wartet bei offener Frage, eine Antwort läuft n
     expect(auftragHalten({}, { ...ruhig, ...s })).toBe(true)
     expect(auftragHalten({ antwort: JETZT }, { ...fragt, ...s })).toBe(true)
   }
+})
+
+test('wiederholt: gleicher Text unter neuer Id binnen 6 h; textHash unterscheidet Texte', () => {
+  const lief = { auftrag: { id: 'b1', text: 'Sag Hallo.', at: JETZT - 1000, hash: textHash('Sag Hallo.') } }
+  expect(textHash('Sag Hallo.')).toBe(textHash('Sag Hallo.'))
+  expect(textHash('Sag Hallo.')).not.toBe(textHash('Sag Hallo!'))
+  expect(wiederholt({ id: 'b2', text: 'Sag Hallo.' }, lief, JETZT)).toBe(true)
+  // the same id is the other check's ('doppelt'); another text, an old one, an entry without hash: no repeat
+  expect(wiederholt({ id: 'b1', text: 'Sag Hallo.' }, lief, JETZT)).toBe(false)
+  expect(wiederholt({ id: 'b2', text: 'Sag Tschüss.' }, lief, JETZT)).toBe(false)
+  expect(wiederholt({ id: 'b2', text: 'Sag Hallo.' }, lief, JETZT + 6 * 3_600_000)).toBe(false)
+  expect(wiederholt({ id: 'b2', text: 'Sag Hallo.' }, { auftrag: { id: 'b1', text: 'Sag Hallo.', at: JETZT } }, JETZT)).toBe(false)
+  expect(wiederholt({ id: 'b2', text: 'Sag Hallo.' }, {}, JETZT)).toBe(false)
+  expect(auftragHalten({}, { frageOffen: false, frageSeit: null, abgebrochen: false, personGetippt: false, wiederholt: true })).toBe(true)
 })
 
 test('befehlAus: antwort ist eine Zahl oder fehlt', () => {

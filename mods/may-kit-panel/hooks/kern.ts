@@ -149,27 +149,27 @@ export const DE = {
     'Pause für alle Chats auf diesem Rechner, etwa bevor das Internet weg ist: Jede laufende Runde sichert ihren Stand und hält am nächsten sicheren Punkt an. Nichts wird hart abgebrochen.',
   // the account-switch pause (2026-12-09): the same mechanics, its own orders
   kontoBefehl:
-    'Pause für einen Kontowechsel: Gleich wechselt das Claude-Konto. Dein Thinking aus dieser Session ist danach weg, nur Chat und Dateien bleiben. Beginne keinen neuen Schritt. Bring die angefangene Änderung in einen sauberen Zustand und committe deine fertigen eigenen Änderungen (`git commit --only`). Schreib dann unter der Überschrift „Stand vor Kontowechsel“ in die Plandatei, oder ohne Plandatei als deine Antwort: was erledigt ist, woran du gerade warst, deine Hypothesen mit Begründung, verworfene Wege mit Grund, offene Entscheidungen, den nächsten konkreten Schritt. Beende die Runde mit einer Zeile Stand und dem Ort der Notiz.',
+    'Pause für einen Kontowechsel: Gleich wechselt das Claude-Konto. Danach zählt nur, was im Chat und in Dateien steht. Beginne keinen neuen Schritt. Bring die angefangene Änderung in einen sauberen Zustand und committe deine fertigen eigenen Änderungen (`git commit --only`). Schreib dann unter der Überschrift „Stand vor Kontowechsel“ deinen Arbeitsstand in die Plandatei, oder ohne Plandatei als deine Antwort: was erledigt ist, woran du gerade warst, Vermutungen mit ihrem Beleg, verworfene Wege mit Grund, offene Entscheidungen, den nächsten konkreten Schritt. Beende die Runde mit einer Zeile Stand und dem Ort der Notiz.',
   kontoZeile:
-    'may-kit: PAUSE (Kontowechsel) ist an. Beginne nichts Neues; sichere den Stand samt deinen Überlegungen (Notiz „Stand vor Kontowechsel“) und beende die Runde mit einer Zeile Stand.',
+    'may-kit: PAUSE (Kontowechsel) ist an. Beginne nichts Neues; sichere deinen Arbeitsstand (Notiz „Stand vor Kontowechsel“) und beende die Runde mit einer Zeile Stand.',
   kontoAgent: 'may-kit: PAUSE (Kontowechsel). Keine weiteren Werkzeugaufrufe; melde, was fertig und was offen ist, mit deinen Zwischenergebnissen und ihrer Begründung, und beende dich.',
   kontoFortsetzen:
-    'Konto gewechselt, Pause vorbei. Dein früheres Thinking ist weg: Lies zuerst deine Notiz „Stand vor Kontowechsel“ (Plandatei oder deine letzte Antwort), dann mach da weiter. War ein Review unterbrochen, starte es für die noch nicht geprüften Commits neu.',
-  kontoAnToast: 'Kontowechsel-Pause: Sessions sichern ihr Thinking. Wenn alle ihre Zeile Stand haben: claude-switch',
+    'Konto gewechselt, Pause vorbei. Lies zuerst deine Notiz „Stand vor Kontowechsel“ (Plandatei oder deine letzte Antwort), dann mach da weiter. War ein Review unterbrochen, starte es für die noch nicht geprüften Commits neu.',
+  kontoAnToast: 'Kontowechsel-Pause: Sessions sichern ihren Arbeitsstand. Wenn alle ihre Zeile Stand haben: claude-switch',
   kontoGewechselt: (k: string) => `Konto gewechselt (→ ${k}): Pause aufgehoben`,
   kontoUmgestellt: 'Die Pause gilt jetzt dem Kontowechsel. Angehaltene Chats bekommen keinen neuen Auftrag; nach claude-switch lesen sie ihre letzte Antwort',
   kontoNichtLesbar: 'Kontowechsel-Pause an, aber die Kontodatei ist nicht lesbar: Pause nach claude-switch bitte von Hand aufheben',
   tippKonto:
-    'Pause vor einem Kontowechsel, für alle Chats auf diesem Rechner: Jede laufende Runde sichert Stand und Überlegungen in einer Notiz und hält an. Sobald claude-switch das Konto gewechselt hat, geht es von selbst weiter.',
+    'Pause vor einem Kontowechsel, für alle Chats auf diesem Rechner: Jede laufende Runde sichert ihren Arbeitsstand in einer Notiz und hält an. Sobald claude-switch das Konto gewechselt hat, geht es von selbst weiter.',
   tippKontoAn: 'Wartet auf claude-switch. Klick hebt die Pause von Hand auf.',
   // the machine-switch pause (2026-12-15, plan docs/plans/2026-12-15-rechnerwechsel.md): the files in git are all that survives
   rechnerBefehl: (pfad: string, rolle: string) =>
-    `${RECHNER_START.de} Die Person macht gleich an einem anderen Rechner weiter. Dort ist nur, was in git auf origin liegt; dein Verlauf, Thinking, Scratchpad, lokales Memory, Sperren und Hintergrundläufe bleiben hier. Beginne keinen neuen Schritt. Bring die angefangene Änderung in einen sauberen Zustand und committe deine fertigen eigenen Änderungen (\`git commit --only\`). Hast du eine Plandatei, schreib dort unter „Stand vor Rechnerwechsel“ den Stand. Schreib dann die Übergabedatei \`${pfad}\` (Ordner anlegen, falls er fehlt) mit genau diesen Zeilen: \`# Übergabe <Sessionname>\`, ${rolle ? `\`${rolle}\`, ` : ''}dann Aufgabe · Plandatei mit Abschnitt (oder „keine“) · erledigt · woran du gerade warst · Hypothesen mit Begründung · verworfene Wege mit Grund · offene Entscheidungen und Fragen an die Person · nächster konkreter Schritt · Modell und Effort dafür · was noch läuft oder nicht abgeschlossen ist (Review im Hintergrund mit seinen Commits, Deploy, Sperre) · ungesicherte Änderungen (keine, oder welche und warum). Committe sie mit \`git add <datei> && git commit --only <datei>\` und prüfe mit \`git status -sb\`, dass nichts mehr vor origin liegt (sonst pushen). Gib eigene Sperren frei. Starte keine Hintergrundläufe, warte nicht auf laufende. Hattest du in dieser Session keine Aufgabe, schreib keine Datei und antworte nur „nichts zu übergeben“. Beende die Runde mit einer Zeile: Pfad der Übergabe, Commit, gepusht ja/nein.`,
+    `${RECHNER_START.de} Die Person macht gleich an einem anderen Rechner weiter. Dort ist nur, was in git auf origin liegt; dein Verlauf, Scratchpad, lokales Memory, Sperren und Hintergrundläufe bleiben hier. Beginne keinen neuen Schritt. Bring die angefangene Änderung in einen sauberen Zustand und committe deine fertigen eigenen Änderungen (\`git commit --only\`). Hast du eine Plandatei, schreib dort unter „Stand vor Rechnerwechsel“ den Stand. Schreib dann die Übergabedatei \`${pfad}\` (Ordner anlegen, falls er fehlt) mit genau diesen Zeilen: \`# Übergabe <Sessionname>\`, ${rolle ? `\`${rolle}\`, ` : ''}dann Aufgabe · Plandatei mit Abschnitt (oder „keine“) · erledigt · woran du gerade warst · Vermutungen mit Beleg · verworfene Wege mit Grund · offene Entscheidungen und Fragen an die Person · nächster konkreter Schritt · Modell und Effort dafür · was noch läuft oder nicht abgeschlossen ist (Review im Hintergrund mit seinen Commits, Deploy, Sperre) · ungesicherte Änderungen (keine, oder welche und warum). Committe sie mit \`git add <datei> && git commit --only <datei>\` und prüfe mit \`git status -sb\`, dass nichts mehr vor origin liegt (sonst pushen). Gib eigene Sperren frei. Starte keine Hintergrundläufe, warte nicht auf laufende. Hattest du in dieser Session keine Aufgabe, schreib keine Datei und antworte nur „nichts zu übergeben“. Beende die Runde mit einer Zeile: Pfad der Übergabe, Commit, gepusht ja/nein.`,
   rechnerZeile:
     'may-kit: PAUSE (Rechnerwechsel) ist an. Beginne nichts Neues; sichere Stand und Übergabedatei, committe und pushe, und beende die Runde mit einer Zeile Stand.',
   rechnerAgent: 'may-kit: PAUSE (Rechnerwechsel). Keine weiteren Werkzeugaufrufe; melde, was fertig und was offen ist, mit deinen Zwischenergebnissen und ihrer Begründung, und beende dich.',
   rechnerWeiter: (pfad: string, titel: string) =>
-    `Rechnerwechsel: Du übernimmst die Session „${titel}“ vom anderen Rechner; ihr Verlauf und Thinking sind nicht hier. Lies zuerst \`${pfad}\` und die dort genannte Plandatei (Abschnitt „Stand vor Rechnerwechsel“). Prüf mit \`git fetch\`, dann \`git status -sb\` und \`git log -3\`, dass dieser Stand angekommen ist: Liegt das Repo hinter origin oder fehlt der Stand, stopp und melde es (kein \`git pull\`, solange andere Sessions laufen). Lösch dann die Übergabedatei in einem eigenen Commit (\`git rm <datei> && git commit --only <datei>\`) und mach mit dem nächsten Schritt weiter, Modellzeile nach CLAUDE.md §3.`,
+    `Rechnerwechsel: Du übernimmst die Session „${titel}“ vom anderen Rechner; ihr Verlauf ist nicht hier. Lies zuerst \`${pfad}\` und die dort genannte Plandatei (Abschnitt „Stand vor Rechnerwechsel“). Prüf mit \`git fetch\`, dann \`git status -sb\` und \`git log -3\`, dass dieser Stand angekommen ist: Liegt das Repo hinter origin oder fehlt der Stand, stopp und melde es (kein \`git pull\`, solange andere Sessions laufen). Lösch dann die Übergabedatei in einem eigenen Commit (\`git rm <datei> && git commit --only <datei>\`) und mach mit dem nächsten Schritt weiter, Modellzeile nach CLAUDE.md §3.`,
   rechnerAnToast:
     'Rechnerwechsel: Jeder Chat schreibt seine Übergabe, committet und pusht. Wenn alle ihre Zeile haben: VS Code schließen, am anderen Rechner git pull, dort ⏏',
   rechnerAusToast: 'Rechnerwechsel-Pause aufgehoben; die Chats machen nicht von selbst weiter',
@@ -199,6 +199,7 @@ export const DE = {
   teamNurPerson: 'Die Team-Rolle setzt nur die Person selbst, per /team',
   auftraegeSenden: (n: number) => `Aufträge senden (${n})`,
   auftragWartet: (name: string) => `Auftrag von „${name}“ wartet`,
+  auftragWiederholtWartet: (name: string) => `Derselbe Auftrag von „${name}“ wie zuletzt wartet`,
   antwortWartet: (name: string) => `Antwort von „${name}“ wartet`,
   antwortOhnePerson: (name: string) => `Antwort an „${name}“ wartet dort auf „Ausführen“: Seit der Frage hast du hier nichts geschrieben.`,
   antwortNachAuftrag: (name: string) => `Antwort an „${name}“ wartet dort auf „Ausführen“: Die Frage kam erst, als dieser Auftrag schon geschrieben wurde.`,
@@ -365,26 +366,26 @@ export const EN: typeof DE = {
   tippPauseAus:
     'Pause for every chat on this machine, e.g. before the internet goes: each running turn secures its state and stops at the next safe point. Nothing is cut off hard.',
   kontoBefehl:
-    'Pause for an account switch: the Claude account changes shortly. Your thinking from this session is gone afterwards; only the chat and the files stay. Start no new step. Bring the change under way into a clean state and commit your own finished changes (`git commit --only`). Then write under the heading "State before account switch" into the plan file, or without a plan file as your answer: what is done, what you were at, your hypotheses with their reasons, discarded paths with the reason, open decisions, the next concrete step. End the turn with one line of state and where the note is.',
+    'Pause for an account switch: the Claude account changes shortly. Afterwards only what stands in the chat and in files counts. Start no new step. Bring the change under way into a clean state and commit your own finished changes (`git commit --only`). Then write under the heading "State before account switch" your working state into the plan file, or without a plan file as your answer: what is done, what you were at, assumptions with their evidence, discarded paths with the reason, open decisions, the next concrete step. End the turn with one line of state and where the note is.',
   kontoZeile:
-    'may-kit: PAUSE (account switch) is on. Start nothing new; secure the state together with your reasoning (note "State before account switch") and end the turn with one line of state.',
+    'may-kit: PAUSE (account switch) is on. Start nothing new; secure your working state (note "State before account switch") and end the turn with one line of state.',
   kontoAgent: 'may-kit: PAUSE (account switch). No further tool calls; report what is done and what is open, with your intermediate results and their reasons, and finish.',
   kontoFortsetzen:
-    'Account switched, pause over. Your earlier thinking is gone: first read your note "State before account switch" (plan file or your last answer), then carry on from there. If a review was cut off, start it again for the commits not yet reviewed.',
-  kontoAnToast: 'Account-switch pause: sessions secure their thinking. Once each has its line of state: claude-switch',
+    'Account switched, pause over. First read your note "State before account switch" (plan file or your last answer), then carry on from there. If a review was cut off, start it again for the commits not yet reviewed.',
+  kontoAnToast: 'Account-switch pause: sessions secure their working state. Once each has its line of state: claude-switch',
   kontoGewechselt: (k: string) => `Account switched (→ ${k}): pause lifted`,
   kontoUmgestellt: 'The pause is now for an account switch. Chats already stopped get no new order; after claude-switch they read their last answer',
   kontoNichtLesbar: 'Account-switch pause on, but the account file is not readable: please lift the pause by hand after claude-switch',
   tippKonto:
-    'Pause before an account switch, for every chat on this machine: each running turn secures its state and reasoning in a note and stops. Once claude-switch has switched the account, the chats carry on by themselves.',
+    'Pause before an account switch, for every chat on this machine: each running turn secures its working state in a note and stops. Once claude-switch has switched the account, the chats carry on by themselves.',
   tippKontoAn: 'Waiting for claude-switch. A click lifts the pause by hand.',
   rechnerBefehl: (pfad: string, rolle: string) =>
-    `${RECHNER_START.en} The person continues on another machine shortly. Only what is in git on origin is there; your history, thinking, scratchpad, local memory, locks and background runs stay here. Start no new step. Bring the change under way into a clean state and commit your own finished changes (\`git commit --only\`). If you have a plan file, write the state there under "State before machine switch". Then write the handover file \`${pfad}\` (create the folder if missing) with exactly these lines: \`# Handover <session name>\`, ${rolle ? `\`${rolle}\`, ` : ''}then task · plan file with section (or "none") · done · what you were at · hypotheses with reasons · discarded paths with the reason · open decisions and questions for the person · next concrete step · model and effort for it · what still runs or is unfinished (review in the background with its commits, deploy, lock) · unsaved changes (none, or which and why). Commit it with \`git add <file> && git commit --only <file>\` and check with \`git status -sb\` that nothing is ahead of origin any more (else push). Release your own locks. Start no background runs, do not wait for running ones. If you had no task in this session, write no file and answer only "nothing to hand over". End the turn with one line: path of the handover, commit, pushed yes/no.`,
+    `${RECHNER_START.en} The person continues on another machine shortly. Only what is in git on origin is there; your history, scratchpad, local memory, locks and background runs stay here. Start no new step. Bring the change under way into a clean state and commit your own finished changes (\`git commit --only\`). If you have a plan file, write the state there under "State before machine switch". Then write the handover file \`${pfad}\` (create the folder if missing) with exactly these lines: \`# Handover <session name>\`, ${rolle ? `\`${rolle}\`, ` : ''}then task · plan file with section (or "none") · done · what you were at · assumptions with evidence · discarded paths with the reason · open decisions and questions for the person · next concrete step · model and effort for it · what still runs or is unfinished (review in the background with its commits, deploy, lock) · unsaved changes (none, or which and why). Commit it with \`git add <file> && git commit --only <file>\` and check with \`git status -sb\` that nothing is ahead of origin any more (else push). Release your own locks. Start no background runs, do not wait for running ones. If you had no task in this session, write no file and answer only "nothing to hand over". End the turn with one line: path of the handover, commit, pushed yes/no.`,
   rechnerZeile:
     'may-kit: PAUSE (machine switch) is on. Start nothing new; secure the state and the handover file, commit and push, and end the turn with one line of state.',
   rechnerAgent: 'may-kit: PAUSE (machine switch). No further tool calls; report what is done and what is open, with your intermediate results and their reasons, and finish.',
   rechnerWeiter: (pfad: string, titel: string) =>
-    `Machine switch: you take over the session "${titel}" from the other machine; its history and thinking are not here. First read \`${pfad}\` and the plan file it names (section "State before machine switch"). Check with \`git fetch\`, then \`git status -sb\` and \`git log -3\`, that this state has arrived: if the repo is behind origin or the state is missing, stop and report it (no \`git pull\` while other sessions run). Then delete the handover file in a commit of its own (\`git rm <file> && git commit --only <file>\`) and carry on with the next step, model line per CLAUDE.md §3.`,
+    `Machine switch: you take over the session "${titel}" from the other machine; its history is not here. First read \`${pfad}\` and the plan file it names (section "State before machine switch"). Check with \`git fetch\`, then \`git status -sb\` and \`git log -3\`, that this state has arrived: if the repo is behind origin or the state is missing, stop and report it (no \`git pull\` while other sessions run). Then delete the handover file in a commit of its own (\`git rm <file> && git commit --only <file>\`) and carry on with the next step, model line per CLAUDE.md §3.`,
   rechnerAnToast:
     'Machine switch: every chat writes its handover, commits and pushes. Once each has its line: close VS Code, git pull on the other machine, press ⏏ there',
   rechnerAusToast: 'Machine-switch pause lifted; the chats do not carry on by themselves',
@@ -413,6 +414,7 @@ export const EN: typeof DE = {
   teamNurPerson: 'Only the person sets the team role, with /team',
   auftraegeSenden: (n: number) => `Send orders (${n})`,
   auftragWartet: (name: string) => `Order from "${name}" is waiting`,
+  auftragWiederholtWartet: (name: string) => `The same order from "${name}" as last time is waiting`,
   antwortWartet: (name: string) => `Answer from "${name}" is waiting`,
   antwortOhnePerson: (name: string) => `Answer to "${name}" waits there for "Run": you wrote nothing here since the question.`,
   antwortNachAuftrag: (name: string) => `Answer to "${name}" waits there for "Run": the question came only after this order was written.`,
@@ -789,6 +791,28 @@ export const LEBT_MS = 180_000
 /** An order older than this is turned down (a leftover from a closed session). */
 export const BEFEHL_ALT_MS = 6 * 3_600_000
 
+/**
+ * A short fingerprint of an order's full text (FNV-1a, 32 bit, with the length): what a worker keeps of the
+ * order it ran last, so the same text coming again is recognised under a new id (Befund 6).
+ */
+export function textHash(text: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i)
+    h = Math.imul(h, 0x01000193) >>> 0
+  }
+  return `${text.length.toString(36)}-${h.toString(36)}`
+}
+
+/**
+ * Whether an order repeats the one this worker ran last: same text within {@link BEFEHL_ALT_MS}, another id.
+ * Such an order is held for the person's "Run" (Marius, 15.12.: the click for a deliberate repeat is fine).
+ */
+export function wiederholt(b: Pick<Befehl, 'id' | 'text'>, ich: Pick<Mitglied, 'auftrag'>, jetzt: number): boolean {
+  const a = ich.auftrag
+  return !!a && a.id !== b.id && typeof a.hash === 'string' && a.hash === textHash(b.text) && jetzt - a.at < BEFEHL_ALT_MS
+}
+
 /** A name as the person and the model write it: `„1“`, `"1"`, ` 1 ` and `1` are one name. */
 export const nameNorm = (s: string): string =>
   s
@@ -1006,9 +1030,9 @@ export function antwortAuf(
  */
 export function auftragHalten(
   b: Pick<Befehl, 'antwort'>,
-  s: { frageOffen: boolean; frageSeit: number | null; abgebrochen: boolean; personGetippt: boolean },
+  s: { frageOffen: boolean; frageSeit: number | null; abgebrochen: boolean; personGetippt: boolean; wiederholt?: boolean },
 ): boolean {
-  if (s.abgebrochen || s.personGetippt) return true
+  if (s.abgebrochen || s.personGetippt || s.wiederholt) return true
   if (b.antwort !== undefined) return !(s.frageOffen && s.frageSeit === b.antwort)
   return s.frageOffen
 }

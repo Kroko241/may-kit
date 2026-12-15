@@ -184,3 +184,19 @@ Behoben: Kopf-Beispiel und Widerspruch in §3c (L5), `store.set`-Mock samt Test 
 | L7 (Rest) | verworfen | Nach H1 zeigt die Wartezeile „Antwort von … wartet“. Ob die Antwort trotz fehlender Frage laufen soll, entscheidet die Person mit „Ausführen“. Ist der Schlüssel belegt, verhält sich die Antwort wie jeder andere Auftrag: Toast `auftragBelegt`, der Controller sendet neu. |
 
 Prüfung: `claude plugin test` (2.1.348) mit 223 Tests grün, `claude plugin validate` bestanden. In `kern.ts` stehen 19 Typwarnungen, auf `main` 21.
+
+## Review-Befunde 0f419fb (Opus, 16.12.)
+
+Kein Critical, kein High. Der Stand ist gesichert, die Befunde sind noch nicht behoben: Eine Pause des Panels kam dazwischen. **PR #4 erst melden, wenn M1 behoben und M2 geklärt ist.** Die Probe PROBE-A liegt nur im Scratchpad und ist als Test neu zu schreiben.
+
+| Nr | Grad | Stelle | Befund | Vorschlag |
+|---|---|---|---|---|
+| M1 | Medium | `register.tsx` `gehaltenSeit = Math.max(rundeZeit, personTippZeit)` | Tippt die Person in den laufenden Controller-Turn, kann „Aufträge senden“ eine ältere Antwort an eine Frage binden, die während dieses Turns kam. Die Probe PROBE-A belegt das. | Nur `rundeZeit` nehmen und PROBE-A als Test aufnehmen (Erwartung `-1`). |
+| M2 | Medium | `register.tsx` `TIPP_QUELLEN` | Kommen Prompts aus VS Code mit `origin` `sdk` oder ohne `origin`, bleibt `personTippZeit` 0. Jede Antwort wartet dann, mit falschem Toast. | Am Gerät `e.origin?.kind` eines in VS Code getippten Prompts prüfen. Ist es `sdk`, für VS Code mitzählen. |
+| L1 | Low | Zeitstempel in `turn.complete` | `rundeZeit`, `personTippZeit` und `personBei > rundeBei` werden erst nach mehreren `await` gelesen. | Zu Beginn von `turn.complete` einen Schnappschuss nehmen und an `auftraegeVerteilen` geben. |
+| L2 | Low | `frageZurueckholen` | (a) Nach einem Absturz bringt `--resume` eine schon beantwortete Frage zurück. (b) `if (frageOffen) return` behält beim `/resume` im selben Prozess einen alten Wert. | Nur zurückholen, wenn `offeneFrage(letzteAntwort)` gilt. `frageOffen`/`frageSeit` bei jedem `session.end` zurücksetzen. |
+| L3 | Low | gemischte Panel-Versionen; Toast-Grund | (a) Ein Arbeiter unter 0.13 führt eine `-1`-Antwort als gewöhnlichen Auftrag aus. (b) `frage:true` ohne `frageSeit` meldet fälschlich „keine offene Frage“. | (a) README: nach dem Update jedes Arbeiter-Panel neu laden. (b) Eigener Grund. |
+| L4 | Low | `antwortKopf` bei `-1` | Nach „Ausführen“ sagt der Kopf „Antwort der Person auf deine offene Frage“, obwohl das Panel genau das nicht feststellen konnte. | Bei `ANTWORT_HALTEN` einen neutralen Kopf verwenden. |
+| L5 | Low | `KOPF_AEHNLICH` | Eine Prosazeile „WORKER ORDER → 1 has finished“ löst den Toast fälschlich aus. | Nur zählen, wenn auch `· <Modell> <Effort>` dasteht oder ein Zaun folgt. |
+| L6 | Low | Tests | Der H1-Test beim Arbeiter wäre auch ohne den Fix grün. Es fehlen Tests für PROBE-A, für `/clear` (setzt `personTippZeit` zurück), für `bridge` als positiven Fall und für eine Prosazeile (`verworfen` 0). | Diese Tests ergänzen. |
+| L7 | Low | Doku | §3c beschreibt den Knopf-Pfad anders als den `max` im Code. `teamHilfe` erwähnt den Knopf nicht. | Nach M1 stimmt §3c. `teamHilfe` bekommt einen Satz zum Knopf. |
