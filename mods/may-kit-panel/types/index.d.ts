@@ -135,9 +135,10 @@ declare module 'claude-code' {
       auto: boolean
       /**
        * The pause: the row's copy of the store's switch, which holds for every chat on this machine. False,
-       * or its kind since 2026-12-09: "netz" (the internet may go), "konto" (an account switch).
+       * or its kind since 2026-12-09: "netz" (the internet may go), "konto" (an account switch), since 2026-12-15
+       * "rechner" (a machine switch: only git survives).
        */
-      pause: false | 'netz' | 'konto'
+      pause: false | 'netz' | 'konto' | 'rechner'
       /** Controller or worker (since 2026-12-15), kept with the conversation; null: no team role. */
       team: TeamRolle | null
       /** Controller only: the team as the store shows it, for the chip. */

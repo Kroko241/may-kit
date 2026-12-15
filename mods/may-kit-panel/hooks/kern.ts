@@ -3,10 +3,13 @@
 // (register.tsx) imports them and carries them out; the Splint workshop on atlas loads this very file with
 // plain Node (type stripping, so only erasable type syntax stands here: no enum, no namespace, no <T>x).
 // What the markers mean and how the orders read is defined here once, for both.
-import type { Befehl, Hinweis, Mitglied, Modellwahl, Sprache, Vorher } from '../types'
+import type { Befehl, Hinweis, Mitglied, Modellwahl, Sprache, TeamRolle, Vorher } from '../types'
 
 /** A model's display name in the orders and labels. */
 export const modellName = (m: Modellwahl['modell']) => (m === 'opus' ? 'Opus' : m === 'fable' ? 'Fable' : 'Sonnet')
+
+/** How the machine-switch order begins, per language: its text carries a path, so it is recognised by this start. */
+export const RECHNER_START = { de: 'Pause für einen Rechnerwechsel:', en: 'Pause for a machine switch:' }
 
 // The panel's own texts and the orders it sends, per language. The German side is the wording the
 // panel always had; German orders stay character-identical, because projects' CLAUDE.md files
@@ -159,6 +162,29 @@ export const DE = {
   tippKonto:
     'Pause vor einem Kontowechsel, für alle Chats auf diesem Rechner: Jede laufende Runde sichert Stand und Überlegungen in einer Notiz und hält an. Sobald claude-switch das Konto gewechselt hat, geht es von selbst weiter.',
   tippKontoAn: 'Wartet auf claude-switch. Klick hebt die Pause von Hand auf.',
+  // the machine-switch pause (2026-12-15, plan docs/plans/2026-12-15-rechnerwechsel.md): the files in git are all that survives
+  rechnerBefehl: (pfad: string, rolle: string) =>
+    `${RECHNER_START.de} Die Person macht gleich an einem anderen Rechner weiter. Dort ist nur, was in git auf origin liegt; dein Verlauf, Thinking, Scratchpad, lokales Memory, Sperren und Hintergrundläufe bleiben hier. Beginne keinen neuen Schritt. Bring die angefangene Änderung in einen sauberen Zustand und committe deine fertigen eigenen Änderungen (\`git commit --only\`). Hast du eine Plandatei, schreib dort unter „Stand vor Rechnerwechsel“ den Stand. Schreib dann die Übergabedatei \`${pfad}\` (Ordner anlegen, falls er fehlt) mit genau diesen Zeilen: \`# Übergabe <Sessionname>\`, ${rolle ? `\`${rolle}\`, ` : ''}dann Aufgabe · Plandatei mit Abschnitt (oder „keine“) · erledigt · woran du gerade warst · Hypothesen mit Begründung · verworfene Wege mit Grund · offene Entscheidungen und Fragen an die Person · nächster konkreter Schritt · Modell und Effort dafür · was noch läuft oder nicht abgeschlossen ist (Review im Hintergrund mit seinen Commits, Deploy, Sperre) · ungesicherte Änderungen (keine, oder welche und warum). Committe sie mit \`git add <datei> && git commit --only <datei>\` und prüfe mit \`git status -sb\`, dass nichts mehr vor origin liegt (sonst pushen). Gib eigene Sperren frei. Starte keine Hintergrundläufe, warte nicht auf laufende. Hattest du in dieser Session keine Aufgabe, schreib keine Datei und antworte nur „nichts zu übergeben“. Beende die Runde mit einer Zeile: Pfad der Übergabe, Commit, gepusht ja/nein.`,
+  rechnerZeile:
+    'may-kit: PAUSE (Rechnerwechsel) ist an. Beginne nichts Neues; sichere Stand und Übergabedatei, committe und pushe, und beende die Runde mit einer Zeile Stand.',
+  rechnerAgent: 'may-kit: PAUSE (Rechnerwechsel). Keine weiteren Werkzeugaufrufe; melde, was fertig und was offen ist, mit deinen Zwischenergebnissen und ihrer Begründung, und beende dich.',
+  rechnerWeiter: (pfad: string, titel: string) =>
+    `Rechnerwechsel: Du übernimmst die Session „${titel}“ vom anderen Rechner; ihr Verlauf und Thinking sind nicht hier. Lies zuerst \`${pfad}\` und die dort genannte Plandatei (Abschnitt „Stand vor Rechnerwechsel“). Prüf mit \`git log -3\` und \`git status\`, dass dieser Stand angekommen ist; fehlt er, stopp und melde es (kein \`git pull\`, solange andere Sessions laufen). Lösch dann die Übergabedatei in einem eigenen Commit (\`git rm <datei> && git commit --only <datei>\`) und mach mit dem nächsten Schritt weiter, Modellzeile nach CLAUDE.md §3.`,
+  rechnerAnToast:
+    'Rechnerwechsel: Jeder Chat schreibt seine Übergabe, committet und pusht. Wenn alle ihre Zeile haben: VS Code schließen, am anderen Rechner git pull, dort ⏏',
+  rechnerAusToast: 'Rechnerwechsel-Pause aufgehoben; die Chats machen nicht von selbst weiter',
+  rechnerZurueck: 'Du bist wieder an diesem Rechner: Rechnerwechsel-Pause aufgehoben, die Chats machen nicht von selbst weiter',
+  uebergabeUebernommen: (d: string) => `Übergabe ${d} übernommen`,
+  uebergabeUmbenennen: (s: string) => `Tab umbenennen: /rename ${s}`,
+  uebergabeKeine: 'Keine Übergabe mehr frei',
+  uebergabeBelegt: 'Diese Übergabe hat schon ein anderer Chat übernommen',
+  uebergabeNichtGelesen: (g: string) => `Übergabe nicht gelesen: ${g}`,
+  tippRechner:
+    'Rechnerwechsel für alle Chats auf diesem Rechner: Jeder Chat mit Verlauf schreibt eine Übergabedatei ins Repo, committet, pusht und hält an. Am anderen Rechner nach git pull hier drücken.',
+  tippRechnerAn: 'Wartet auf den Wechsel. Klick hebt die Pause auf (ohne dass die Chats weitermachen).',
+  tippRechnerUebergabe: (n: number) =>
+    `${n} ${n === 1 ? 'Übergabe' : 'Übergaben'} vom anderen Rechner: Klick übergibt diesem Chat die passende (nach Tabtitel, sonst die nächste freie).`,
+  rechnerName: 'Rechnerwechsel',
   // controller and workers (2026-12-15)
   teamGesetzt: (was: string) => `Team-Rolle gesetzt: ${was}`,
   teamAus: 'Team-Rolle aufgehoben',
@@ -341,6 +367,28 @@ export const EN: typeof DE = {
   tippKonto:
     'Pause before an account switch, for every chat on this machine: each running turn secures its state and reasoning in a note and stops. Once claude-switch has switched the account, the chats carry on by themselves.',
   tippKontoAn: 'Waiting for claude-switch. A click lifts the pause by hand.',
+  rechnerBefehl: (pfad: string, rolle: string) =>
+    `${RECHNER_START.en} The person continues on another machine shortly. Only what is in git on origin is there; your history, thinking, scratchpad, local memory, locks and background runs stay here. Start no new step. Bring the change under way into a clean state and commit your own finished changes (\`git commit --only\`). If you have a plan file, write the state there under "State before machine switch". Then write the handover file \`${pfad}\` (create the folder if missing) with exactly these lines: \`# Handover <session name>\`, ${rolle ? `\`${rolle}\`, ` : ''}then task · plan file with section (or "none") · done · what you were at · hypotheses with reasons · discarded paths with the reason · open decisions and questions for the person · next concrete step · model and effort for it · what still runs or is unfinished (review in the background with its commits, deploy, lock) · unsaved changes (none, or which and why). Commit it with \`git add <file> && git commit --only <file>\` and check with \`git status -sb\` that nothing is ahead of origin any more (else push). Release your own locks. Start no background runs, do not wait for running ones. If you had no task in this session, write no file and answer only "nothing to hand over". End the turn with one line: path of the handover, commit, pushed yes/no.`,
+  rechnerZeile:
+    'may-kit: PAUSE (machine switch) is on. Start nothing new; secure the state and the handover file, commit and push, and end the turn with one line of state.',
+  rechnerAgent: 'may-kit: PAUSE (machine switch). No further tool calls; report what is done and what is open, with your intermediate results and their reasons, and finish.',
+  rechnerWeiter: (pfad: string, titel: string) =>
+    `Machine switch: you take over the session "${titel}" from the other machine; its history and thinking are not here. First read \`${pfad}\` and the plan file it names (section "State before machine switch"). Check with \`git log -3\` and \`git status\` that this state has arrived; if it has not, stop and report it (no \`git pull\` while other sessions run). Then delete the handover file in a commit of its own (\`git rm <file> && git commit --only <file>\`) and carry on with the next step, model line per CLAUDE.md §3.`,
+  rechnerAnToast:
+    'Machine switch: every chat writes its handover, commits and pushes. Once each has its line: close VS Code, git pull on the other machine, press ⏏ there',
+  rechnerAusToast: 'Machine-switch pause lifted; the chats do not carry on by themselves',
+  rechnerZurueck: 'You are back on this machine: machine-switch pause lifted, the chats do not carry on by themselves',
+  uebergabeUebernommen: (d: string) => `Handover ${d} taken over`,
+  uebergabeUmbenennen: (s: string) => `Rename the tab: /rename ${s}`,
+  uebergabeKeine: 'No handover left',
+  uebergabeBelegt: 'Another chat has already taken over this handover',
+  uebergabeNichtGelesen: (g: string) => `Handover not read: ${g}`,
+  tippRechner:
+    'Machine switch for every chat on this machine: each chat with a history writes a handover file into the repo, commits, pushes and stops. On the other machine, press here after git pull.',
+  tippRechnerAn: 'Waiting for the switch. A click lifts the pause (the chats do not carry on).',
+  tippRechnerUebergabe: (n: number) =>
+    `${n} ${n === 1 ? 'handover' : 'handovers'} from the other machine: a click hands this chat the matching one (by tab title, else the next free one).`,
+  rechnerName: 'Machine switch',
   teamGesetzt: (was: string) => `Team role set: ${was}`,
   teamAus: 'Team role removed',
   controllerWort: 'Controller',
@@ -1007,4 +1055,103 @@ export function befehlAus(x: unknown): Befehl | null {
     typeof o.text === 'string' &&
     typeof o.at === 'number'
   return ok ? (o as unknown as Befehl) : null
+}
+
+// ---------- Machine switch (2026-12-15, plan docs/plans/2026-12-15-rechnerwechsel.md) ----------
+// The pause for a machine switch leaves one file per chat in the repo (`.claude/uebergabe/<key>.md`); on the
+// other machine a chat takes over the one that fits it. Everything here is pure; the panel writes no file.
+
+/** The folder of the handover files, relative to the repo's root. */
+export const UEBERGABE_ORDNER = '.claude/uebergabe'
+/** A claim on a handover file lapses after this long. */
+export const UEBERGABE_BELEGT_MS = 60 * 60_000
+/** A machine-switch pause older than this, met again by the person, is theirs coming back to this machine. */
+export const RECHNER_ZURUECK_MS = 15 * 60_000
+
+/** Whether a prompt text is the machine-switch order (it carries a path, so it is recognised by its start). */
+export const istRechnerBefehl = (text: string) => text.startsWith(RECHNER_START.de) || text.startsWith(RECHNER_START.en)
+
+/**
+ * The file key out of a tab title: lower case, quotes dropped, everything but letters (umlauts and ß too),
+ * digits and "-" turned into "-", runs of "-" into one, none at the edges; null when nothing is left.
+ */
+export function uebergabeSchluessel(titel: string | null): string | null {
+  if (titel === null) return null
+  const s = titel
+    .toLowerCase()
+    .replace(/[„“”"'‚‘’«»]/g, '')
+    .replace(/[^\p{L}\p{N}-]+/gu, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-+|-+$/g, '')
+  return s === '' ? null : s
+}
+
+/** The handover files of a folder listing: `*.md`, without README.md, in name order. */
+export function uebergabeDateien(namen: string[]): string[] {
+  return namen.filter(n => /\.md$/i.test(n) && n.toLowerCase() !== 'readme.md').sort()
+}
+
+export type UebergabeBeleg = Record<string, { sitzung: string; at: number }>
+
+/**
+ * Which handover a chat gets on the new machine. A file named like its tab title is its own, unless another chat
+ * holds it (a claim younger than UEBERGABE_BELEGT_MS); without a match the first free file in name order.
+ * `belegt` when files exist but none is free for it, `keine` when there are none.
+ */
+export function uebergabeWaehlen(
+  dateien: string[],
+  schluessel: string | null,
+  belegt: UebergabeBeleg,
+  sitzung: string,
+  jetzt: number,
+): { datei: string; grund: 'titel' | 'frei' } | { datei: null; grund: 'belegt' | 'keine' } {
+  if (dateien.length === 0) return { datei: null, grund: 'keine' }
+  const frei = (d: string) => {
+    const b = belegt[d]
+    return !b || b.sitzung === sitzung || jetzt - b.at > UEBERGABE_BELEGT_MS
+  }
+  const treffer = schluessel === null ? undefined : dateien.find(d => d.replace(/\.md$/i, '') === schluessel)
+  if (treffer !== undefined) return frei(treffer) ? { datei: treffer, grund: 'titel' } : { datei: null, grund: 'belegt' }
+  const erste = [...dateien].sort().find(frei)
+  return erste === undefined ? { datei: null, grund: 'belegt' } : { datei: erste, grund: 'frei' }
+}
+
+/** The claims of `belegt` that have not lapsed, and the new one for `datei`. */
+export function uebergabeBelegen(belegt: UebergabeBeleg, datei: string, sitzung: string, jetzt: number): UebergabeBeleg {
+  const neu: UebergabeBeleg = {}
+  for (const [d, b] of Object.entries(belegt)) if (jetzt - b.at <= UEBERGABE_BELEGT_MS) neu[d] = b
+  neu[datei] = { sitzung, at: jetzt }
+  return neu
+}
+
+/** The store's value as a map of claims; anything else reads as none. */
+export function uebergabeBelegtAus(x: unknown): UebergabeBeleg {
+  if (typeof x !== 'object' || x === null) return {}
+  const aus: UebergabeBeleg = {}
+  for (const [d, b] of Object.entries(x)) {
+    const o = b as { sitzung?: unknown; at?: unknown } | null
+    if (o && typeof o.sitzung === 'string' && typeof o.at === 'number') aus[d] = { sitzung: o.sitzung, at: o.at }
+  }
+  return aus
+}
+
+/** Whether a machine-switch pause is old enough to count as the person's coming back to this machine. */
+export function rechnerPauseAlt(w: { an: boolean; art: string; seit: number | null }, jetzt: number): boolean {
+  return w.an && w.art === 'rechner' && w.seit !== null && jetzt - w.seit > RECHNER_ZURUECK_MS
+}
+
+/** The role line of a handover file: `Panel-Rolle: controller` or `Panel-Rolle: arbeiter „<name>“`; empty without a role. */
+export function rolleZeile(rolle: TeamRolle | null): string {
+  if (!rolle) return ''
+  if (rolle.rolle === 'controller') return 'Panel-Rolle: controller'
+  return rolle.name ? `Panel-Rolle: arbeiter „${rolle.name}“` : 'Panel-Rolle: arbeiter'
+}
+
+/** The panel role a handover file's head names (`rolleZeile`'s lines); null when it names none. */
+export function uebergabeRolle(text: string): TeamRolle | null {
+  const m = /^[ \t]*Panel-Rolle:[ \t]*(controller|arbeiter|worker)\b[ \t]*(?:[„“"]([^„“”"\r\n]*)[“”"])?/im.exec(text)
+  if (!m) return null
+  const rolle = m[1].toLowerCase() === 'controller' ? 'controller' : 'arbeiter'
+  const name = m[2]?.trim()
+  return { rolle, name: name ? name : null, teamName: null }
 }

@@ -44,6 +44,7 @@ import {
   teamArgs,
   controllerVon,
   lebendig,
+  istRechnerBefehl,
 } from './kern.ts'
 import type { AutoSchritt, AutoWartet, HinweisArt, Auftrag } from './kern.ts'
 export {
@@ -72,6 +73,15 @@ export {
   autoSchritte,
   hinweisArt,
   kontextZeile,
+  uebergabeSchluessel,
+  uebergabeWaehlen,
+  uebergabeDateien,
+  uebergabeBelegen,
+  uebergabeBelegtAus,
+  uebergabeRolle,
+  rolleZeile,
+  rechnerPauseAlt,
+  istRechnerBefehl,
 } from './kern.ts'
 export type { ReviewInfo, AutoSchritt, AutoLage, AutoWartet, HinweisArt } from './kern.ts'
 
@@ -833,7 +843,8 @@ let pauseAn = false
 // the thinking is gone afterwards, so the order asks for a note of state and reasoning). The kind of the pause
 // last seen on; it stays when the pause ends, so the order to go on knows which pause that was. A value
 // without `art` (an older panel on this machine) is "netz".
-export type PauseArt = 'netz' | 'konto'
+// Since 2026-12-15 a third: "rechner" (a machine switch: only git survives, every chat leaves a handover file).
+export type PauseArt = 'netz' | 'konto' | 'rechner'
 let pauseArt: PauseArt = 'netz'
 /** The account file's content when the account-switch pause began, and the file; null when unreadable. */
 let pauseKonto: string | null = null
@@ -852,13 +863,19 @@ let pauseUhr: { cancel: () => void } | null = null
 let pauseLeseNr = 0
 let pauseAngewandt = 0
 
-const istPauseBefehl = (text: string) => [DE.pauseBefehl, EN.pauseBefehl, DE.kontoBefehl, EN.kontoBefehl].includes(text)
+const istPauseBefehl = (text: string) => [DE.pauseBefehl, EN.pauseBefehl, DE.kontoBefehl, EN.kontoBefehl].includes(text) || istRechnerBefehl(text)
 
 /** The store's pause switch as read: on or off, its kind, and the account it began on. */
-export function pauseWert(w: unknown): { an: boolean; art: PauseArt; konto: string | null; datei: string | null } {
-  const o = (typeof w === 'object' && w !== null ? w : {}) as { an?: unknown; art?: unknown; konto?: unknown; datei?: unknown }
+export function pauseWert(w: unknown): { an: boolean; art: PauseArt; seit: number | null; konto: string | null; datei: string | null } {
+  const o = (typeof w === 'object' && w !== null ? w : {}) as { an?: unknown; art?: unknown; seit?: unknown; konto?: unknown; datei?: unknown }
   const text = (x: unknown) => (typeof x === 'string' && x.trim() ? x.trim() : null)
-  return { an: o.an === true, art: o.art === 'konto' ? 'konto' : 'netz', konto: text(o.konto), datei: text(o.datei) }
+  return {
+    an: o.an === true,
+    art: o.art === 'konto' ? 'konto' : o.art === 'rechner' ? 'rechner' : 'netz',
+    seit: typeof o.seit === 'number' && Number.isFinite(o.seit) && o.seit > 0 ? o.seit : null,
+    konto: text(o.konto),
+    datei: text(o.datei),
+  }
 }
 
 /**
