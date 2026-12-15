@@ -145,6 +145,8 @@ declare module 'claude-code' {
       gestartet: boolean
       /** The handover files lying in the repo's `.claude/uebergabe/` (names, since 2026-12-15): the number on ⏏ on the new machine. */
       uebergaben: string[]
+      /** The handover file this chat took over on the new machine (since 2026-12-15); null: none. From then on ⏏ is the pause button here. */
+      uebernommen: string | null
       /** Controller or worker (since 2026-12-15), kept with the conversation; null: no team role. */
       team: TeamRolle | null
       /** Controller only: the team as the store shows it, for the chip. */

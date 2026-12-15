@@ -169,10 +169,13 @@ export const DE = {
     'may-kit: PAUSE (Rechnerwechsel) ist an. Beginne nichts Neues; sichere Stand und Übergabedatei, committe und pushe, und beende die Runde mit einer Zeile Stand.',
   rechnerAgent: 'may-kit: PAUSE (Rechnerwechsel). Keine weiteren Werkzeugaufrufe; melde, was fertig und was offen ist, mit deinen Zwischenergebnissen und ihrer Begründung, und beende dich.',
   rechnerWeiter: (pfad: string, titel: string) =>
-    `Rechnerwechsel: Du übernimmst die Session „${titel}“ vom anderen Rechner; ihr Verlauf und Thinking sind nicht hier. Lies zuerst \`${pfad}\` und die dort genannte Plandatei (Abschnitt „Stand vor Rechnerwechsel“). Prüf mit \`git log -3\` und \`git status\`, dass dieser Stand angekommen ist; fehlt er, stopp und melde es (kein \`git pull\`, solange andere Sessions laufen). Lösch dann die Übergabedatei in einem eigenen Commit (\`git rm <datei> && git commit --only <datei>\`) und mach mit dem nächsten Schritt weiter, Modellzeile nach CLAUDE.md §3.`,
+    `Rechnerwechsel: Du übernimmst die Session „${titel}“ vom anderen Rechner; ihr Verlauf und Thinking sind nicht hier. Lies zuerst \`${pfad}\` und die dort genannte Plandatei (Abschnitt „Stand vor Rechnerwechsel“). Prüf mit \`git fetch\`, dann \`git status -sb\` und \`git log -3\`, dass dieser Stand angekommen ist: Liegt das Repo hinter origin oder fehlt der Stand, stopp und melde es (kein \`git pull\`, solange andere Sessions laufen). Lösch dann die Übergabedatei in einem eigenen Commit (\`git rm <datei> && git commit --only <datei>\`) und mach mit dem nächsten Schritt weiter, Modellzeile nach CLAUDE.md §3.`,
   rechnerAnToast:
     'Rechnerwechsel: Jeder Chat schreibt seine Übergabe, committet und pusht. Wenn alle ihre Zeile haben: VS Code schließen, am anderen Rechner git pull, dort ⏏',
   rechnerAusToast: 'Rechnerwechsel-Pause aufgehoben; die Chats machen nicht von selbst weiter',
+  kontoWaehrendRechner: 'Rechnerwechsel-Pause läuft: erst mit ⏏ aufheben',
+  rechnerBestaetigen: (n: number) =>
+    `${n} ${n === 1 ? 'Übergabe liegt' : 'Übergaben liegen'} im Repo. Übernehmen geht in einem neuen Chat. Nochmal drücken (innerhalb 5 s) startet einen Rechnerwechsel für alle Chats.`,
   rechnerZurueck: 'Du bist wieder an diesem Rechner: Rechnerwechsel-Pause aufgehoben, die Chats machen nicht von selbst weiter',
   uebergabeUebernommen: (d: string) => `Übergabe ${d} übernommen`,
   uebergabeUmbenennen: (s: string) => `Tab umbenennen: /rename ${s}`,
@@ -373,10 +376,13 @@ export const EN: typeof DE = {
     'may-kit: PAUSE (machine switch) is on. Start nothing new; secure the state and the handover file, commit and push, and end the turn with one line of state.',
   rechnerAgent: 'may-kit: PAUSE (machine switch). No further tool calls; report what is done and what is open, with your intermediate results and their reasons, and finish.',
   rechnerWeiter: (pfad: string, titel: string) =>
-    `Machine switch: you take over the session "${titel}" from the other machine; its history and thinking are not here. First read \`${pfad}\` and the plan file it names (section "State before machine switch"). Check with \`git log -3\` and \`git status\` that this state has arrived; if it has not, stop and report it (no \`git pull\` while other sessions run). Then delete the handover file in a commit of its own (\`git rm <file> && git commit --only <file>\`) and carry on with the next step, model line per CLAUDE.md §3.`,
+    `Machine switch: you take over the session "${titel}" from the other machine; its history and thinking are not here. First read \`${pfad}\` and the plan file it names (section "State before machine switch"). Check with \`git fetch\`, then \`git status -sb\` and \`git log -3\`, that this state has arrived: if the repo is behind origin or the state is missing, stop and report it (no \`git pull\` while other sessions run). Then delete the handover file in a commit of its own (\`git rm <file> && git commit --only <file>\`) and carry on with the next step, model line per CLAUDE.md §3.`,
   rechnerAnToast:
     'Machine switch: every chat writes its handover, commits and pushes. Once each has its line: close VS Code, git pull on the other machine, press ⏏ there',
   rechnerAusToast: 'Machine-switch pause lifted; the chats do not carry on by themselves',
+  kontoWaehrendRechner: 'Machine-switch pause is on: lift it with ⏏ first',
+  rechnerBestaetigen: (n: number) =>
+    `${n} ${n === 1 ? 'handover lies' : 'handovers lie'} in the repo. Taking one over works in a new chat. Press again (within 5 s) to start a machine switch for every chat.`,
   rechnerZurueck: 'You are back on this machine: machine-switch pause lifted, the chats do not carry on by themselves',
   uebergabeUebernommen: (d: string) => `Handover ${d} taken over`,
   uebergabeUmbenennen: (s: string) => `Rename the tab: /rename ${s}`,
@@ -1065,8 +1071,8 @@ export function befehlAus(x: unknown): Befehl | null {
 export const UEBERGABE_ORDNER = '.claude/uebergabe'
 /** A claim on a handover file lapses after this long. */
 export const UEBERGABE_BELEGT_MS = 60 * 60_000
-/** A machine-switch pause older than this, met again by the person, is theirs coming back to this machine. */
-export const RECHNER_ZURUECK_MS = 15 * 60_000
+/** A machine-switch pause older than this, met by a new interactive process, is the person coming back to this machine. */
+export const RECHNER_ZURUECK_MS = 60 * 60_000
 
 /** Whether a prompt text is the machine-switch order (it carries a path, so it is recognised by its start). */
 export const istRechnerBefehl = (text: string) => text.startsWith(RECHNER_START.de) || text.startsWith(RECHNER_START.en)
@@ -1078,6 +1084,7 @@ export const istRechnerBefehl = (text: string) => text.startsWith(RECHNER_START.
 export function uebergabeSchluessel(titel: string | null): string | null {
   if (titel === null) return null
   const s = titel
+    .normalize('NFC')
     .toLowerCase()
     .replace(/[„“”"'‚‘’«»]/g, '')
     .replace(/[^\p{L}\p{N}-]+/gu, '-')
@@ -1093,10 +1100,21 @@ export function uebergabeDateien(namen: string[]): string[] {
 
 export type UebergabeBeleg = Record<string, { sitzung: string; at: number }>
 
+/** The file name of a chat's handover: `<key>-<id8>.md` (two chats with one title never share a file), else `<id8>.md`. */
+export function uebergabeDateiname(titel: string | null, id8: string): string {
+  const schluessel = uebergabeSchluessel(titel)
+  return schluessel === null ? `${id8}.md` : `${schluessel}-${id8}.md`
+}
+
+/** The key a handover file stands for: its name without `.md` and without the `-<id8>` of its chat. */
+export function uebergabeBasis(datei: string): string {
+  return datei.replace(/\.md$/i, '').replace(/-[0-9a-f]{8}$/i, '')
+}
+
 /**
- * Which handover a chat gets on the new machine. A file named like its tab title is its own, unless another chat
- * holds it (a claim younger than UEBERGABE_BELEGT_MS); without a match the first free file in name order.
- * `belegt` when files exist but none is free for it, `keine` when there are none.
+ * Which handover a chat gets on the new machine. Files whose key (`uebergabeBasis`) is its tab title's are its own:
+ * the first of them that no other chat holds (a claim younger than UEBERGABE_BELEGT_MS); without a match the first free
+ * file in name order. `belegt` when files exist but none is free for it, `keine` when there are none.
  */
 export function uebergabeWaehlen(
   dateien: string[],
@@ -1110,9 +1128,13 @@ export function uebergabeWaehlen(
     const b = belegt[d]
     return !b || b.sitzung === sitzung || jetzt - b.at > UEBERGABE_BELEGT_MS
   }
-  const treffer = schluessel === null ? undefined : dateien.find(d => d.replace(/\.md$/i, '') === schluessel)
-  if (treffer !== undefined) return frei(treffer) ? { datei: treffer, grund: 'titel' } : { datei: null, grund: 'belegt' }
-  const erste = [...dateien].sort().find(frei)
+  const sortiert = [...dateien].sort()
+  const treffer = schluessel === null ? [] : sortiert.filter(d => uebergabeBasis(d) === schluessel)
+  if (treffer.length > 0) {
+    const eigene = treffer.find(frei)
+    return eigene !== undefined ? { datei: eigene, grund: 'titel' } : { datei: null, grund: 'belegt' }
+  }
+  const erste = sortiert.find(frei)
   return erste === undefined ? { datei: null, grund: 'belegt' } : { datei: erste, grund: 'frei' }
 }
 
@@ -1121,6 +1143,15 @@ export function uebergabeBelegen(belegt: UebergabeBeleg, datei: string, sitzung:
   const neu: UebergabeBeleg = {}
   for (const [d, b] of Object.entries(belegt)) if (jetzt - b.at <= UEBERGABE_BELEGT_MS) neu[d] = b
   neu[datei] = { sitzung, at: jetzt }
+  return neu
+}
+
+/** The claims without this chat's own one on `datei`; null when it holds none there (nothing to take back, a foreign claim stays). */
+export function uebergabeBelegtZurueck(belegt: UebergabeBeleg, datei: string, sitzung: string): UebergabeBeleg | null {
+  const b = belegt[datei]
+  if (!b || b.sitzung !== sitzung) return null
+  const neu: UebergabeBeleg = { ...belegt }
+  delete neu[datei]
   return neu
 }
 
@@ -1149,9 +1180,20 @@ export function rolleZeile(rolle: TeamRolle | null): string {
 
 /** The panel role a handover file's head names (`rolleZeile`'s lines); null when it names none. */
 export function uebergabeRolle(text: string): TeamRolle | null {
-  const m = /^[ \t]*Panel-Rolle:[ \t]*(controller|arbeiter|worker)\b[ \t]*(?:[„“"]([^„“”"\r\n]*)[“”"])?/im.exec(text)
+  // tolerant of how a model writes the line: `Panel-Rolle: …` in backticks, bold, a list item or a quote
+  const m = /^[ \t>*`_-]*Panel-Rolle[ \t]*:[ \t*`_]*(controller|arbeiter|worker)\b[ \t]*(?:[„“"]([^„“”"\r\n]*)[“”"])?/im.exec(text.normalize('NFC'))
   if (!m) return null
   const rolle = m[1]?.toLowerCase() === 'controller' ? 'controller' : 'arbeiter'
   const name = m[2]?.trim()
   return { rolle, name: name ? name : null, teamName: null }
+}
+
+/** 8 hex characters that name a chat in its handover file: the session id's own, else a hash of it; null without an id. */
+export function uebergabeId8(id: string): string | null {
+  const hex = id.toLowerCase().replace(/-/g, '')
+  if (/^[0-9a-f]{8}/.test(hex)) return hex.slice(0, 8)
+  if (id.trim() === '') return null
+  let h = 0x811c9dc5
+  for (const c of id) h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0
+  return h.toString(16).padStart(8, '0')
 }

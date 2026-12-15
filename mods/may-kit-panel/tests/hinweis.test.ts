@@ -56,6 +56,10 @@ import {
   uebergabeBelegen,
   uebergabeBelegtAus,
   uebergabeRolle,
+  uebergabeDateiname,
+  uebergabeBasis,
+  uebergabeBelegtZurueck,
+  uebergabeId8,
   rolleZeile,
   rechnerPauseAlt,
   istRechnerBefehl,
@@ -1288,11 +1292,72 @@ test('machine switch: a pause counts as "the person is back" only when it is old
   const jetzt = 100_000_000
   const min = 60_000
   const rechner = (vor: number | null) => ({ an: true, art: 'rechner', seit: vor === null ? null : jetzt - vor * min })
-  expect(rechnerPauseAlt(rechner(14), jetzt)).toBe(false)
-  expect(rechnerPauseAlt(rechner(16), jetzt)).toBe(true)
+  expect(rechnerPauseAlt(rechner(59), jetzt)).toBe(false)
+  expect(rechnerPauseAlt(rechner(61), jetzt)).toBe(true)
   expect(rechnerPauseAlt(rechner(null), jetzt)).toBe(false)
-  expect(rechnerPauseAlt({ an: true, art: 'konto', seit: jetzt - 60 * min }, jetzt)).toBe(false)
-  expect(rechnerPauseAlt({ an: false, art: 'rechner', seit: jetzt - 60 * min }, jetzt)).toBe(false)
+  expect(rechnerPauseAlt({ an: true, art: 'konto', seit: jetzt - 120 * min }, jetzt)).toBe(false)
+  expect(rechnerPauseAlt({ an: false, art: 'rechner', seit: jetzt - 120 * min }, jetzt)).toBe(false)
+})
+
+test('machine switch: the file name carries the chat (key and 8 characters of its id); the key of a file is read back without them', () => {
+  expect(uebergabeDateiname('„4“', 'a1b2c3d4')).toBe('4-a1b2c3d4.md')
+  expect(uebergabeDateiname('Straße: M4', 'a1b2c3d4')).toBe('straße-m4-a1b2c3d4.md')
+  // no title: the id alone; two chats of one title get two files
+  expect(uebergabeDateiname(null, 'a1b2c3d4')).toBe('a1b2c3d4.md')
+  expect(uebergabeDateiname('Review', 'aaaaaaaa')).not.toBe(uebergabeDateiname('Review', 'bbbbbbbb'))
+  expect(uebergabeBasis('4-a1b2c3d4.md')).toBe('4')
+  expect(uebergabeBasis('straße-m4-a1b2c3d4.md')).toBe('straße-m4')
+  expect(uebergabeBasis('4.md')).toBe('4')
+  expect(uebergabeBasis('a1b2c3d4.md')).toBe('a1b2c3d4')
+  // the name never is a Windows device name: the id always follows the key
+  expect(uebergabeDateiname('CON', 'a1b2c3d4')).toBe('con-a1b2c3d4.md')
+  // the id: its own first 8 characters when hex, a stable hash of anything else, none without
+  expect(uebergabeId8('A1B2C3D4-0000-4000-8000-123456789abc')).toBe('a1b2c3d4')
+  expect(uebergabeId8('s-1')).toMatch(/^[0-9a-f]{8}$/)
+  expect(uebergabeId8('s-1')).toBe(uebergabeId8('s-1'))
+  expect(uebergabeId8('s-1')).not.toBe(uebergabeId8('s-2'))
+  expect(uebergabeId8('')).toBeNull()
+})
+
+test('machine switch: a title takes the files of its key; of several the first free one; a decomposed umlaut is the same key', () => {
+  const jetzt = 100_000_000
+  const min = 60_000
+  const dateien = ['review-aaaaaaaa.md', 'review-bbbbbbbb.md', 'review-extra-cccccccc.md', 'x-dddddddd.md']
+  expect(uebergabeWaehlen(dateien, 'review', {}, 's1', jetzt)).toEqual({ datei: 'review-aaaaaaaa.md', grund: 'titel' })
+  // the first is held by another chat: the second one is this chat's
+  const erste = { 'review-aaaaaaaa.md': { sitzung: 's2', at: jetzt - min } }
+  expect(uebergabeWaehlen(dateien, 'review', erste, 's1', jetzt)).toEqual({ datei: 'review-bbbbbbbb.md', grund: 'titel' })
+  // both held: told, and no file of another title instead
+  const beide = { ...erste, 'review-bbbbbbbb.md': { sitzung: 's3', at: jetzt - min } }
+  expect(uebergabeWaehlen(dateien, 'review', beide, 's1', jetzt)).toEqual({ datei: null, grund: 'belegt' })
+  // "review" is not the key of "review-extra"
+  expect(uebergabeWaehlen(['review-extra-cccccccc.md'], 'review', {}, 's1', jetzt)).toEqual({ datei: 'review-extra-cccccccc.md', grund: 'frei' })
+  // an umlaut typed as a base letter and a combining mark is the same key
+  expect(uebergabeSchluessel('Pru\u0308fung')).toBe(uebergabeSchluessel('Prüfung'))
+})
+
+test('machine switch: a claim is taken back only where it is this chat\'s own', () => {
+  const b = { 'a.md': { sitzung: 'x', at: 5 }, 'b.md': { sitzung: 'y', at: 6 } }
+  expect(uebergabeBelegtZurueck(b, 'a.md', 'x')).toEqual({ 'b.md': { sitzung: 'y', at: 6 } })
+  // a foreign claim, or none, stays as it is (null: nothing to write)
+  expect(uebergabeBelegtZurueck(b, 'a.md', 'y')).toBeNull()
+  expect(uebergabeBelegtZurueck(b, 'c.md', 'x')).toBeNull()
+  // the input is not changed
+  expect(Object.keys(b)).toEqual(['a.md', 'b.md'])
+})
+
+test('machine switch: the role line is read as models write it (list item, quote, bold, backticks), names in NFC', () => {
+  const arbeiter = { rolle: 'arbeiter', name: 'M4', teamName: null }
+  expect(uebergabeRolle('- Panel-Rolle: arbeiter „M4“')).toEqual(arbeiter)
+  expect(uebergabeRolle('> Panel-Rolle: arbeiter „M4“')).toEqual(arbeiter)
+  expect(uebergabeRolle('**Panel-Rolle:** arbeiter „M4“')).toEqual(arbeiter)
+  expect(uebergabeRolle('`Panel-Rolle: arbeiter „M4“`')).toEqual(arbeiter)
+  expect(uebergabeRolle('  * `Panel-Rolle: controller`')).toEqual({ rolle: 'controller', name: null, teamName: null })
+  expect(uebergabeRolle('Panel-Rolle: controller**')).toEqual({ rolle: 'controller', name: null, teamName: null })
+  // still only at the start of a line
+  expect(uebergabeRolle('Aufgabe - Panel-Rolle: controller')).toBeNull()
+  // a name typed with a combining mark is the precomposed one
+  expect(uebergabeRolle('Panel-Rolle: arbeiter „Pru\u0308fung“')?.name).toBe('Prüfung')
 })
 
 test('machine switch: the role line of a handover file, written and read', () => {
@@ -1318,6 +1383,9 @@ test('machine switch: the order names the file and the role, and is recognised b
   expect(istRechnerBefehl(EN.rechnerBefehl('x.md', ''))).toBe(true)
   expect(istRechnerBefehl(DE.kontoBefehl)).toBe(false)
   expect(DE.rechnerWeiter('.claude/uebergabe/4.md', '4')).toContain('.claude/uebergabe/4.md')
+  // the stand has to have arrived: fetch first, then the status against origin
+  expect(DE.rechnerWeiter('x.md', '4')).toMatch(/git fetch.*git status -sb/)
+  expect(EN.rechnerWeiter('x.md', '4')).toMatch(/git fetch.*git status -sb/)
 })
 
 test('textDerRunde: alle Texte des Turns, nicht der vorherigen Runde, Tool-Ergebnisse stören nicht', () => {
