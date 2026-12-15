@@ -1,0 +1,639 @@
+/**
+ * Core of chrome-geteilt.mjs: closes the tabs of a session when it ends and lets only one session at a
+ * time measure (trace, screencast, lighthouse, resize) in the shared Chrome.
+ *
+ * Everything here is free of side effects on import, so node --test can load it. The wrapper
+ * chrome-geteilt.mjs wires it to the real process (stdin, stdout, the chrome-devtools-mcp child).
+ *
+ * State, per machine, in the folder `ordner` (default ~/.claude/tools):
+ *   chrome-geteilt.lock            short lock around new_page: "<pid> <ms>"
+ *   chrome-geteilt-fokus.lock      measurement lock: JSON {pid, seit, werkzeug}
+ *   chrome-geteilt-tabs/<pid>.json tabs a session opened: {pid, port, ziele}
+ *
+ * Rules that must hold (plan docs/plans/2026-12-15-chrome-geteilt.md, Teil 2):
+ *   - stdout carries only whole JSON-RPC lines.
+ *   - Only tabs that the diff under the lock attributes to this session are closed; ambiguous = none.
+ *   - The last page is never closed (Chrome would quit), Chrome is never ended.
+ *   - Every lock ages out and checks the PID of its holder: nobody blocks forever.
+ *   - An error in this logic must never break the MCP stream: forward the line unchanged.
+ *
+ * Write to stderr only (or the log function): stdout belongs to the MCP protocol.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
+
+const HTTP_MS = 2000;
+const FOKUS_ALT_MS = 30 * 60 * 1000;
+const NEU_ABLAUF_MS = 120 * 1000;
+const FOKUS_ABLAUF_MS = 15 * 60 * 1000;
+const ALT_REGISTER_MS = 7 * 24 * 3600 * 1000;
+
+/** Tools that need the whole browser: value = the tool that ends the measurement (null = just the call). */
+const FOKUS_WERKZEUGE = {
+  // autoStop defaults to true in chrome-devtools-mcp 1.12.0: only an explicit false keeps the trace running.
+  performance_start_trace: (args) => (args?.autoStop === false ? "performance_stop_trace" : null),
+  screencast_start: () => "screencast_stop",
+  lighthouse_audit: () => null,
+  resize_page: () => null,
+};
+const STOPP_WERKZEUGE = new Set(["performance_stop_trace", "screencast_stop"]);
+
+/** The three files of the state folder. */
+export function dateien(ordner) {
+  return {
+    sperre: path.join(ordner, "chrome-geteilt.lock"),
+    fokus: path.join(ordner, "chrome-geteilt-fokus.lock"),
+    tabs: path.join(ordner, "chrome-geteilt-tabs"),
+  };
+}
+
+const pause = (ms, abloesen = false) =>
+  new Promise((r) => {
+    const t = setTimeout(r, ms);
+    if (abloesen) t.unref();
+  });
+
+/**
+ * Splits a byte stream into lines at "\n". Returns `(chunk) => void`. A multibyte character cut by a chunk
+ * border stays whole (StringDecoder). The text of a chunk is searched once, so a 5 MB line costs no more
+ * than its length. `beiFehler(e)` gets an exception of `beiZeile`; the other lines still arrive.
+ */
+export function zeilenTeiler(beiZeile, beiFehler = () => {}) {
+  const decoder = new StringDecoder("utf8");
+  let rest = "";
+  return (chunk) => {
+    const text = typeof chunk === "string" ? chunk : decoder.write(chunk);
+    let von = 0;
+    for (let i = text.indexOf("\n", von); i >= 0; i = text.indexOf("\n", von)) {
+      const zeile = rest + text.slice(von, i);
+      rest = "";
+      von = i + 1;
+      try {
+        beiZeile(zeile);
+      } catch (e) {
+        beiFehler(e);
+      }
+    }
+    rest += text.slice(von);
+  };
+}
+
+async function anfrage(port, pfad, methode = "GET") {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}${pfad}`, { method: methode, signal: AbortSignal.timeout(HTTP_MS) });
+    await res.arrayBuffer().catch(() => {});
+    return { ok: res.ok, status: res.status };
+  } catch {
+    return null;
+  }
+}
+
+/** The page targets of the Chrome on `port`; `null` if it does not answer. */
+export async function holeSeiten(port) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(HTTP_MS) });
+    if (!res.ok) return null;
+    const liste = await res.json();
+    if (!Array.isArray(liste)) return null;
+    return liste.filter((p) => p && p.type === "page" && typeof p.id === "string");
+  } catch {
+    return null;
+  }
+}
+
+function ursprungPfad(url) {
+  try {
+    const u = new URL(url);
+    return u.origin + u.pathname;
+  } catch {
+    return String(url);
+  }
+}
+
+/**
+ * The tab ids this session opened: the pages in `nachher` whose id is not in `vorher`. Exactly one → it.
+ * Several → only the one that has the url (or origin + path) that was asked for. Anything else → [] — a tab
+ * that cannot be attributed is never closed.
+ */
+export function neueTabs(vorher, nachher, url) {
+  if (!Array.isArray(vorher) || !Array.isArray(nachher)) return [];
+  const alt = new Set(vorher.map((p) => p.id));
+  const neu = nachher.filter((p) => !alt.has(p.id));
+  if (neu.length === 1) return [neu[0].id];
+  if (neu.length === 0 || typeof url !== "string" || !url) return [];
+  const gleich = neu.filter((p) => p.url === url || ursprungPfad(p.url) === ursprungPfad(url));
+  return gleich.length === 1 ? [gleich[0].id] : [];
+}
+
+/**
+ * Closes the tabs `ids` that are still open. Before the last page would go, one about:blank is opened:
+ * Chrome ends with its last window. Errors and 404 (already closed) are ignored. Returns the closed ids.
+ */
+export async function schliesseTabs(port, ids) {
+  if (!Array.isArray(ids) || ids.length === 0) return [];
+  const seiten = await holeSeiten(port);
+  if (!seiten) return [];
+  const offen = new Set(seiten.map((p) => p.id));
+  const zu = [...new Set(ids)].filter((id) => offen.has(id));
+  if (zu.length === 0) return [];
+  if (seiten.length - zu.length < 1) {
+    const neu = await anfrage(port, "/json/new?about:blank", "PUT");
+    // Without a replacement page nothing is closed: better a tab too many than Chrome gone.
+    if (!neu || !neu.ok) return [];
+  }
+  const geschlossen = [];
+  for (const id of zu) {
+    const antwort = await anfrage(port, `/json/close/${encodeURIComponent(id)}`);
+    if (antwort && antwort.ok) geschlossen.push(id);
+  }
+  return geschlossen;
+}
+
+/** Is the process alive? EPERM means it exists but belongs to someone else. */
+export function istLebendig(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+}
+
+function liesSperre(datei) {
+  try {
+    const roh = fs.readFileSync(datei, "utf8");
+    const m = /^(\d+) (\d+)/.exec(roh);
+    return { roh, pid: m ? Number(m[1]) : null, ms: m ? Number(m[2]) : null };
+  } catch {
+    return null;
+  }
+}
+
+/** Removes a lock whose holder is dead or too old; true if the lock is gone (removed or never there). */
+function raeumeAlteSperre(datei, altMs) {
+  const stand = liesSperre(datei);
+  if (!stand) return true;
+  let alt;
+  if (stand.pid !== null) {
+    alt = !istLebendig(stand.pid) || Date.now() - stand.ms > altMs;
+  } else {
+    // Empty or foreign content: the writer may be in between, so only age decides.
+    try {
+      alt = Date.now() - fs.statSync(datei).mtimeMs > altMs;
+    } catch {
+      return true;
+    }
+  }
+  if (!alt) return false;
+  // Check again right before removing: another waiter may have replaced the lock in the meantime.
+  if (liesSperre(datei)?.roh !== stand.roh) return false;
+  try {
+    fs.unlinkSync(datei);
+  } catch (e) {
+    return e.code === "ENOENT";
+  }
+  return true;
+}
+
+/**
+ * Takes the lock file `datei` (created with "wx"), waits up to `warteMs`. Returns a release function, or
+ * `null` after the time limit or if the file cannot be created at all: then go on without the lock.
+ * The release removes the file only if it still holds our own content.
+ */
+export async function nimmSperre(datei, { warteMs = 60000, altMs = 120000, takt = 100, pid = process.pid } = {}) {
+  try {
+    fs.mkdirSync(path.dirname(datei), { recursive: true });
+  } catch {
+    /* the open below reports it */
+  }
+  const inhalt = `${pid} ${Date.now()}`;
+  const ende = Date.now() + warteMs;
+  for (;;) {
+    try {
+      const fd = fs.openSync(datei, "wx");
+      try {
+        fs.writeSync(fd, inhalt);
+      } finally {
+        fs.closeSync(fd);
+      }
+      return () => {
+        try {
+          if (fs.readFileSync(datei, "utf8") === inhalt) fs.unlinkSync(datei);
+        } catch {
+          /* already gone */
+        }
+      };
+    } catch (e) {
+      if (e.code !== "EEXIST") return null;
+    }
+    if (raeumeAlteSperre(datei, altMs)) continue;
+    if (Date.now() >= ende) return null;
+    await pause(takt);
+  }
+}
+
+/** Writes the tabs of session `pid` (all of them, replacing the file), atomically. */
+export function registriere(ordner, port, ids, pid = process.pid) {
+  const ziel = path.join(dateien(ordner).tabs, `${pid}.json`);
+  fs.mkdirSync(path.dirname(ziel), { recursive: true });
+  const tmp = `${ziel}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ pid, port, ziele: [...ids] }));
+  fs.renameSync(tmp, ziel);
+}
+
+/** Removes the register file of session `pid`. */
+export function vergiss(ordner, pid = process.pid) {
+  try {
+    fs.unlinkSync(path.join(dateien(ordner).tabs, `${pid}.json`));
+  } catch {
+    /* none */
+  }
+}
+
+/**
+ * Closes the tabs of sessions that died without cleaning up (killed, crashed) and deletes their register
+ * files. Living sessions and our own stay. A file whose Chrome does not answer stays for a week, in case
+ * Chrome is only busy. Returns the pids that were cleaned.
+ */
+export async function aufraeumen(ordner, port, eigenePid = process.pid) {
+  const ordnerTabs = dateien(ordner).tabs;
+  let namen;
+  try {
+    namen = fs.readdirSync(ordnerTabs).filter((n) => /^\d+\.json$/.test(n));
+  } catch {
+    return [];
+  }
+  const bereinigt = [];
+  for (const name of namen) {
+    const datei = path.join(ordnerTabs, name);
+    let eintrag;
+    try {
+      eintrag = JSON.parse(fs.readFileSync(datei, "utf8"));
+    } catch {
+      continue;
+    }
+    if (!eintrag || !Number.isInteger(eintrag.pid) || eintrag.pid === eigenePid || istLebendig(eintrag.pid)) continue;
+    const ziel = Number.isInteger(eintrag.port) ? eintrag.port : port;
+    const seiten = await holeSeiten(ziel);
+    if (seiten === null) {
+      let alt = false;
+      try {
+        alt = Date.now() - fs.statSync(datei).mtimeMs > ALT_REGISTER_MS;
+      } catch {
+        /* gone */
+      }
+      if (!alt) continue;
+    } else {
+      await schliesseTabs(ziel, Array.isArray(eintrag.ziele) ? eintrag.ziele : []);
+    }
+    try {
+      fs.unlinkSync(datei);
+    } catch {
+      /* gone */
+    }
+    bereinigt.push(eintrag.pid);
+  }
+  return bereinigt;
+}
+
+function liesFokus(datei) {
+  try {
+    const d = JSON.parse(fs.readFileSync(datei, "utf8"));
+    if (d && Number.isInteger(d.pid) && typeof d.seit === "number") return d;
+  } catch {
+    /* none or garbage */
+  }
+  return null;
+}
+
+/** "frei" | "eigen" | {fremd: {werkzeug, seit}}. A lock of a dead process or older than 30 min counts as free. */
+export function fokusPruefen(datei, { pid = process.pid, jetzt = Date.now(), altMs = FOKUS_ALT_MS } = {}) {
+  const d = liesFokus(datei);
+  if (!d) return "frei";
+  if (d.pid === pid) return "eigen";
+  if (!istLebendig(d.pid) || jetzt - d.seit > altMs) return "frei";
+  return { fremd: { werkzeug: d.werkzeug, seit: d.seit } };
+}
+
+/** Creates `datei` with `inhalt` only if it does not exist, and never visible half-written (tmp + link). */
+function exklusivSchreiben(datei, inhalt) {
+  const tmp = `${datei}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(datei), { recursive: true });
+    fs.writeFileSync(tmp, inhalt);
+    try {
+      fs.linkSync(tmp, datei);
+      return true;
+    } catch (e) {
+      if (e.code === "EEXIST") return false;
+      // A file system without hard links: the plain exclusive create (the window of a half-read file is tiny).
+      try {
+        fs.writeFileSync(datei, inhalt, { flag: "wx" });
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  } catch {
+    return false;
+  } finally {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      /* gone */
+    }
+  }
+}
+
+/**
+ * Takes the measurement lock. `true` if it is ours now (or was), else `{fremd: {werkzeug, seit}}`. The
+ * check and the creation are one step: two sessions cannot both get it.
+ */
+export function fokusNehmen(datei, werkzeug, { pid = process.pid, jetzt = Date.now(), altMs = FOKUS_ALT_MS } = {}) {
+  for (let versuch = 0; versuch < 3; versuch++) {
+    const stand = fokusPruefen(datei, { pid, jetzt, altMs });
+    if (stand === "eigen") return true;
+    if (typeof stand === "object") return stand;
+    // Free: a leftover of a dead or old session may still be lying there.
+    let roh = null;
+    try {
+      roh = fs.readFileSync(datei, "utf8");
+    } catch {
+      /* nothing there */
+    }
+    if (roh !== null) {
+      try {
+        if (fs.readFileSync(datei, "utf8") === roh) fs.unlinkSync(datei);
+      } catch {
+        /* someone was faster */
+      }
+    }
+    if (exklusivSchreiben(datei, JSON.stringify({ pid, seit: jetzt, werkzeug }))) return true;
+  }
+  const d = liesFokus(datei);
+  return { fremd: { werkzeug: d?.werkzeug ?? "unbekannt", seit: d?.seit ?? jetzt } };
+}
+
+/** Gives the measurement lock back; a lock that belongs to someone else stays. */
+export function fokusAbgeben(datei, pid = process.pid) {
+  const d = liesFokus(datei);
+  if (!d || d.pid !== pid) return;
+  try {
+    fs.unlinkSync(datei);
+  } catch {
+    /* gone */
+  }
+}
+
+function belegtText(fremd) {
+  const uhr = new Date(fremd.seit).toTimeString().slice(0, 5);
+  return (
+    `Browser belegt: Eine andere Session misst gerade (${fremd.werkzeug} seit ${uhr}). ` +
+    "Später erneut versuchen, oder ohne Messung weiterarbeiten."
+  );
+}
+
+/**
+ * The proxy between the MCP client (`ein`/`aus`: Claude Code's stdin and stdout) and chrome-devtools-mcp
+ * (`kind`: the spawned child with stdin and stdout pipes). Lines go through unchanged, except:
+ *   - `new_page`: taken under a lock, with a before and after list of the pages, to find out which tab is ours;
+ *   - a measurement tool while another session measures: answered here with "Browser belegt", not forwarded.
+ * When the session ends (stdin closed, child gone, signal, parent dead) the own tabs are closed.
+ *
+ * Options: `kind`, `ein`, `aus`, `port`, `ordner`; `pid` (for tests), `beiEnde(code)` (default process.exit),
+ * `protokoll(text)`, `fehler(text)` (stderr), `signale`/`wachhund` (false in tests inside one process),
+ * `elternPid`. Returns `beenden(grund, code)`, which runs once.
+ */
+export function starteProxy({
+  kind,
+  ein,
+  aus,
+  port,
+  ordner,
+  pid = process.pid,
+  beiEnde = (code) => process.exit(code),
+  protokoll = () => {},
+  fehler = (text) => process.stderr.write(`chrome-geteilt: ${text}\n`),
+  signale = true,
+  wachhund = true,
+  elternPid = process.ppid,
+}) {
+  const d = dateien(ordner);
+  /** key(id) → {art: "neu"|"fokus"|"stopp", ...}; only requests that need work after the answer. */
+  const wartend = new Map();
+  const eigene = [];
+  /** Stop tools we wait for before the measurement lock goes back. */
+  const gehalten = new Set();
+  const nachArbeit = new Set();
+  let kette = Promise.resolve();
+  let beendet = null;
+  let kindFertig = false;
+  let wartetAufDrain = false;
+  let wachTakt = null;
+  const kindExit = new Promise((r) => kind.once("exit", r));
+
+  const key = (id) => JSON.stringify(id);
+  const meldeFehler = (e, wo) => fehler(`${wo}: ${e?.message ?? e}`);
+
+  function schreibe(zeile) {
+    try {
+      if (!aus.write(zeile + "\n") && !wartetAufDrain) {
+        wartetAufDrain = true;
+        kind.stdout.pause();
+        aus.once("drain", () => {
+          wartetAufDrain = false;
+          kind.stdout.resume();
+        });
+      }
+    } catch (e) {
+      meldeFehler(e, "stdout");
+    }
+  }
+
+  function fokusLoesen() {
+    if (gehalten.size === 0) fokusAbgeben(d.fokus, pid);
+  }
+
+  // Client → server -----------------------------------------------------------------------------------
+
+  async function behandleAnfrage(zeile) {
+    let freigabe = null;
+    try {
+      const msg = JSON.parse(zeile);
+      if (msg && !Array.isArray(msg) && msg.method === "tools/call" && msg.id !== undefined && msg.id !== null) {
+        const name = msg.params?.name;
+        const args = msg.params?.arguments;
+        if (name === "new_page") {
+          freigabe = (await nimmSperre(d.sperre, { pid })) ?? (() => {});
+          const vorher = await holeSeiten(port);
+          wartend.set(key(msg.id), { art: "neu", url: args?.url, vorher, freigabe, seit: Date.now() });
+          freigabe = null;
+        } else if (Object.hasOwn(FOKUS_WERKZEUGE, name)) {
+          const stand = fokusNehmen(d.fokus, name, { pid });
+          if (stand !== true) {
+            protokoll(`belegt: ${name} (${stand.fremd.werkzeug})`);
+            schreibe(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { content: [{ type: "text", text: belegtText(stand.fremd) }], isError: true },
+              }),
+            );
+            return;
+          }
+          wartend.set(key(msg.id), { art: "fokus", halten: FOKUS_WERKZEUGE[name](args), seit: Date.now() });
+        } else if (STOPP_WERKZEUGE.has(name)) {
+          wartend.set(key(msg.id), { art: "stopp", name, seit: Date.now() });
+        }
+      }
+    } catch (e) {
+      // Not JSON, a batch, or our own logic failed: forward the line as it is.
+      if (freigabe) freigabe();
+      if (!(e instanceof SyntaxError)) meldeFehler(e, "Anfrage");
+    }
+    if (beendet) return;
+    try {
+      kind.stdin.write(zeile + "\n");
+    } catch (e) {
+      meldeFehler(e, "Kind-stdin");
+    }
+  }
+
+  const vomClient = zeilenTeiler(
+    (zeile) => {
+      kette = kette.then(() => behandleAnfrage(zeile)).catch((e) => meldeFehler(e, "Kette"));
+    },
+    (e) => meldeFehler(e, "stdin"),
+  );
+
+  // Server → client -----------------------------------------------------------------------------------
+
+  async function nachAntwort(eintrag, antwort) {
+    const misslungen = antwort.error !== undefined || antwort.result?.isError === true;
+    if (eintrag.art === "neu") {
+      try {
+        const nachher = await holeSeiten(port);
+        const ids = neueTabs(eintrag.vorher, nachher, eintrag.url).filter((id) => !eigene.includes(id));
+        if (ids.length) {
+          eigene.push(...ids);
+          registriere(ordner, port, eigene, pid);
+          protokoll(`tab: ${ids.join(",")}`);
+        }
+      } finally {
+        eintrag.freigabe();
+      }
+    } else if (eintrag.art === "fokus") {
+      if (eintrag.halten && !misslungen) gehalten.add(eintrag.halten);
+      fokusLoesen();
+    } else if (eintrag.art === "stopp") {
+      gehalten.delete(eintrag.name);
+      fokusLoesen();
+    }
+  }
+
+  const vomKind = zeilenTeiler(
+    (zeile) => {
+      schreibe(zeile);
+      if (wartend.size === 0) return;
+      const antwort = JSON.parse(zeile);
+      if (!antwort || Array.isArray(antwort) || antwort.method !== undefined) return;
+      if (!("result" in antwort) && !("error" in antwort)) return;
+      const eintrag = wartend.get(key(antwort.id));
+      if (!eintrag) return;
+      wartend.delete(key(antwort.id));
+      const arbeit = nachAntwort(eintrag, antwort).catch((e) => meldeFehler(e, "Antwort"));
+      nachArbeit.add(arbeit);
+      arbeit.finally(() => nachArbeit.delete(arbeit));
+    },
+    (e) => {
+      if (!(e instanceof SyntaxError)) meldeFehler(e, "Server-Zeile");
+    },
+  );
+
+  // Cancelled or never answered requests must not hold a lock for good.
+  const aufraeumTakt = setInterval(() => {
+    const jetzt = Date.now();
+    for (const [k, eintrag] of wartend) {
+      const grenze = eintrag.art === "fokus" ? FOKUS_ABLAUF_MS : NEU_ABLAUF_MS;
+      if (jetzt - eintrag.seit < grenze) continue;
+      wartend.delete(k);
+      if (eintrag.art === "neu") eintrag.freigabe();
+      else if (eintrag.art === "fokus") fokusLoesen();
+      protokoll(`verworfen: ${eintrag.art}`);
+    }
+  }, 10000);
+  aufraeumTakt.unref();
+
+  // End -----------------------------------------------------------------------------------------------
+
+  function beenden(grund, code = 0) {
+    if (beendet) return beendet;
+    beendet = (async () => {
+      protokoll(`ende: ${grund}`);
+      clearInterval(aufraeumTakt);
+      if (wachTakt) clearInterval(wachTakt);
+      try {
+        fokusAbgeben(d.fokus, pid);
+      } catch (e) {
+        meldeFehler(e, "Fokus");
+      }
+      // Registering a tab that came just now: wait a moment for it.
+      await Promise.race([Promise.allSettled([...nachArbeit]), pause(1000, true)]);
+      const kindStoppen = async () => {
+        if (kindFertig) return;
+        try {
+          kind.stdin.end();
+        } catch {
+          /* closed */
+        }
+        await Promise.race([kindExit, pause(3000, true)]);
+        if (!kindFertig) {
+          try {
+            kind.kill();
+          } catch {
+            /* gone */
+          }
+        }
+      };
+      const tabsSchliessen = async () => {
+        try {
+          const zu = await Promise.race([schliesseTabs(port, eigene), pause(5000, true).then(() => [])]);
+          if (zu.length) protokoll(`geschlossen: ${zu.join(",")}`);
+        } catch (e) {
+          meldeFehler(e, "Tabs");
+        }
+      };
+      await Promise.all([kindStoppen(), tabsSchliessen()]);
+      vergiss(ordner, pid);
+      beiEnde(code);
+    })();
+    return beendet;
+  }
+
+  ein.on("data", vomClient);
+  ein.on("end", () => beenden("stdin-ende"));
+  ein.on("close", () => beenden("stdin-zu"));
+  ein.on("error", () => beenden("stdin-fehler"));
+  aus.on("error", () => beenden("stdout-fehler"));
+  kind.stdout.on("data", vomKind);
+  kind.stdin.on("error", () => {});
+  kind.on("exit", (code) => {
+    kindFertig = true;
+    beenden("kind-ende", code ?? 0);
+  });
+  if (signale) {
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"]) {
+      process.on(signal, () => beenden(`signal-${signal}`));
+    }
+  }
+  // A parent that is gone without closing the pipe (killed): the watchdog notices.
+  if (wachhund && Number.isInteger(elternPid) && elternPid > 1) {
+    wachTakt = setInterval(() => {
+      if (!istLebendig(elternPid)) beenden("eltern-tot");
+    }, 5000);
+    wachTakt.unref();
+  }
+  return beenden;
+}

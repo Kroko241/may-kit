@@ -241,6 +241,7 @@ REVIEW RECOMMENDATION
 
 Applies where the MCP server `chrome-devtools` (user scope) runs `chrome-geteilt.mjs`; set up with `install.ps1 -Chrome` (may-kit `tools/`). It hangs on **one** Chrome that all sessions share: port 9333, profile `~/.cache/chrome-devtools-mcp/chrome-profile`, logged in there, one profile per machine.
 
-- Open a **tab of your own** with `new_page` and work only in it; never select, operate or close foreign tabs (`list_pages` shows them all). Close your tab at the end with `close_page`.
+- Open a **tab of your own** with `new_page` and work only in it; never select, operate or close foreign tabs (`list_pages` shows them all). Close your tab at the end with `close_page`; one you forget closes itself when the session ends (the MCP process ends: chat or window closed; `/clear` and `/compact` keep the tabs). Tabs that a click opened (`target=_blank`) are not yours to the proxy and stay open.
+- Measuring (`performance_start_trace`, `screencast_start`, `lighthouse_audit`, `resize_page`) needs the whole browser: while another session measures, the call is answered with "Browser belegt" and not run. Try again later or go on without the measurement. A trace with `autoStop: false` and a screencast hold the lock until `performance_stop_trace` / `screencast_stop`; always end them.
 - Don't log out or switch accounts; the login belongs to all sessions.
 - If Chrome doesn't answer, usually another Chrome with the same profile but no debug port is still running — ask the user to close it, don't kill it.

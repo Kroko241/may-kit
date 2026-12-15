@@ -281,3 +281,15 @@ Opus/high, keine Critical/High. Behoben in der Folge von 9befe76 (Trockenlauf im
 - 2026-12-15: Teil 2 ausgeplant (Arbeiter „3“, Opus): Schließen beim Session-Ende (Controller), Messsperre im Proxy
   statt in `may-kit-sperren` (Entscheidung 2). Branch `chrome-teil2`. Nächster Schritt: Umsetzung auf Sonnet high,
   danach Opus-Review.
+- 2026-12-16: Teil 2 umgesetzt (Arbeiter „3“, Sonnet high), Branch `chrome-teil2`. `node --test tools/tests`: 37 von 37
+  grün, dreimal hintereinander. Handtest mit eigenem Chrome auf Port 9444, Temp-Profil und Temp-Zustandsordner (Chrome
+  9333 nicht berührt): `claude -p` öffnet per `new_page` einen Tab und endet; das Log zeigt `tab: …`, dann
+  `ende: stdin-ende`, `geschlossen: …`; danach steht nur noch `about:blank` im Chrome, der Registerordner ist leer.
+  Abweichungen vom Plan: (1) `fokusNehmen` prüft und nimmt in einem Schritt (tmp + `link`, nie halb sichtbar), damit
+  zwei Sitzungen sie nicht beide bekommen; `fokusPruefen` bleibt für die reine Abfrage. (2) `aufraeumen()` läuft im
+  Hintergrund nach dem Start des Proxys, damit ein langsames Chrome den MCP-Start nicht aufhält. (3) Die Sperre hält
+  bei `performance_stop_trace` und `screencast_stop` nur, wenn diese Sitzung sie hält; Fehlantworten von `*_start`
+  geben die Sperre sofort zurück. (4) Fällt das Laden des Kerns aus, startet der Wrapper ohne Proxy (wie
+  `CHROME_GETEILT_PROXY=aus`). (5) Eine Registerdatei, deren Chrome nicht antwortet, bleibt eine Woche liegen statt
+  sofort gelöscht zu werden. Nicht geprüft: `claude mcp list` nach dem Merge, ein Lauf auf dem Laptop. Nächster Schritt:
+  Opus-Review (Nebenläufigkeit, Proxy), dann Merge durch den Controller.
