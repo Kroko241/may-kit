@@ -114,13 +114,15 @@ function ursprungPfad(url) {
 /**
  * The tab ids this session opened: the pages in `nachher` whose id is not in `vorher`. Exactly one → it.
  * Several → only the one that has the url (or origin + path) that was asked for. Anything else → [] — a tab
- * that cannot be attributed is never closed.
+ * that cannot be attributed is never closed. `streng`: a lone new tab counts only with the asked-for url too.
  */
-export function neueTabs(vorher, nachher, url) {
+export function neueTabs(vorher, nachher, url, { streng = false } = {}) {
   if (!Array.isArray(vorher) || !Array.isArray(nachher)) return [];
   const alt = new Set(vorher.map((p) => p.id));
   const neu = nachher.filter((p) => !alt.has(p.id));
-  if (neu.length === 1) return [neu[0].id];
+  // streng: the call failed or ran without the lock, so a lone new tab may be a foreign popup. Then only
+  // a tab with the url that was asked for counts.
+  if (!streng && neu.length === 1) return [neu[0].id];
   if (neu.length === 0 || typeof url !== "string" || !url) return [];
   const gleich = neu.filter((p) => p.url === url || ursprungPfad(p.url) === ursprungPfad(url));
   return gleich.length === 1 ? [gleich[0].id] : [];
@@ -129,9 +131,20 @@ export function neueTabs(vorher, nachher, url) {
 /**
  * Closes the tabs `ids` that are still open. Before the last page would go, one about:blank is opened:
  * Chrome ends with its last window. Errors and 404 (already closed) are ignored. Returns the closed ids.
+ * With `sperre` (the lock file of new_page) the check and the closing run under that lock: two sessions
+ * that end at the same moment must not both see "two pages left" and both close one.
  */
-export async function schliesseTabs(port, ids) {
+export async function schliesseTabs(port, ids, { sperre = null, pid = process.pid } = {}) {
   if (!Array.isArray(ids) || ids.length === 0) return [];
+  const freigabe = sperre ? await nimmSperre(sperre, { warteMs: 3000, pid }) : null;
+  try {
+    return await schliesseUnterSperre(port, ids);
+  } finally {
+    if (freigabe) freigabe();
+  }
+}
+
+async function schliesseUnterSperre(port, ids) {
   const seiten = await holeSeiten(port);
   if (!seiten) return [];
   const offen = new Set(seiten.map((p) => p.id));
@@ -187,14 +200,41 @@ function raeumeAlteSperre(datei, altMs) {
     }
   }
   if (!alt) return false;
-  // Check again right before removing: another waiter may have replaced the lock in the meantime.
-  if (liesSperre(datei)?.roh !== stand.roh) return false;
+  return entferneVeraltet(datei, stand.roh);
+}
+
+/**
+ * Removes `datei` only if it still holds `roh`. The file is first moved to a name of our own (atomic, so only
+ * one of several waiters gets it) and looked at there: if it turns out to be somebody's fresh lock, it goes
+ * back. Returns true if the stale file is gone.
+ */
+function entferneVeraltet(datei, roh) {
+  const weg = `${datei}.alt-${process.pid}-${Math.random().toString(36).slice(2)}`;
   try {
-    fs.unlinkSync(datei);
+    fs.renameSync(datei, weg);
   } catch (e) {
     return e.code === "ENOENT";
   }
-  return true;
+  let gleich = false;
+  try {
+    gleich = fs.readFileSync(weg, "utf8") === roh;
+    if (!gleich) {
+      try {
+        fs.linkSync(weg, datei);
+      } catch {
+        /* a newer lock is there already: this one is lost, its owner will notice at the release */
+      }
+    }
+  } catch {
+    /* gone */
+  } finally {
+    try {
+      fs.unlinkSync(weg);
+    } catch {
+      /* gone */
+    }
+  }
+  return gleich;
 }
 
 /**
@@ -286,7 +326,10 @@ export async function aufraeumen(ordner, port, eigenePid = process.pid) {
       }
       if (!alt) continue;
     } else {
-      await schliesseTabs(ziel, Array.isArray(eintrag.ziele) ? eintrag.ziele : []);
+      await schliesseTabs(ziel, Array.isArray(eintrag.ziele) ? eintrag.ziele : [], {
+        sperre: dateien(ordner).sperre,
+        pid: eigenePid,
+      });
     }
     try {
       fs.unlinkSync(datei);
@@ -363,13 +406,7 @@ export function fokusNehmen(datei, werkzeug, { pid = process.pid, jetzt = Date.n
     } catch {
       /* nothing there */
     }
-    if (roh !== null) {
-      try {
-        if (fs.readFileSync(datei, "utf8") === roh) fs.unlinkSync(datei);
-      } catch {
-        /* someone was faster */
-      }
-    }
+    if (roh !== null) entferneVeraltet(datei, roh);
     if (exklusivSchreiben(datei, JSON.stringify({ pid, seit: jetzt, werkzeug }))) return true;
   }
   const d = liesFokus(datei);
@@ -452,8 +489,11 @@ export function starteProxy({
     }
   }
 
+  /** Gives the measurement lock back once nothing of ours measures any more: no held pair, no call under way. */
   function fokusLoesen() {
-    if (gehalten.size === 0) fokusAbgeben(d.fokus, pid);
+    if (gehalten.size > 0) return;
+    for (const eintrag of wartend.values()) if (eintrag.art === "fokus") return;
+    fokusAbgeben(d.fokus, pid);
   }
 
   // Client → server -----------------------------------------------------------------------------------
@@ -466,9 +506,17 @@ export function starteProxy({
         const name = msg.params?.name;
         const args = msg.params?.arguments;
         if (name === "new_page") {
-          freigabe = (await nimmSperre(d.sperre, { pid })) ?? (() => {});
+          const genommen = await nimmSperre(d.sperre, { pid });
+          freigabe = genommen ?? (() => {});
           const vorher = await holeSeiten(port);
-          wartend.set(key(msg.id), { art: "neu", url: args?.url, vorher, freigabe, seit: Date.now() });
+          wartend.set(key(msg.id), {
+            art: "neu",
+            url: args?.url,
+            vorher,
+            freigabe,
+            gesperrt: genommen !== null,
+            seit: Date.now(),
+          });
           freigabe = null;
         } else if (Object.hasOwn(FOKUS_WERKZEUGE, name)) {
           const stand = fokusNehmen(d.fokus, name, { pid });
@@ -515,7 +563,10 @@ export function starteProxy({
     if (eintrag.art === "neu") {
       try {
         const nachher = await holeSeiten(port);
-        const ids = neueTabs(eintrag.vorher, nachher, eintrag.url).filter((id) => !eigene.includes(id));
+        // A failed call or one without the lock: a lone new tab may be a foreign popup, so be strict.
+        const ids = neueTabs(eintrag.vorher, nachher, eintrag.url, { streng: misslungen || !eintrag.gesperrt }).filter(
+          (id) => !eigene.includes(id),
+        );
         if (ids.length) {
           eigene.push(...ids);
           registriere(ordner, port, eigene, pid);
@@ -581,6 +632,9 @@ export function starteProxy({
       }
       // Registering a tab that came just now: wait a moment for it.
       await Promise.race([Promise.allSettled([...nachArbeit]), pause(1000, true)]);
+      // A new_page still under way leaves its lock behind otherwise (its tab can no longer be attributed).
+      for (const eintrag of wartend.values()) if (eintrag.art === "neu") eintrag.freigabe();
+      wartend.clear();
       const kindStoppen = async () => {
         if (kindFertig) return;
         try {
@@ -599,7 +653,10 @@ export function starteProxy({
       };
       const tabsSchliessen = async () => {
         try {
-          const zu = await Promise.race([schliesseTabs(port, eigene), pause(5000, true).then(() => [])]);
+          const zu = await Promise.race([
+            schliesseTabs(port, eigene, { sperre: d.sperre, pid }),
+            pause(5000, true).then(() => []),
+          ]);
           if (zu.length) protokoll(`geschlossen: ${zu.join(",")}`);
         } catch (e) {
           meldeFehler(e, "Tabs");
@@ -607,6 +664,15 @@ export function starteProxy({
       };
       await Promise.all([kindStoppen(), tabsSchliessen()]);
       vergiss(ordner, pid);
+      // Let what is already written to stdout leave before the process may exit.
+      await new Promise((r) => {
+        try {
+          aus.write("", r);
+        } catch {
+          r();
+        }
+        pause(500, true).then(r);
+      });
       beiEnde(code);
     })();
     return beendet;
@@ -619,9 +685,16 @@ export function starteProxy({
   aus.on("error", () => beenden("stdout-fehler"));
   kind.stdout.on("data", vomKind);
   kind.stdin.on("error", () => {});
+  let stdoutEnde = false;
+  kind.stdout.on("end", () => {
+    stdoutEnde = true;
+  });
   kind.on("exit", (code) => {
     kindFertig = true;
-    beenden("kind-ende", code ?? 0);
+    // "exit" can come before the last lines on the pipe: give them a moment (the pipe may stay open if a
+    // grandchild holds it, so not forever).
+    const gelesen = stdoutEnde ? Promise.resolve() : Promise.race([new Promise((r) => kind.stdout.once("end", r)), pause(500, true)]);
+    gelesen.then(() => beenden("kind-ende", code ?? 0));
   });
   if (signale) {
     for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"]) {

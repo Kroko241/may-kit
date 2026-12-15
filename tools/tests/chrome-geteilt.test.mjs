@@ -162,6 +162,12 @@ describe("neueTabs", () => {
     assert.deepEqual(neueTabs([seite("a")], nachher, "https://x.test/"), []);
     assert.deepEqual(neueTabs([seite("a")], [seite("a"), seite("b"), seite("c")], "https://x.test/"), []);
   });
+  it("streng: eine einzelne neue Seite zählt nur mit der erfragten URL", () => {
+    const nachher = [seite("a"), seite("b", "https://popup.test/")];
+    assert.deepEqual(neueTabs([seite("a")], nachher, "https://x.test/", { streng: true }), []);
+    assert.deepEqual(neueTabs([seite("a")], nachher, "https://popup.test/", { streng: true }), ["b"]);
+    assert.deepEqual(neueTabs([seite("a")], nachher, "https://x.test/"), ["b"], "nicht streng: genau eine genügt");
+  });
   it("ohne Vorher-Liste (Chrome antwortete nicht) → nichts", () => {
     assert.deepEqual(neueTabs(null, [seite("a")], "https://x.test/"), []);
     assert.deepEqual(neueTabs([seite("a")], null, "https://x.test/"), []);
@@ -273,6 +279,25 @@ describe("holeSeiten, schliesseTabs", () => {
     const neu = chrome.oeffne("https://c.test/");
     await schliesseTabs(chrome.port, [neu, chrome.seiten[0].id]);
     assert.equal(chrome.seiten.length, 1);
+  });
+
+  it("zwei Sitzungen, die zugleich enden, lassen eine Seite übrig (Sperre um die Schutzregel)", async () => {
+    const ordnerS = tempOrdner();
+    try {
+      const sperre = dateien(ordnerS).sperre;
+      chrome.seiten.splice(0, chrome.seiten.length);
+      const t1 = chrome.oeffne("https://t1.test/");
+      const t2 = chrome.oeffne("https://t2.test/");
+      const [x, y] = await Promise.all([
+        schliesseTabs(chrome.port, [t1], { sperre }),
+        schliesseTabs(chrome.port, [t2], { sperre }),
+      ]);
+      assert.equal(x.length + y.length, 2);
+      assert.ok(chrome.seiten.length >= 1, "Chrome braucht mindestens eine Seite");
+      assert.equal(fs.existsSync(sperre), false, "Sperre zurückgegeben");
+    } finally {
+      fs.rmSync(ordnerS, { recursive: true, force: true });
+    }
   });
 
   it("ohne Chrome oder ohne ids passiert nichts (kein Fehler)", async () => {
@@ -393,9 +418,9 @@ describe("Messsperre", () => {
 // Ende zu Ende: echter Wrapper-Prozess, falsches MCP, falsches Chrome.
 
 /** Starts chrome-geteilt.mjs against the fake Chrome; returns a handle to talk JSON-RPC to it. */
-function starteSitzung(chrome, ordner, extraEnv = {}) {
+function starteSitzung(chrome, ordner, extraEnv = {}, wrapper = WRAPPER) {
   const log = path.join(ordner, `log-${Math.random().toString(36).slice(2)}.txt`);
-  const proc = spawn(process.execPath, [WRAPPER], {
+  const proc = spawn(process.execPath, [wrapper], {
     env: {
       ...process.env,
       CHROME_GETEILT_PORT: String(chrome.port),
@@ -453,8 +478,8 @@ describe("Ende zu Ende", () => {
     await chrome.ende();
     fs.rmSync(ordner, { recursive: true, force: true });
   });
-  const neu = async (extraEnv) => {
-    const s = starteSitzung(chrome, ordner, extraEnv);
+  const neu = async (extraEnv, wrapper) => {
+    const s = starteSitzung(chrome, ordner, extraEnv, wrapper);
     sitzungen.push(s);
     await s.bereit();
     return s;
@@ -534,6 +559,34 @@ describe("Ende zu Ende", () => {
     await b.beendet;
   });
 
+  it("parallele Messaufrufe einer Sitzung: die erste Antwort gibt die Sperre nicht frei", async () => {
+    const a = await neu();
+    const b = await neu();
+    const lang = a.rufe("lighthouse_audit", {});
+    await pause(100);
+    const kurz = await a.rufe("resize_page", { width: 800 });
+    assert.ok(!kurz.result.isError);
+    const belegt = await b.rufe("lighthouse_audit", {});
+    assert.equal(belegt.result.isError, true, "Lighthouse läuft noch, die Sperre muss halten");
+    await lang;
+    assert.equal((await b.rufe("resize_page", {})).result.content[0].text, "ok resize_page");
+    a.ende();
+    b.ende();
+    await Promise.all([a.beendet, b.beendet]);
+  });
+
+  it("new_page schlägt fehl und ein fremdes Popup erscheint: es wird nicht als eigener Tab geführt", async () => {
+    const a = await neu();
+    const antwort = await a.rufe("new_page", { url: "https://x.test/", fehler: true });
+    assert.equal(antwort.result.isError, true);
+    await pause(500);
+    assert.equal(fs.existsSync(a.registerDatei()), false, "nichts registriert");
+    a.ende();
+    await a.beendet;
+    assert.ok(chrome.urls().includes("https://popup.test/"), "das Popup darf nicht zugehen");
+    chrome.seiten.splice(0, chrome.seiten.length, ...chrome.seiten.filter((s) => s.url !== "https://popup.test/"));
+  });
+
   it("eine Antwortzeile von 5 MB kommt unverändert an", async () => {
     const a = await neu();
     // Während etwas wartet, parst der Proxy jede Zeile: der schwere Weg.
@@ -573,9 +626,19 @@ describe("Ende zu Ende", () => {
     chrome.seiten.splice(0, chrome.seiten.length, ...chrome.seiten.filter((s) => s.url !== "https://pur.test/"));
   });
 
-  it("fehlt das Kern-Modul nicht, aber der Proxy-Schalter steht auf aus: der Proxy wird nicht einmal geladen", () => {
-    const quelle = fs.readFileSync(WRAPPER, "utf8");
-    assert.match(quelle, /CHROME_GETEILT_PROXY !== "aus"/);
-    assert.match(quelle, /await import\("\.\/chrome-geteilt-kern\.mjs"\)/);
+  it("fehlt das Kern-Modul, startet der Wrapper ohne Proxy und das MCP läuft", async () => {
+    const allein = tempOrdner();
+    try {
+      const kopie = path.join(allein, "chrome-geteilt.mjs");
+      fs.copyFileSync(WRAPPER, kopie);
+      const a = await neu({}, kopie);
+      const antwort = await a.rufe("take_snapshot", {});
+      assert.equal(antwort.result.content[0].text, "ok take_snapshot");
+      assert.match(a.stderr(), /proxy not loaded/);
+      a.ende();
+      assert.equal(await a.beendet, 0);
+    } finally {
+      fs.rmSync(allein, { recursive: true, force: true });
+    }
   });
 });

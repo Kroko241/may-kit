@@ -4,6 +4,8 @@
  * stdout. Gets `--browserUrl http://127.0.0.1:<port>` like the real one and talks to the fake Chrome there.
  *
  *   new_page      opens a tab at the fake Chrome (PUT /json/new?<url>) after 150 ms, answers "opened"
+ *   new_page with {fehler: true}: opens a foreign "popup" tab and answers with isError
+ *   lighthouse_audit takes 400 ms
  *   gross         answers with one line of 5 MB
  *   everything else: an empty result
  */
@@ -27,9 +29,14 @@ async function behandle(msg) {
   const args = msg.params?.arguments ?? {};
   if (name === "new_page") {
     await new Promise((r) => setTimeout(r, 150));
+    if (args.fehler) {
+      await fetch(`${browserUrl}/json/new?https://popup.test/`, { method: "PUT" });
+      return antworte(msg.id, { content: [{ type: "text", text: "failed" }], isError: true });
+    }
     await fetch(`${browserUrl}/json/new?${args.url ?? "about:blank"}`, { method: "PUT" });
     return antworte(msg.id, { content: [{ type: "text", text: "opened" }] });
   }
+  if (name === "lighthouse_audit") await new Promise((r) => setTimeout(r, 400));
   if (name === "gross") {
     return antworte(msg.id, { content: [{ type: "text", text: "ä".repeat(2_500_000) + "x".repeat(2_500_000) }] });
   }

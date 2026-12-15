@@ -293,3 +293,28 @@ Opus/high, keine Critical/High. Behoben in der Folge von 9befe76 (Trockenlauf im
   `CHROME_GETEILT_PROXY=aus`). (5) Eine Registerdatei, deren Chrome nicht antwortet, bleibt eine Woche liegen statt
   sofort gelöscht zu werden. Nicht geprüft: `claude mcp list` nach dem Merge, ein Lauf auf dem Laptop. Nächster Schritt:
   Opus-Review (Nebenläufigkeit, Proxy), dann Merge durch den Controller.
+
+### Review findings 3e8fca1 (Opus/high, 2026-12-16)
+
+Behoben in der Folge (Sonnet high, 41 Tests grün, dreimal): **M1** parallele Messaufrufe einer Sitzung gaben die
+Sperre mit der ersten Antwort frei (`fokusLoesen` prüft jetzt auch offene `fokus`-Einträge); **M2** bei Fehlantwort oder
+ohne Sperre ordnet `neueTabs(..., {streng: true})` nur noch bei URL-Treffer zu (ein fremdes Popup wurde sonst als eigener
+Tab registriert); **L1** `schliesseTabs` läuft unter `chrome-geteilt.lock` (zwei gleichzeitig endende Sitzungen
+konnten die letzte Seite schließen); **L2** veraltete Sperren werden per `rename` übernommen (`entferneVeraltet`);
+**L3** `beenden` gibt die Sperre eines laufenden `new_page` frei; **L5** nach `exit` des Kindes bis zu 500 ms auf das
+Ende von stdout warten, vor dem Exit `aus` leeren. Test „fehlt das Kern-Modul“ prüft jetzt den echten Fallback.
+**L4** (PID-Wiederverwendung unter Windows) bleibt Restgrenze: nur ein Leck (Tabs einer toten Session bleiben offen,
+Messsperre bis zu 30 min belegt, Wachhund feuert nie), kein Fehlschließen; Abhilfe wäre die Startzeit des Prozesses in
+den Dateien.
+
+**H1 offen, Eskalation an Opus (nicht behoben):** `notifications/cancelled` wird nicht ausgewertet. chrome-devtools-mcp
+beantwortet abgebrochene Anfragen nicht (SDK bricht bei `signal.aborted` ab, `third_party/index.js:28851`, `:28867`),
+der `wartend`-Eintrag löst sich erst durch den Takt. (a) Esc auf ein langsames `new_page`: `chrome-geteilt.lock` bleibt
+120–130 s belegt, das nächste `new_page` wartet 60 s in `nimmSperre`, und weil `behandleAnfrage` in der Promise-Kette
+awaited wird, steht in der Zeit jede weitere Zeile der Session (im Versuch erreichte `take_snapshot` das Kind nach
+60 208 ms). (b) Abgebrochenes `lighthouse_audit`, `resize_page`, `performance_start_trace`: Messsperre 15 min, alle
+anderen Sitzungen bekommen „Browser belegt“. Vorschlag des Reviews: `notifications/cancelled` mit `requestId` in
+`wartend` sofort wie eine Fehlantwort abschließen (bei `neu` nachher holen, streng zuordnen, freigeben; bei `fokus`
+lösen); dazu die Sperre nicht in der Kette awaiten, sodass andere Zeilen nicht hinter `nimmSperre` stehen. Entscheidung
+und Umsetzung auf Opus (Nebenläufigkeit im Proxy), Tests: Abbruch eines `new_page`, Abbruch einer Messung, Zeile
+hinter wartender Sperre kommt durch.
