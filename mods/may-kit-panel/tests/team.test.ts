@@ -5,7 +5,9 @@ import {
   auftraegeAus,
   auftragText,
   controllerVon,
+  mitgliedAus,
   nameNorm,
+  teamArgs,
   teamId,
   teamZeile,
   titelAus,
@@ -252,4 +254,28 @@ test('teamZeile: höchstens 600 Zeichen bei zehn Arbeitern', () => {
 test('teamZeile: zwei Controller werden gemeldet', () => {
   const z = teamZeile(controller, [controller, { ...controller, sessionId: 'c2' }], [], JETZT)
   expect(z).toContain('two controllers')
+})
+
+// ── teamArgs / mitgliedAus ──────────────────────────────────────────────────────────────────────
+
+test('teamArgs: Rolle, Name und Teamname; ohne Wort der Stand, Unbekanntes ist ein Fehler', () => {
+  expect(teamArgs('')).toEqual({ art: 'status' })
+  expect(teamArgs(' off ')).toEqual({ art: 'aus' })
+  expect(teamArgs('aus')).toEqual({ art: 'aus' })
+  expect(teamArgs('controller')).toEqual({ art: 'controller', teamName: null })
+  expect(teamArgs('controller A')).toEqual({ art: 'controller', teamName: 'A' })
+  expect(teamArgs('arbeiter')).toEqual({ art: 'arbeiter', name: null, teamName: null })
+  expect(teamArgs('worker „1“')).toEqual({ art: 'arbeiter', name: '1', teamName: null })
+  expect(teamArgs('Arbeiter 2 Team A')).toEqual({ art: 'arbeiter', name: '2', teamName: 'Team A' })
+  expect(teamArgs('chef')).toEqual({ art: 'fehler' })
+})
+
+test('mitgliedAus: ein Eintrag mit fehlenden oder falschen Feldern ist kein Mitglied', () => {
+  const heil = mitglied({})
+  expect(mitgliedAus(heil)).toEqual(heil)
+  expect(mitgliedAus(null)).toBeNull()
+  expect(mitgliedAus('x')).toBeNull()
+  expect(mitgliedAus({ ...heil, rolle: 'chef' })).toBeNull()
+  expect(mitgliedAus({ ...heil, lebt: 'gestern' })).toBeNull()
+  expect(mitgliedAus({ ...heil, ruht: undefined })).toBeNull()
 })

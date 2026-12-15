@@ -1245,3 +1245,66 @@ test('account-switch pause: an empty account file is no switch; the file the pau
   expect((await an.find({ key: 'konto' }))?.props.variant).toBe('secondary')
   await an.unmount()
 })
+
+// ── Controller and workers (2026-12-15): /team, the member entry, the chip ──────────────────────────
+
+const WURZEL = 'C:\\Repo\\planner'
+const TEAM_ID = 'c:/repo/planner#'
+
+function teamBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], sid: string) {
+  const b = autoBuehne($, on, false)
+  on('session.id', () => ({ value: sid }) as never)
+  on('session.root', () => ({ value: WURZEL }) as never)
+  on('store.keys', () => ({ value: [...b.speicher.keys()] }) as never)
+  on('store.delete', (_, e) => (b.speicher.delete(e.key), { value: undefined }) as never)
+  return b
+}
+
+test('/team worker 1: the entry lands in the store with team, name and state; the chip names the role', async ($, on) => {
+  const b = teamBuehne($, on, 's-1')
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await $.command.run({ command: 'team', args: 'worker 1' })
+  await b.warten()
+  expect(b.speicher.get('mitglied:s-1')).toMatchObject({ sessionId: 's-1', rolle: 'arbeiter', name: '1', team: TEAM_ID, ruht: true, frage: false })
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await ui.find({ key: 'team' }))?.props.label).toBe('Worker „1“ · planner')
+  await ui.unmount()
+})
+
+test('/team controller: the chip counts the living workers of its team, not those of another team', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  const jetzt = Date.now()
+  const arbeiter = (sid: string, team: string, lebt: number) => ({ sessionId: sid, team, rolle: 'arbeiter', name: sid, modell: 'sonnet', effort: 'high', ruht: true, frage: false, seit: jetzt, lebt })
+  b.speicher.set('mitglied:a', arbeiter('a', TEAM_ID, jetzt))
+  b.speicher.set('mitglied:b', arbeiter('b', TEAM_ID, jetzt - 600_000))
+  b.speicher.set('mitglied:c', arbeiter('c', 'c:/repo/anders#', jetzt))
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await $.command.run({ command: 'team', args: 'controller' })
+  await b.warten()
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await ui.find({ key: 'team' }))?.props.label).toBe('Controller · planner (1)')
+  await ui.unmount()
+})
+
+test('/team off removes the entry and the chip', async ($, on) => {
+  const b = teamBuehne($, on, 's-1')
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await $.command.run({ command: 'team', args: 'worker 2' })
+  await b.warten()
+  expect(b.speicher.has('mitglied:s-1')).toBe(true)
+  await $.command.run({ command: 'team', args: 'off' })
+  await b.warten()
+  expect(b.speicher.has('mitglied:s-1')).toBe(false)
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect(await ui.find({ key: 'team' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a chat without a role writes nothing into the store', async ($, on) => {
+  const b = teamBuehne($, on, 's-9')
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect([...b.speicher.keys()].filter(k => k.startsWith('mitglied:'))).toEqual([])
+})

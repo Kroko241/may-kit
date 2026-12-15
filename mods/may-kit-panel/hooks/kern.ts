@@ -162,6 +162,9 @@ export const DE = {
   // controller and workers (2026-12-15)
   teamGesetzt: (was: string) => `Team-Rolle gesetzt: ${was}`,
   teamAus: 'Team-Rolle aufgehoben',
+  controllerWort: 'Controller',
+  arbeiterWort: 'Arbeiter',
+  teamStatus: (rolle: string, team: string, lebende: number) => `${rolle} · Team ${team} · ${lebende} Arbeiter aktiv`,
   teamKeine: 'Dieser Chat hat keine Team-Rolle',
   teamNameFehlt: 'Name fehlt: /team arbeiter 1',
   teamNurPerson: 'Die Team-Rolle setzt nur die Person selbst, per /team',
@@ -337,6 +340,9 @@ export const EN: typeof DE = {
   tippKontoAn: 'Waiting for claude-switch. A click lifts the pause by hand.',
   teamGesetzt: (was: string) => `Team role set: ${was}`,
   teamAus: 'Team role removed',
+  controllerWort: 'Controller',
+  arbeiterWort: 'Worker',
+  teamStatus: (rolle: string, team: string, lebende: number) => `${rolle} · team ${team} · ${lebende} ${lebende === 1 ? 'worker' : 'workers'} active`,
   teamKeine: 'This chat has no team role',
   teamNameFehlt: 'Name missing: /team worker 1',
   teamNurPerson: 'Only the person sets the team role, with /team',
@@ -912,4 +918,41 @@ export function teamZeile(ich: Mitglied, alle: Mitglied[], offen: Befehl[], jetz
     (quittungen.length ? ` Last receipts: ${quittungen.join('; ')}.` : '') +
     zwei
   return kurz(zeile, 600)
+}
+
+/** A store entry as a team member, or null when it is none (a foreign or half-written value is no member). */
+export function mitgliedAus(x: unknown): Mitglied | null {
+  if (typeof x !== 'object' || x === null) return null
+  const o = x as Record<string, unknown>
+  const ok =
+    typeof o.sessionId === 'string' &&
+    typeof o.team === 'string' &&
+    (o.rolle === 'controller' || o.rolle === 'arbeiter') &&
+    typeof o.name === 'string' &&
+    typeof o.ruht === 'boolean' &&
+    typeof o.frage === 'boolean' &&
+    typeof o.seit === 'number' &&
+    typeof o.lebt === 'number'
+  return ok ? (o as unknown as Mitglied) : null
+}
+
+/** What `/team …` asks for. A single word after `arbeiter` is the name, a second one the team name. */
+export type TeamArgs =
+  | { art: 'status' }
+  | { art: 'aus' }
+  | { art: 'controller'; teamName: string | null }
+  | { art: 'arbeiter'; name: string | null; teamName: string | null }
+  | { art: 'fehler' }
+
+export function teamArgs(args: string): TeamArgs {
+  const teile = args.replace(/[„“”"'‚‘’«»]/g, '').trim().split(/\s+/).filter(Boolean)
+  const wort = teile[0]?.toLowerCase()
+  if (wort === undefined) return { art: 'status' }
+  if (wort === 'aus' || wort === 'off') return { art: 'aus' }
+  if (wort === 'controller') return { art: 'controller', teamName: teile.slice(1).join(' ') || null }
+  if (wort === 'arbeiter' || wort === 'worker') {
+    const rest = teile.slice(1)
+    return { art: 'arbeiter', name: rest[0] ?? null, teamName: rest.slice(1).join(' ') || null }
+  }
+  return { art: 'fehler' }
 }

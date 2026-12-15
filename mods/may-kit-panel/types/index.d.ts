@@ -33,6 +33,15 @@ export type Modellwahl = {
   planung: boolean
 }
 
+/** This chat's team role (set by the person with `/team`, kept with the conversation). `name` null: the tab title counts. */
+export type TeamRolle = { rolle: 'controller' | 'arbeiter'; name: string | null; teamName: string | null }
+
+/** The controller's picture of its team, for the chip: living workers, orders still lying in the store, two controllers claiming it. */
+export type TeamStand = { mitglieder: number; offen: number; konflikt: 'mehrere' | null }
+
+/** An order for this worker that waits for the person (the last answer asks something): shown with the buttons Run and Discard. */
+export type AuftragWartet = { id: string; vonName: string; modell: string; effort: string }
+
 /** The model and effort the session ran on before the first switch: what the "↺" button restores. */
 export type Vorher = { modell: string; effort: string | null }
 
@@ -124,6 +133,12 @@ declare module 'claude-code' {
        * or its kind since 2026-12-09: "netz" (the internet may go), "konto" (an account switch).
        */
       pause: false | 'netz' | 'konto'
+      /** Controller or worker (since 2026-12-15), kept with the conversation; null: no team role. */
+      team: TeamRolle | null
+      /** Controller only: the team as the store shows it, for the chip. */
+      teamStand: TeamStand | null
+      /** Worker only: an order that waits for the person's word. */
+      auftragWartet: AuftragWartet | null
     }
   }
 }
