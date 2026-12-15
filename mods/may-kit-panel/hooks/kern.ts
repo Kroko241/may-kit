@@ -188,6 +188,9 @@ export const DE = {
   auftraegeVerloren: 'Gehaltene Aufträge gingen beim Neuladen des Panels verloren',
   auftragAusfuehren: 'Ausführen',
   auftragVerwerfen: 'Verwerfen',
+  tippAuftrag: 'Ein Auftrag des Controllers wartet auf dein Wort, weil die letzte Antwort dich etwas fragt oder du dazwischen geschrieben hast. Ausführen stellt Modell und Effort um und reicht ihn der Session ein, Verwerfen löscht ihn.',
+  auftragGeloescht: 'Der Auftrag liegt nicht mehr im Speicher',
+  auftragNichtAusgefuehrt: (g: string) => `Auftrag nicht ausgeführt: ${g}`,
   auftragKopf: (von: string, modell: string, effort: string) => `Auftrag von Controller „${von}“ (jetzt ${modell} ${effort}):`,
   teamHilfe:
     'Team: /team controller [teamname] macht diesen Chat zum Controller, /team arbeiter [name] [teamname] zum Arbeiter (ohne Name gilt der Tab-Titel), /team aus hebt die Rolle auf. Der Controller schreibt Aufträge als WORKER ORDER-Block; das Panel des Arbeiters stellt Modell und Effort um und reicht den Auftrag danach ein. Teams trennen sich nach Repo und Teamname.',
@@ -366,6 +369,9 @@ export const EN: typeof DE = {
   auftraegeVerloren: 'Held orders were lost when the panel reloaded',
   auftragAusfuehren: 'Run',
   auftragVerwerfen: 'Discard',
+  tippAuftrag: 'An order from the controller waits for your word because the last answer asks you something or you wrote in between. Run switches model and effort and submits it to the session, Discard deletes it.',
+  auftragGeloescht: 'The order is no longer in the store',
+  auftragNichtAusgefuehrt: (g: string) => `Order not run: ${g}`,
   auftragKopf: (von: string, modell: string, effort: string) => `Order from controller "${von}" (now ${modell} ${effort}):`,
   teamHilfe:
     'Team: /team controller [teamname] makes this chat the controller, /team worker [name] [teamname] a worker (without a name the tab title counts), /team off removes the role. The controller writes orders as a WORKER ORDER block; the worker’s panel switches model and effort and then submits the order. Teams are told apart by repo and team name.',

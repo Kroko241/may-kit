@@ -432,12 +432,12 @@ const FORTSETZEN = 'Pause over. Carry on where you left off. If a review was cut
 
 function autoBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an: boolean) {
   const vomPlugin: string[] = []
-  const eingang: Array<{ text: string; turnId?: string; context?: readonly string[]; vomPlugin: boolean }> = []
+  const eingang: Array<{ text: string; turnId?: string; context?: readonly string[]; vomPlugin: boolean; origin?: { kind: string }; asUser?: boolean }> = []
   const toasts: string[] = []
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('prompt.submit', (_, e) => {
     if (e.origin?.kind === 'plugin') vomPlugin.push(e.text)
-    eingang.push({ text: e.text, turnId: e.turnId, context: e.context, vomPlugin: e.origin?.kind === 'plugin' })
+    eingang.push({ text: e.text, turnId: e.turnId, context: e.context, vomPlugin: e.origin?.kind === 'plugin', origin: e.origin, asUser: (e as { asUser?: boolean }).asUser })
     return { text: e.text, context: e.context }
   })
   on('ui.toast', (_, e) => {
@@ -1397,4 +1397,116 @@ test('controller: the prompt carries the team line beside the model line, only w
   const kontext = b.eingang.at(-1)?.context ?? []
   expect(kontext[0]).toMatch(/^may-kit: /)
   expect(kontext.find(z => z.startsWith('may-kit team'))).toContain('„1“ Sonnet high, idle')
+})
+
+// ── Worker: takes over the controller's order ───────────────────────────────────────────────────────
+
+function arbeiterBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1]) {
+  const b = teamBuehne($, on, 'w-1')
+  const befehle: string[] = []
+  on('command.list', () => ({ value: [{ name: 'model' }, { name: 'effort' }] }) as never)
+  on('command.run', (_, e) => (befehle.push(`/${e.command} ${e.args}`), { text: '' }))
+  on('session.model', () => ({ value: 'claude-opus-5-5' }) as never)
+  return { ...b, befehle }
+}
+
+const CONTROLLER = (jetzt: number) => ({ sessionId: 'c-1', team: TEAM_ID, rolle: 'controller', name: 'Controller', modell: 'opus', effort: 'xhigh', ruht: true, frage: false, seit: jetzt, lebt: jetzt })
+const BEFEHL = (jetzt: number, mehr: Record<string, unknown> = {}) => ({
+  id: 'b-1', team: TEAM_ID, von: 'c-1', vonName: 'Controller', an: 'w-1', modell: 'sonnet', effort: 'high', compact: false, text: 'Say hello.', at: jetzt, ...mehr,
+})
+
+async function alsArbeiter(b: ReturnType<typeof arbeiterBuehne>, $: Parameters<TestBody>[0], controller = true) {
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await $.command.run({ command: 'team', args: 'worker 1' })
+  await b.warten()
+  if (controller) b.speicher.set('mitglied:c-1', CONTROLLER(Date.now()))
+}
+
+test('worker at rest: /model, /effort, then the order framed, receipt written, order deleted', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $)
+  b.befehle.length = 0
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
+  await b.pollen()
+  expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
+  const auftrag = b.eingang.find(e => e.text.startsWith('Order from controller'))
+  expect(auftrag?.text).toBe('Order from controller "Controller" (now Sonnet high):\n\nSay hello.')
+  expect(auftrag?.origin?.kind).toBe('plugin')
+  expect(auftrag?.asUser).toBeFalsy()
+  expect(b.speicher.has('befehl:w-1')).toBe(false)
+  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ auftrag: { id: 'b-1', text: 'Say hello.' }, quittung: { id: 'b-1', status: 'ausgefuehrt' } })
+})
+
+test('worker in a running turn: the order waits and runs once the turn is over', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $)
+  b.befehle.length = 0
+  await b.beginn('t1')
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
+  await b.pollen()
+  expect(b.befehle).toEqual([])
+  expect(b.speicher.has('befehl:w-1')).toBe(true)
+  await b.ende('t1')
+  await b.pollen()
+  expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
+})
+
+test('worker whose last answer asks the person: the order is held, Discard turns it down, Run runs it', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $)
+  b.befehle.length = 0
+  b.antwortSetzen('Done with part one. Shall I start part two?')
+  await b.beginn('t1')
+  await b.ende('t1')
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
+  await b.pollen()
+  expect(b.befehle).toEqual([])
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect(await ui.find({ key: 'auftrag-ausfuehren' })).toBeDefined()
+  await ui.press({ key: 'auftrag-verwerfen' })
+  await b.warten()
+  await ui.unmount()
+  expect(b.speicher.has('befehl:w-1')).toBe(false)
+  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ quittung: { id: 'b-1', status: 'abgelehnt', grund: 'person' } })
+  // a second order, Run this time
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { id: 'b-2' }))
+  await b.pollen()
+  const zwei = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await zwei.press({ key: 'auftrag-ausfuehren' })
+  await b.warten()
+  await zwei.unmount()
+  expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
+  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ quittung: { id: 'b-2', status: 'ausgefuehrt' } })
+})
+
+test('worker turns down an order of someone who is not the controller, and an old one, and a second run of one', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $)
+  b.befehle.length = 0
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { von: 'fremd', id: 'b-x' }))
+  await b.pollen()
+  expect(b.speicher.has('befehl:w-1')).toBe(false)
+  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ quittung: { id: 'b-x', status: 'abgelehnt', grund: 'controller' } })
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now() - 7 * 3_600_000, { id: 'b-y' }))
+  await b.pollen()
+  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ quittung: { id: 'b-y', status: 'abgelehnt', grund: 'alt' } })
+  expect(b.befehle).toEqual([])
+  // the same order twice: the second is not run again
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { id: 'b-z' }))
+  await b.pollen()
+  b.befehle.length = 0
+  b.speicher.set('mitglied:c-1', CONTROLLER(Date.now()))
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { id: 'b-z' }))
+  await b.pollen()
+  expect(b.befehle).toEqual([])
+  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ quittung: { id: 'b-z', status: 'abgelehnt', grund: 'doppelt' } })
+})
+
+test('a chat that is no worker leaves an order lying', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
+  await b.pollen()
+  expect(b.befehle).toEqual([])
+  expect(b.speicher.has('befehl:w-1')).toBe(true)
 })

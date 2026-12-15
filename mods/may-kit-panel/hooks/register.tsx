@@ -38,6 +38,8 @@ import {
   auftraegeAus,
   zielWaehlen,
   teamZeile,
+  annehmen,
+  auftragText,
   teamArgs,
   controllerVon,
   lebendig,
@@ -479,34 +481,7 @@ export async function modellWechseln($: Dollar, wahl: Modellwahl, s?: Sperre, ak
   const t = TEXTE[spr]
   const nr = schrittBeginn()
   try {
-    const vorWechsel = aktuell === undefined ? await aktuellLesen($) : aktuell
-    if (wahl.compactOffen && !(await verdichten($, wahl.compactBefehl, spr))) return
-    // no order point: /model and /effort need no network, so a pause lets them run and holds the order
-    if (await halt?.(false)) return
-    // saved only now: a switch that stopped before /model leaves nothing to go back from. And only on a
-    // switch that does not go up: auto mode goes "back up" to it for an escalation, and from a switch up
-    // (Sonnet → Opus for a planning) that would lead down
-    const gemerkt = vorWechsel && modellRang(wahl.modell) <= modellRang(vorWechsel.modell) ? await vorherMerken($, vorWechsel) : false
-    try {
-      await $.command.run({ command: 'model', args: wahl.modell })
-    } catch (err) {
-      // nothing was switched: what this call saved would be a way "back" to where the session stands
-      if (gemerkt) await update($, vorher, () => null).catch(() => undefined)
-      throw err
-    }
-    zuletzt = nachBefehl(zuletzt ?? vorWechsel, 'model', wahl.modell)
-    // back up to (or above) the model saved before the first switch: "↺" would have nothing to restore,
-    // and the next switch down saves the state from here (Opus xhigh, not Opus high)
-    if (!gemerkt) {
-      const bisAuf = (v: Vorher | null) => v !== null && modellRang(wahl.modell) >= modellRang(v.modell)
-      if (bisAuf(await read($, vorher).catch(() => null))) await update($, vorher, v => (bisAuf(v) ? null : v)).catch(() => undefined)
-    }
-    const befehle = await $.command.list().catch(() => [])
-    if (befehle.some(c => c.name === 'effort')) {
-      await $.command.run({ command: 'effort', args: wahl.effort })
-      zuletzt = nachBefehl(zuletzt, 'effort', wahl.effort)
-    } else $.ui.toast(t.effortNichtGesetzt(wahl.effort))
-    await update($, modellwahl, () => null).catch(() => undefined)
+    if (!(await modellSetzen($, wahl, aktuell, spr, halt))) return
     if (await halt?.()) return
     const r = await $.prompt.submit({ text: umsetzBefehl(wahl, spr), asUser: true })
     if (r.drop !== undefined) $.ui.toast(t.nichtGesendet(r.drop))
@@ -517,6 +492,45 @@ export async function modellWechseln($: Dollar, wahl: Modellwahl, s?: Sperre, ak
     if (s) freigeben(s)
     void mitgliedSchreiben($).catch(() => undefined)
   }
+}
+
+/**
+ * The part of a switch before its order: the compaction if one is due, /model, /effort. False when it
+ * stopped (a compaction that did not run, a halt before /model); throws when /model or /effort fail, with
+ * nothing switched that a "back" would have to undo. The switch's order and the worker's order (below)
+ * both come after it.
+ */
+async function modellSetzen($: Dollar, wahl: Modellwahl, aktuell: Vorher | null | undefined, spr: Sprache, halt?: Halt): Promise<boolean> {
+  const t = TEXTE[spr]
+  const vorWechsel = aktuell === undefined ? await aktuellLesen($) : aktuell
+  if (wahl.compactOffen && !(await verdichten($, wahl.compactBefehl, spr))) return false
+  // no order point: /model and /effort need no network, so a pause lets them run and holds the order
+  if (await halt?.(false)) return false
+  // saved only now: a switch that stopped before /model leaves nothing to go back from. And only on a
+  // switch that does not go up: auto mode goes "back up" to it for an escalation, and from a switch up
+  // (Sonnet → Opus for a planning) that would lead down
+  const gemerkt = vorWechsel && modellRang(wahl.modell) <= modellRang(vorWechsel.modell) ? await vorherMerken($, vorWechsel) : false
+  try {
+    await $.command.run({ command: 'model', args: wahl.modell })
+  } catch (err) {
+    // nothing was switched: what this call saved would be a way "back" to where the session stands
+    if (gemerkt) await update($, vorher, () => null).catch(() => undefined)
+    throw err
+  }
+  zuletzt = nachBefehl(zuletzt ?? vorWechsel, 'model', wahl.modell)
+  // back up to (or above) the model saved before the first switch: "↺" would have nothing to restore,
+  // and the next switch down saves the state from here (Opus xhigh, not Opus high)
+  if (!gemerkt) {
+    const bisAuf = (v: Vorher | null) => v !== null && modellRang(wahl.modell) >= modellRang(v.modell)
+    if (bisAuf(await read($, vorher).catch(() => null))) await update($, vorher, v => (bisAuf(v) ? null : v)).catch(() => undefined)
+  }
+  const befehle = await $.command.list().catch(() => [])
+  if (befehle.some(c => c.name === 'effort')) {
+    await $.command.run({ command: 'effort', args: wahl.effort })
+    zuletzt = nachBefehl(zuletzt, 'effort', wahl.effort)
+  } else $.ui.toast(t.effortNichtGesetzt(wahl.effort))
+  await update($, modellwahl, () => null).catch(() => undefined)
+  return true
 }
 
 // The model and effort of the main loop's last request (turn.step): what actually ran. The merged
@@ -972,7 +986,8 @@ function pauseUhrStarten($: Dollar) {
         .catch(() => undefined)
         .then(() => pauseLesen($))
         .catch(() => undefined)
-        .then(() => herzschlag($)),
+        .then(() => herzschlag($))
+        .then(() => void befehlAbholen($).catch(() => undefined)),
     )
   } catch {
     pauseUhr = null
@@ -1472,6 +1487,168 @@ async function teamZeileLesen($: Dollar): Promise<string | null> {
   return teamZeile(ich, alle, await befehleLesen($), jetzt)
 }
 
+// ---------- Worker: take over the controller's order ----------
+
+/** One poll at a time: a slow store read must not start a second pick-up beside it. */
+let abholenLaeuft = false
+
+/**
+ * An order as the worker finds it, with how to claim it: deleting it with `ifVersion` decides across
+ * processes who runs it (two processes carrying one session, a reload that overlaps). An engine that
+ * refuses the versioned read gets the plain read and an unconditional delete.
+ */
+async function befehlHolen($: Dollar): Promise<{ roh: unknown; nehmen: () => Promise<boolean> } | null> {
+  const sid = await $.session.id().catch(() => '')
+  if (!sid) return null
+  const key = BEFEHL_PRAEFIX + sid
+  let roh: unknown
+  let stand: number | null = null
+  try {
+    const r = await $.store.get(key, { isVersioned: true })
+    // a host that answers the versioned read with the bare value (the test kit does) has no version to hand back
+    if (typeof r?.version !== 'number') throw new Error('unversioned')
+    roh = r.value
+    stand = r.version
+  } catch {
+    roh = await $.store.get(key).catch(() => undefined)
+  }
+  if (roh === undefined || roh === null) return null
+  return {
+    roh,
+    nehmen: async () => {
+      if (stand === null) {
+        await $.store.delete(key)
+        return true
+      }
+      return (await $.store.delete(key, { ifVersion: stand })).isDeleted
+    },
+  }
+}
+
+/** Whether this chat is at rest: no turn, no step of the panel, no button handing over, no pause, no compaction, no subagent but a review in the background. */
+async function ruhtGanz($: Dollar): Promise<boolean> {
+  if (laufend !== null || schrittLaeuft() || sperre() !== null || pauseAn) return false
+  if (await read($, komprimiert).catch(() => false)) return false
+  const ids = await laufendeAgenten($)
+  return !andereAgenten(ids, await read($, reviewHintergrund).catch(() => null))
+}
+
+/**
+ * The poll of a worker (every 2 s, not awaited): looks at the order lying for this session. Not valid:
+ * turned down with the reason, deleted, receipt "abgelehnt". Valid but the chat is busy: waits. Valid, at
+ * rest, but the last answer asks the person or they typed since: held for their word (the atom
+ * `auftragWartet`, buttons). Else: run.
+ */
+async function befehlAbholen($: Dollar) {
+  if (abholenLaeuft) return
+  abholenLaeuft = true
+  try {
+    const rolle = await read($, team).catch(() => null)
+    if (rolle?.rolle !== 'arbeiter') return
+    const gefunden = await befehlHolen($)
+    if (!gefunden) {
+      if (await read($, auftragWartet).catch(() => null)) await update($, auftragWartet, () => null).catch(() => undefined)
+      return
+    }
+    const spr = await read($, sprache).catch((): Sprache => 'en')
+    const t = TEXTE[spr]
+    let ich = await ichLesen($)
+    if (!ich) {
+      await mitgliedSchreiben($)
+      ich = await ichLesen($)
+    }
+    if (!ich) return
+    const b = befehlAus(gefunden.roh)
+    if (!b) {
+      // not an order of ours (a foreign or torn value): nothing to answer, nothing to keep
+      await gefunden.nehmen().catch(() => false)
+      return
+    }
+    const urteil = annehmen(b, ich, await mitgliederLesen($), Date.now())
+    if (urteil !== true) {
+      if (!(await gefunden.nehmen())) return
+      await update($, auftragWartet, () => null).catch(() => undefined)
+      await mitgliedSchreiben($, { quittung: { id: b.id, status: 'abgelehnt', grund: urteil, at: Date.now() } })
+      $.ui.toast(t.auftragAbgelehnt(t.ablehnGrund[urteil] ?? urteil))
+      return
+    }
+    if (!(await ruhtGanz($))) return
+    if (frageOffen || personBei > rundeBei) {
+      const alt = await read($, auftragWartet).catch(() => null)
+      if (alt?.id !== b.id) await update($, auftragWartet, () => ({ id: b.id, vonName: b.vonName, modell: b.modell, effort: b.effort })).catch(() => undefined)
+      return
+    }
+    await auftragAusfuehren($, b, gefunden.nehmen, spr)
+  } finally {
+    abholenLaeuft = false
+  }
+}
+
+/**
+ * Runs an order: claims it first (a second runner finds it gone), then compaction if asked for, /model,
+ * /effort, and the text submitted FRAMED (no `asUser`: the session reads a teammate's message, never a
+ * word of the person). A step that fails ends the run: the order never goes in on the wrong model. The
+ * receipt says what came of it.
+ */
+async function auftragAusfuehren($: Dollar, b: Befehl, nehmen: () => Promise<boolean>, spr: Sprache) {
+  const t = TEXTE[spr]
+  const nr = schrittBeginn()
+  const quittung = (status: 'ausgefuehrt' | 'fehler', grund?: string) => ({ id: b.id, status, ...(grund ? { grund: grund.slice(0, 100) } : {}), at: Date.now() })
+  try {
+    if (!(await nehmen())) return
+    await update($, auftragWartet, () => null).catch(() => undefined)
+    const stand = await read($, hinweis).catch(() => null)
+    const compactBefehl = b.compact ? (stand?.compactBefehl ?? compactAus(await letzteAntwort($).catch(() => ''))) : null
+    const wahl: Modellwahl = { modell: b.modell, effort: b.effort, compactBefehl, compactOffen: b.compact, plan: null, planung: false }
+    // a pause that begins now holds the order (no network step runs): the receipt says so
+    const halt: Halt = async auftrag => auftrag !== false && pauseAn
+    if (!(await modellSetzen($, wahl, undefined, spr, halt))) {
+      await mitgliedSchreiben($, { quittung: quittung('fehler', b.compact ? 'compaction or pause' : 'pause') })
+      return $.ui.toast(t.auftragNichtAusgefuehrt(b.compact ? 'compaction or pause' : 'pause'))
+    }
+    if (await halt()) {
+      await mitgliedSchreiben($, { quittung: quittung('fehler', 'pause') })
+      return $.ui.toast(t.auftragNichtAusgefuehrt('pause'))
+    }
+    const r = await $.prompt.submit({ text: auftragText(b, spr) })
+    if (r.drop !== undefined) {
+      await mitgliedSchreiben($, { quittung: quittung('fehler', r.drop) })
+      return $.ui.toast(t.nichtGesendet(r.drop))
+    }
+    await mitgliedSchreiben($, { auftrag: { id: b.id, text: b.text.slice(0, 120), at: Date.now() }, quittung: quittung('ausgefuehrt') })
+  } catch (err) {
+    const grund = err instanceof Error ? err.message : String(err)
+    await mitgliedSchreiben($, { quittung: quittung('fehler', grund) }).catch(() => undefined)
+    $.ui.toast(t.auftragNichtAusgefuehrt(grund))
+  } finally {
+    schrittEnde(nr)
+    void mitgliedSchreiben($).catch(() => undefined)
+  }
+}
+
+/** The "Run" button of a held order: the entry is read afresh (it may be gone, or a newer one may lie there). */
+async function wartendenAusfuehren($: Dollar, spr: Sprache) {
+  const t = TEXTE[spr]
+  const wartet = await read($, auftragWartet).catch(() => null)
+  const gefunden = await befehlHolen($)
+  const b = gefunden ? befehlAus(gefunden.roh) : null
+  if (!wartet || !gefunden || !b || b.id !== wartet.id) {
+    await update($, auftragWartet, () => null).catch(() => undefined)
+    return $.ui.toast(t.auftragGeloescht)
+  }
+  await auftragAusfuehren($, b, gefunden.nehmen, spr)
+}
+
+/** The "Discard" button: the order is deleted, the receipt says the person did. */
+async function wartendenVerwerfen($: Dollar, spr: Sprache) {
+  const wartet = await read($, auftragWartet).catch(() => null)
+  const gefunden = await befehlHolen($)
+  if (gefunden) await gefunden.nehmen().catch(() => false)
+  await update($, auftragWartet, () => null).catch(() => undefined)
+  if (wartet) await mitgliedSchreiben($, { quittung: { id: wartet.id, status: 'abgelehnt', grund: 'person', at: Date.now() } })
+  $.ui.toast(TEXTE[spr].auftragAbgelehnt(TEXTE[spr].ablehnGrund.person))
+}
+
 /** `/team …`: sets, shows or removes this chat's role. The answer is the command's output line. */
 async function teamBefehl($: Dollar, args: string, spr: Sprache): Promise<string> {
   const t = TEXTE[spr]
@@ -1802,6 +1979,7 @@ export const register: Register = on => {
     // controller or worker: the chip names the role and the team (the repo's folder unless the person named one)
     const teamJetzt = await read($, team)
     const teamStandJetzt = teamJetzt?.rolle === 'controller' ? await read($, teamStand) : null
+    const wartetJetzt = teamJetzt?.rolle === 'arbeiter' ? await read($, auftragWartet) : null
     const teamChip = teamJetzt
       ? `${teamStandJetzt?.konflikt ? '⚠ ' : ''}${teamJetzt.rolle === 'controller' ? t.controllerWort : `${t.arbeiterWort}${teamJetzt.name ? ` „${teamJetzt.name}“` : ''}`} · ${teamAnzeige(teamId(await wurzelLesen($), teamJetzt.teamName))}${teamStandJetzt ? ` (${teamStandJetzt.mitglieder})` : ''}`
       : null
@@ -1987,6 +2165,7 @@ export const register: Register = on => {
     const tipps: Array<[string, string]> = [
       ['modell', wahl && wahlName ? t.tipp.modellMit(wahlName, wahl.compactOffen, wahl.plan, wahl.planung) : t.tipp.modellOhne],
       ['team', teamStandJetzt?.konflikt ? t.zweiController : t.teamHilfe],
+      ['auftrag', t.tippAuftrag],
       ['zurueck', t.tipp.zurueck(vorherName)],
       ['review', reviewDran ? t.tipp.review : reviewLaeuft ? t.tipp.reviewLaeuft : hintergrundJetzt ? t.tipp.reviewHintergrund : t.tipp.review],
       ['compact', laeuftCompact ? t.tipp.compactLaeuft : t.tipp.compact],
@@ -2000,6 +2179,7 @@ export const register: Register = on => {
     // The same texts as a list beneath the row, for the buttons drawn now; "?" opens and closes it.
     const namen: Record<string, string> = {
       team: 'Team',
+      auftrag: t.auftragWartet(wartetJetzt?.vonName ?? ''),
       modell: t.modell,
       zurueck: t.zurueck,
       review: t.review,
@@ -2017,8 +2197,18 @@ export const register: Register = on => {
         (id !== 'blitz' || modusJetzt !== null) &&
         (id !== 'schwer' || mitSperren) &&
         (id !== 'zurueck' || zurueckZu !== null) &&
-        (id !== 'team' || teamJetzt !== null),
+        (id !== 'team' || teamJetzt !== null) &&
+        (id !== 'auftrag' || wartetJetzt !== null),
     )
+    // the worker's held order: Run goes through the same guards as the other buttons
+    const auftragAusfuehrenDruecken = () => {
+      if (arbeitet) return $.ui.toast(t.arbeitet)
+      if (schrittLaeuft()) return $.ui.toast(t.schrittLaeuftNoch)
+      const r = sperre()
+      if (r) return $.ui.toast(t.unterwegs[r])
+      void wartendenAusfuehren($, spr).catch(() => undefined)
+    }
+    const auftragVerwerfenDruecken = () => void wartendenVerwerfen($, spr).catch(() => undefined)
     const auftraegeSendenDruecken = () => void gehalteneSenden($, spr).catch(() => undefined)
     const hilfeUmschalten = () => {
       void update($, hilfe, offen => !offen).catch(() => undefined)
@@ -2038,6 +2228,16 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
       <Box flexDirection="row" alignItems="center" columnGap={1}>
+        {wartetJetzt
+          ? mitTipp(
+              'auftrag',
+              <Box key="auftrag-wartet" flexDirection="row" alignItems="center" columnGap={1}>
+                <Text>{t.auftragWartet(wartetJetzt.vonName)}</Text>
+                <Button key="auftrag-ausfuehren" label={t.auftragAusfuehren} variant="primary" onPress={auftragAusfuehrenDruecken} />
+                <Button key="auftrag-verwerfen" label={t.auftragVerwerfen} variant="secondary" onPress={auftragVerwerfenDruecken} />
+              </Box>,
+            )
+          : null}
         {teamStandJetzt?.gehalten ? <Button key="auftraege" label={t.auftraegeSenden(teamStandJetzt.gehalten)} variant="primary" onPress={auftraegeSendenDruecken} /> : null}
         {teamChip ? mitTipp('team', <Button key="team" label={teamChip} variant="secondary" dimColor={!teamStandJetzt?.konflikt} onPress={hilfeUmschalten} />) : null}
         {mitTipp(
