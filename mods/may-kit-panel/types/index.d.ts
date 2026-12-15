@@ -37,7 +37,7 @@ export type Modellwahl = {
 export type TeamRolle = { rolle: 'controller' | 'arbeiter'; name: string | null; teamName: string | null }
 
 /** The controller's picture of its team, for the chip: living workers, orders still lying in the store, two controllers claiming it. */
-export type TeamStand = { mitglieder: number; offen: number; konflikt: 'mehrere' | null }
+export type TeamStand = { mitglieder: number; offen: number; konflikt: 'mehrere' | null; /** Orders of the last answer held for the "Send orders" button. */ gehalten?: number }
 
 /** An order for this worker that waits for the person (the last answer asks something): shown with the buttons Run and Discard. */
 export type AuftragWartet = { id: string; vonName: string; modell: string; effort: string }

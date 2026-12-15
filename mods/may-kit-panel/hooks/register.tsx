@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { CoreEngineInterface, ElementConstructor, Register, RenderChildren, SvgProps } from 'claude-code'
 
-import type { Hinweis, Mitglied, Modellwahl, ReviewHintergrund, Sprache, TeamRolle, TeamStand, Vorher } from '../types'
+import type { Befehl, Hinweis, Mitglied, Modellwahl, ReviewHintergrund, Sprache, TeamRolle, TeamStand, Vorher } from '../types'
 import {
   modellKurz,
   modellRang,
@@ -34,11 +34,15 @@ import {
   teamAnzeige,
   titelAus,
   mitgliedAus,
+  befehlAus,
+  auftraegeAus,
+  zielWaehlen,
+  teamZeile,
   teamArgs,
   controllerVon,
   lebendig,
 } from './kern.ts'
-import type { AutoSchritt, AutoWartet, HinweisArt } from './kern.ts'
+import type { AutoSchritt, AutoWartet, HinweisArt, Auftrag } from './kern.ts'
 export {
   modellKurz,
   modellRang,
@@ -1217,6 +1221,8 @@ let ruhtSeit = Date.now()
 /** The last answer ends with an open question to the person. */
 let frageOffen = false
 let letzterHerzschlag = 0
+/** Orders of the controller's last answer that wait for the "Send orders" button (auto mode off, a pause, the person wrote into the turn). A reload loses them. */
+let gehalten: Auftrag[] = []
 /** The team role carried over a /clear, like auto mode. undefined: nothing to carry. */
 let teamNachClear: TeamRolle | null | undefined
 /** Writes of the member entry run one after the other: a late one must not drop what an earlier one added. */
@@ -1326,6 +1332,7 @@ async function teamStandSetzen($: Dollar, ich: Mitglied) {
     mitglieder: alle.filter(m => m.team === ich.team && m.rolle === 'arbeiter' && lebendig(m, jetzt)).length,
     offen,
     konflikt: controllerVon(ich.team, alle, jetzt) === 'mehrere' ? 'mehrere' : null,
+    ...(gehalten.length > 0 ? { gehalten: gehalten.length } : {}),
   }
   if (JSON.stringify(stand) !== JSON.stringify(await read($, teamStand))) await update($, teamStand, () => stand).catch(() => undefined)
 }
@@ -1354,6 +1361,115 @@ function herzschlag($: Dollar) {
   if (Date.now() - letzterHerzschlag < HERZSCHLAG_MS) return
   letzterHerzschlag = Date.now() // a slow write must not start a second one
   void mitgliedSchreiben($).catch(() => undefined)
+}
+
+
+/** This chat's own member entry as the store has it (null before its first write). */
+async function ichLesen($: Dollar): Promise<Mitglied | null> {
+  const sid = await $.session.id().catch(() => '')
+  return sid ? mitgliedAus(await $.store.get(MITGLIED_PRAEFIX + sid).catch(() => undefined)) : null
+}
+
+/** Every order entry of the store that reads as one, by the key's tail (the worker's session id). */
+async function befehleLesen($: Dollar): Promise<Befehl[]> {
+  const keys = await $.store.keys().catch(() => [] as string[])
+  const alle = await Promise.all(keys.filter(k => k.startsWith(BEFEHL_PRAEFIX)).map(k => $.store.get(k).then(befehlAus, () => null)))
+  return alle.filter((b): b is Befehl => b !== null)
+}
+
+/**
+ * Hands orders to the workers: the target is chosen afresh (a worker may have closed since the answer),
+ * the entry `befehl:<worker>` is written only while none lies there (`ifVersion: 0`: an older order is not
+ * overwritten), and every order that cannot go says why in a toast. Returns how many were written.
+ */
+async function auftraegeZustellen($: Dollar, liste: Auftrag[], spr: Sprache): Promise<number> {
+  const t = TEXTE[spr]
+  const ich = await ichLesen($)
+  if (!ich || ich.rolle !== 'controller') return 0
+  const jetzt = Date.now()
+  const alle = await mitgliederLesen($)
+  if (controllerVon(ich.team, alle, jetzt) === 'mehrere') {
+    $.ui.toast(t.zweiController)
+    return 0
+  }
+  let geschrieben = 0
+  for (const a of liste) {
+    // `free` skips a worker that still has an order lying: a second block of the same answer takes another one
+    const belegt = new Set((await befehleLesen($)).map(b => b.an))
+    const kandidaten = a.ziel === 'free' ? alle.filter(m => !belegt.has(m.sessionId)) : alle
+    const z = zielWaehlen(a.ziel, ich.team, kandidaten, a.modell, jetzt)
+    if ('grund' in z) {
+      $.ui.toast(z.grund === 'unbekannt' ? t.zielUnbekannt(a.ziel) : z.grund === 'mehrdeutig' ? t.zielMehrdeutig(a.ziel) : z.grund === 'tot' ? t.zielTot(a.ziel) : t.keinFreier)
+      continue
+    }
+    const b: Befehl = {
+      id: `${jetzt}-${Math.random().toString(36).slice(2, 8)}`,
+      team: ich.team,
+      von: ich.sessionId,
+      vonName: ich.name,
+      an: z.ok.sessionId,
+      modell: a.modell,
+      effort: a.effort,
+      compact: a.compact,
+      text: a.text,
+      at: jetzt,
+    }
+    try {
+      const r = await $.store.set(BEFEHL_PRAEFIX + z.ok.sessionId, b, { ifVersion: 0 })
+      if (r && r.isSet === false) $.ui.toast(t.auftragBelegt(z.ok.name))
+      else geschrieben++
+    } catch (err) {
+      $.ui.toast(t.nichtGesendet(err instanceof Error ? err.message : String(err)))
+    }
+  }
+  await teamStandSetzen($, ich).catch(() => undefined)
+  return geschrieben
+}
+
+/**
+ * The end of the controller's answer: its `WORKER ORDER` blocks go out at once while auto mode is on and
+ * nothing holds it (no pause, the person did not write into the turn, fewer than AUTO_MAX orders since their
+ * last prompt); else they wait for the button. An open question in the same answer holds nothing back: it
+ * is the person's, the order another chat's.
+ */
+async function auftraegeVerteilen($: Dollar) {
+  const rolle = await read($, team).catch(() => null)
+  if (rolle?.rolle !== 'controller') return
+  const { inRunde } = await rundeLesen($)
+  const liste = auftraegeAus(inRunde)
+  if (liste.length === 0) return
+  const spr = await read($, sprache).catch((): Sprache => 'en')
+  const t = TEXTE[spr]
+  const sofort = (await read($, auto).catch(() => false)) && !pauseAn && !(personBei > rundeBei)
+  if (sofort && autoFolge + liste.length <= AUTO_MAX) {
+    autoFolge += liste.length
+    gehalten = []
+    await auftraegeZustellen($, liste, spr)
+    return
+  }
+  if (sofort) $.ui.toast(t.autoPause.grenze(AUTO_MAX))
+  gehalten = liste
+  const ich = await ichLesen($)
+  if (ich) await teamStandSetzen($, ich).catch(() => undefined)
+}
+
+/** The "Send orders" button: the held orders go out now (the person's press is the release). */
+async function gehalteneSenden($: Dollar, spr: Sprache) {
+  const liste = gehalten
+  gehalten = []
+  await auftraegeZustellen($, liste, spr)
+}
+
+/** The team line for the controller's prompt (English): null unless the chat is a controller with a living worker beside it. */
+async function teamZeileLesen($: Dollar): Promise<string | null> {
+  const rolle = await read($, team).catch(() => null)
+  if (rolle?.rolle !== 'controller') return null
+  const ich = await ichLesen($)
+  if (!ich) return null
+  const jetzt = Date.now()
+  const alle = await mitgliederLesen($)
+  if (!alle.some(m => m.team === ich.team && m.sessionId !== ich.sessionId && lebendig(m, jetzt))) return null
+  return teamZeile(ich, alle, await befehleLesen($), jetzt)
 }
 
 /** `/team …`: sets, shows or removes this chat's role. The answer is the command's output line. */
@@ -1397,6 +1513,12 @@ export const register: Register = on => {
     void $.command
       .register({ name: 'team', description: 'Controller or worker role of this chat (orders between chats)', argumentHint: 'controller | worker [name] | off' })
       .catch(() => undefined)
+    const stand = await read($, teamStand).catch(() => null)
+    if (stand?.gehalten && gehalten.length === 0) {
+      // a reload of the panel (the atoms stay, the module's variables do not)
+      $.ui.toast(TEXTE[await read($, sprache).catch((): Sprache => 'en')].auftraegeVerloren)
+      await update($, teamStand, s => (s ? { mitglieder: s.mitglieder, offen: s.offen, konflikt: s.konflikt } : s)).catch(() => undefined)
+    }
     void teamAufraeumen($)
       .catch(() => undefined)
       .then(() => mitgliedSchreiben($))
@@ -1526,7 +1648,11 @@ export const register: Register = on => {
     }
     // The engine's own message (a notification) and a local built-in command get no line: no model
     // turn of the person's begins with them. Skills and prompt commands (/code-review, …) do.
-    if (!lokal && !e.isMeta && !pauseAuftrag) zusatz.push(kontextZeile(await laufendLesen($).catch(() => null)))
+    if (!lokal && !e.isMeta && !pauseAuftrag) {
+      zusatz.push(kontextZeile(await laufendLesen($).catch(() => null)))
+      const teamLinie = await teamZeileLesen($).catch(() => null)
+      if (teamLinie) zusatz.push(teamLinie)
+    }
     return zusatz.length > 0 ? next({ ...e, context: [...(e.context ?? []), ...zusatz] }) : next(e)
   })
 
@@ -1613,6 +1739,8 @@ export const register: Register = on => {
       } catch {
         // reading the transcript failed: keep the buttons as they were
       }
+      // controller: the WORKER ORDER blocks of this answer (not awaited, and apart from the evaluation above)
+      if (e.reason === 'answer') void auftraegeVerteilen($).catch(() => undefined)
       // after the pause: a chain started on this answer carries on in place of the order to go on; without
       // the answer read, weiterMachen reads it itself
       if (nachPause && !kette) void weiterMachen($, nachPause, gelesen).catch(() => undefined)
@@ -1891,6 +2019,7 @@ export const register: Register = on => {
         (id !== 'zurueck' || zurueckZu !== null) &&
         (id !== 'team' || teamJetzt !== null),
     )
+    const auftraegeSendenDruecken = () => void gehalteneSenden($, spr).catch(() => undefined)
     const hilfeUmschalten = () => {
       void update($, hilfe, offen => !offen).catch(() => undefined)
     }
@@ -1909,6 +2038,7 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
       <Box flexDirection="row" alignItems="center" columnGap={1}>
+        {teamStandJetzt?.gehalten ? <Button key="auftraege" label={t.auftraegeSenden(teamStandJetzt.gehalten)} variant="primary" onPress={auftraegeSendenDruecken} /> : null}
         {teamChip ? mitTipp('team', <Button key="team" label={teamChip} variant="secondary" dimColor={!teamStandJetzt?.konflikt} onPress={hilfeUmschalten} />) : null}
         {mitTipp(
           'modell',

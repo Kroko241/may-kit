@@ -956,3 +956,21 @@ export function teamArgs(args: string): TeamArgs {
   }
   return { art: 'fehler' }
 }
+
+/** A store entry as an order, or null when it is none. Whether its values are fit to run is `annehmen`'s question. */
+export function befehlAus(x: unknown): Befehl | null {
+  if (typeof x !== 'object' || x === null) return null
+  const o = x as Record<string, unknown>
+  const ok =
+    typeof o.id === 'string' &&
+    typeof o.team === 'string' &&
+    typeof o.von === 'string' &&
+    typeof o.vonName === 'string' &&
+    typeof o.an === 'string' &&
+    typeof o.modell === 'string' &&
+    typeof o.effort === 'string' &&
+    typeof o.compact === 'boolean' &&
+    typeof o.text === 'string' &&
+    typeof o.at === 'number'
+  return ok ? (o as unknown as Befehl) : null
+}

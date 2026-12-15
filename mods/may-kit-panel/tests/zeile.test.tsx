@@ -459,6 +459,8 @@ function autoBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an:
   })
   const speicher = new Map<string, unknown>()
   on('store.get', (_, e) => ({ value: speicher.get(e.key) }) as never)
+  // `ifVersion` (the panel writes `befehl:` keys with `ifVersion: 0`) is the engine's to decide under the
+  // store's lock; this stand-in does not model it, so no test here claims an order is not overwritten
   on('store.set', (_, e) => (speicher.set(e.key, e.value), { value: undefined }) as never)
   let antwort = AUTO_ANTWORT
   on('session.messages', () => ({ value: [{ role: 'user', text: 'go' }, { role: 'assistant', text: antwort }] }) as never)
@@ -1307,4 +1309,92 @@ test('a chat without a role writes nothing into the store', async ($, on) => {
   await b.ende('t1')
   await b.warten()
   expect([...b.speicher.keys()].filter(k => k.startsWith('mitglied:'))).toEqual([])
+})
+
+// ── Controller: WORKER ORDER blocks become entries in the store ─────────────────────────────────────
+
+const ZWEI_AUFTRAEGE = [
+  'Orders out.',
+  'WORKER ORDER → 1 · Sonnet high · compact',
+  '```',
+  'Implement stage 3.',
+  '```',
+  'WORKER ORDER → „2“ · Opus xhigh',
+  '```',
+  'Plan the next part.',
+  '```',
+].join('\n')
+
+function arbeiterSetzen(b: ReturnType<typeof teamBuehne>, namen: string[]) {
+  const jetzt = Date.now()
+  for (const n of namen)
+    b.speicher.set(`mitglied:w${n}`, { sessionId: `w${n}`, team: TEAM_ID, rolle: 'arbeiter', name: n, modell: 'sonnet', effort: 'high', ruht: true, frage: false, seit: jetzt - 60_000, lebt: jetzt })
+}
+
+async function alsController(b: ReturnType<typeof teamBuehne>, $: Parameters<TestBody>[0]) {
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await $.command.run({ command: 'team', args: 'controller' })
+  await b.warten()
+}
+
+test('controller, auto on: two blocks write two orders for the named workers', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['1', '2'])
+  await alsController(b, $)
+  b.antwortSetzen(ZWEI_AUFTRAEGE)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ team: TEAM_ID, von: 'c-1', an: 'w1', modell: 'sonnet', effort: 'high', compact: true, text: 'Implement stage 3.' })
+  expect(b.speicher.get('befehl:w2')).toMatchObject({ an: 'w2', modell: 'opus', effort: 'xhigh', compact: false, text: 'Plan the next part.' })
+})
+
+test('controller, auto off: the orders wait for the button, a press sends them', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  arbeiterSetzen(b, ['1', '2'])
+  await alsController(b, $)
+  b.antwortSetzen(ZWEI_AUFTRAEGE)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect([...b.speicher.keys()].filter(k => k.startsWith('befehl:'))).toEqual([])
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await ui.find({ key: 'auftraege' }))?.props.label).toBe('Send orders (2)')
+  await ui.press({ key: 'auftraege' })
+  await b.warten()
+  expect([...b.speicher.keys()].filter(k => k.startsWith('befehl:')).sort()).toEqual(['befehl:w1', 'befehl:w2'])
+  await ui.unmount()
+  const nach = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect(await nach.find({ key: 'auftraege' })).toBeUndefined()
+  await nach.unmount()
+})
+
+test('controller: an unknown target is said; a second `free` block finds no worker once the first took the only one', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['1'])
+  await alsController(b, $)
+  b.antwortSetzen(
+    ['WORKER ORDER → 7 · Sonnet high', '```', 'x', '```', 'WORKER ORDER → free · Sonnet high', '```', 'first', '```', 'WORKER ORDER → free · Sonnet high', '```', 'second', '```'].join('\n'),
+  )
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect([...b.speicher.keys()].filter(k => k.startsWith('befehl:'))).toEqual(['befehl:w1'])
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ text: 'first' })
+  expect(b.toasts.join()).toContain('No worker \\"7\\" in the team')
+  expect(b.toasts.join()).toContain('No worker is free')
+})
+
+test('controller: the prompt carries the team line beside the model line, only with a living worker', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  await alsController(b, $)
+  await b.person('first')
+  expect(b.eingang.at(-1)?.context?.some(z => z.startsWith('may-kit team'))).toBe(false)
+  arbeiterSetzen(b, ['1'])
+  await b.person('second')
+  const kontext = b.eingang.at(-1)?.context ?? []
+  expect(kontext[0]).toMatch(/^may-kit: /)
+  expect(kontext.find(z => z.startsWith('may-kit team'))).toContain('„1“ Sonnet high, idle')
 })
