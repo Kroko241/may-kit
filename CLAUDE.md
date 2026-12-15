@@ -237,9 +237,9 @@ REVIEW RECOMMENDATION
 
 ---
 
-## 7. Browser: shared Chrome (example from the author's machine — drop or replace)
+## 7. Browser: shared Chrome (only where it is set up)
 
-The MCP server `chrome-devtools` (user scope) hangs on **one** Chrome that all sessions share (`~/.claude/tools/chrome-geteilt.mjs`, port 9333, profile `~/.cache/chrome-devtools-mcp/chrome-profile`, logged in there). Specific to that setup; delete or describe your own.
+Applies where the MCP server `chrome-devtools` (user scope) runs `chrome-geteilt.mjs`; set up with `install.ps1 -Chrome` (may-kit `tools/`). It hangs on **one** Chrome that all sessions share: port 9333, profile `~/.cache/chrome-devtools-mcp/chrome-profile`, logged in there, one profile per machine.
 
 - Open a **tab of your own** with `new_page` and work only in it; never select, operate or close foreign tabs (`list_pages` shows them all). Close your tab at the end with `close_page`.
 - Don't log out or switch accounts; the login belongs to all sessions.
