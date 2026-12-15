@@ -38,6 +38,7 @@ import {
   auftraegeAus,
   zielWaehlen,
   teamZeile,
+  kernzeile,
   annehmen,
   auftragText,
   teamArgs,
@@ -1262,6 +1263,8 @@ let ruhtZustand = true
 let ruhtSeit = Date.now()
 /** The last answer ends with an open question to the person. */
 let frageOffen = false
+/** An order was submitted and its turn has not ended: that turn's closing line becomes the entry's `meldung`. */
+let meldungOffen = false
 let letzterHerzschlag = 0
 /** Orders of the controller's last answer that wait for the "Send orders" button (auto mode off, a pause, the person wrote into the turn). A reload loses them. */
 let gehalten: Auftrag[] = []
@@ -1350,7 +1353,8 @@ async function mitgliedSchreibenJetzt($: Dollar, teil?: Partial<Pick<Mitglied, '
   const m: Mitglied = {
     ...(alt?.auftrag ? { auftrag: alt.auftrag } : {}),
     ...(alt?.quittung ? { quittung: alt.quittung } : {}),
-    ...(alt?.meldung ? { meldung: alt.meldung } : {}),
+    // a new order starts the report over
+    ...(alt?.meldung && !teil?.auftrag ? { meldung: alt.meldung } : {}),
     ...(Array.isArray(alt?.frueher) ? { frueher: alt.frueher } : {}),
     ...(teil ?? {}),
     sessionId: sid,
@@ -1679,12 +1683,17 @@ async function auftragAusfuehren($: Dollar, b: Befehl, nehmen: () => Promise<boo
       return $.ui.toast(t.auftragNichtAusgefuehrt('compaction'))
     }
     if (await halt()) return zurueckLegen(stopGrund())
+    // The order is entered before it goes in: that starts the report over, and the turn's end (which may come
+    // before submit returns) writes the new one behind it.
+    await mitgliedSchreiben($, { auftrag: { id: b.id, text: b.text.slice(0, 120), at: Date.now() } })
+    meldungOffen = true
     const r = await $.prompt.submit({ text: auftragText(b, spr) })
     if (r.drop !== undefined) {
+      meldungOffen = false
       await mitgliedSchreiben($, { quittung: quittung('fehler', r.drop) })
       return $.ui.toast(t.nichtGesendet(r.drop))
     }
-    await mitgliedSchreiben($, { auftrag: { id: b.id, text: b.text.slice(0, 120), at: Date.now() }, quittung: quittung('ausgefuehrt') })
+    await mitgliedSchreiben($, { quittung: quittung('ausgefuehrt') })
   } catch (err) {
     const grund = err instanceof Error ? err.message : String(err)
     await mitgliedSchreiben($, { quittung: quittung('fehler', grund) }).catch(() => undefined)
@@ -1833,6 +1842,7 @@ export const register: Register = on => {
       }
       // what the old conversation said is over: no open question, no interrupted turn, no held orders
       frageOffen = false
+      meldungOffen = false
       abgebrochen = false
       gehalten = []
       ruhtSeit = Date.now()
@@ -1959,6 +1969,9 @@ export const register: Register = on => {
       laufend = null
       frageOffen = e.reason === 'answer' && offeneFrage(e.answer)
       abgebrochen = e.reason !== 'answer'
+      // the end of the turn an order started: its closing line is what the worker reports (an interrupted turn reports nothing)
+      const gemeldet = meldungOffen && e.reason === 'answer' ? kernzeile(e.answer) : ''
+      meldungOffen = false
       await pauseLesen($, true).catch(() => undefined)
       // lifted while this turn ran: what follows is decided on its answer, below
       let nachPause = weiterNachRunde
@@ -2043,7 +2056,7 @@ export const register: Register = on => {
       if (nachPause && !kette) void weiterMachen($, nachPause, gelesen).catch(() => undefined)
       // a chain that waited for this turn to end (the compaction after a review in the background)
       rundenWarterWecken($, e.reason === 'answer' ? 'antwort' : 'abbruch')
-      void mitgliedSchreiben($).catch(() => undefined)
+      void mitgliedSchreiben($, gemeldet ? { meldung: gemeldet } : undefined).catch(() => undefined)
     }
     return next(e)
   })

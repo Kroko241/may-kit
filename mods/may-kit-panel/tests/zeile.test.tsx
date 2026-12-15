@@ -1437,6 +1437,27 @@ test('worker at rest: /model, /effort, then the order framed, receipt written, o
   expect(b.speicher.get('mitglied:w-1')).toMatchObject({ auftrag: { id: 'b-1', text: 'Say hello.' }, quittung: { id: 'b-1', status: 'ausgefuehrt' } })
 })
 
+test('worker: the closing line of the order\'s turn becomes the entry\'s report, an interrupted turn reports nothing', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $)
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
+  await b.pollen()
+  expect((b.speicher.get('mitglied:w-1') as { meldung?: string }).meldung).toBeUndefined()
+  b.antwortSetzen('**Model:** Sonnet high fits.\n\n**Done:** Stage 1 — `x` is ready.\n- detail')
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ meldung: 'Done: Stage 1 — x is ready.' })
+  // the next order starts the report over; its turn is cut off: no report
+  b.speicher.set('befehl:w-1', { ...BEFEHL(Date.now()), id: 'b-2' })
+  await b.pollen()
+  expect((b.speicher.get('mitglied:w-1') as { meldung?: string }).meldung).toBeUndefined()
+  await b.beginn('t2')
+  await b.ende('t2', { reason: 'interrupted', isAborted: true })
+  await b.warten()
+  expect((b.speicher.get('mitglied:w-1') as { meldung?: string }).meldung).toBeUndefined()
+})
+
 test('worker in a running turn: the order waits and runs once the turn is over', async ($, on) => {
   const b = arbeiterBuehne($, on)
   await alsArbeiter(b, $)

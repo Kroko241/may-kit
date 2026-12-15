@@ -5,6 +5,7 @@ import {
   auftraegeAus,
   auftragText,
   controllerVon,
+  kernzeile,
   mitgliedAus,
   nameNorm,
   teamArgs,
@@ -294,4 +295,24 @@ test('annehmen: ein Auftrag von einer früheren ID des Controllers (vor seinem /
   const neu = { ...controller, sessionId: 'c-neu', frueher: ['c1'] }
   expect(annehmen(befehl(), ich, [neu, ich], JETZT)).toBe(true)
   expect(annehmen(befehl({ von: 'c-fremd' }), ich, [neu, ich], JETZT)).toBe('controller')
+})
+
+// ── kernzeile / meldung ─────────────────────────────────────────────────────────────────────────
+
+test('kernzeile: die erste Zeile nach der Modellzeile, ohne Markdown, nie aus einem Codezaun', () => {
+  expect(kernzeile('**Model:** Sonnet high fits.\n\n**Done:** Stage 3 — `x` wraps.\n- a')).toBe('Done: Stage 3 — x wraps.')
+  expect(kernzeile('```\nignored\n```\n- **Cause:** a   b')).toBe('Cause: a b')
+  expect(kernzeile('')).toBe('')
+  expect(kernzeile('**Model:** only the model line')).toBe('')
+  expect(kernzeile('x'.repeat(300))).toHaveLength(200)
+})
+
+test('teamZeile: die Meldung eines ruhenden Arbeiters steht gekürzt dabei, die eines beschäftigten nicht', () => {
+  const lang = 'Done: ' + 'a'.repeat(100)
+  const w1 = mitglied({ sessionId: 'a', name: '1', meldung: lang })
+  const w2 = mitglied({ sessionId: 'b', name: '2', ruht: false, meldung: 'old' })
+  const z = teamZeile(controller, [controller, w1, w2], [], JETZT)
+  expect(z).toContain('„1“ Sonnet high, idle — reported: Done: ' + 'a'.repeat(53) + '…')
+  expect(z).not.toContain('old')
+  expect(z.length).toBeLessThanOrEqual(600)
 })

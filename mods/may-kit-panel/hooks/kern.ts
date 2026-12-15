@@ -889,6 +889,31 @@ const uhr = (ms: number) => {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 const QUITTUNG_MAX_MS = 2 * 3_600_000
+export const MELDUNG_MAX = 200
+
+/**
+ * The core line of an answer, what a worker reports to its controller after an order: the first line that
+ * is not the model line, not empty and not inside a code fence, without markdown marks, at most 200
+ * characters ('' when the answer holds no such line).
+ */
+export function kernzeile(antwort: string): string {
+  let zaun = false
+  for (const roh of String(antwort ?? '').split(/\r?\n/)) {
+    const z = roh.trim()
+    if (/^(```|~~~)/.test(z)) {
+      zaun = !zaun
+      continue
+    }
+    if (zaun || !z || /^\*\*(Model|Modell):\*\*/i.test(z)) continue
+    const sauber = z
+      .replace(/\*\*|__|`/g, '')
+      .replace(/^[-*>#\s]+/, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (sauber) return kurz(sauber, MELDUNG_MAX)
+  }
+  return ''
+}
 
 /**
  * The controller's view of its team, one line behind the prompt (English, like the other context line):
@@ -903,7 +928,9 @@ export function teamZeile(ich: Mitglied, alle: Mitglied[], offen: Befehl[], jetz
     if (!lebendig(m, jetzt)) return `„${m.name}“ gone`
     const dauer = !m.ruht ? ` ${Math.max(0, Math.round((jetzt - m.seit) / 60000))} min` : ''
     const auftrag = !m.ruht && m.auftrag ? ` (order ${kurz(m.auftrag.text.replace(/\s+/g, ' '), 30)})` : ''
-    return `„${m.name}“ ${lauf ? `${lauf}, ` : ''}${zustand(m)}${dauer}${auftrag}`
+    // what the worker said at the end of its last order, shortened: the line holds ten workers
+    const gemeldet = m.ruht && m.meldung ? ` — reported: ${kurz(m.meldung.replace(/\s+/g, ' '), 60)}` : ''
+    return `„${m.name}“ ${lauf ? `${lauf}, ` : ''}${zustand(m)}${dauer}${auftrag}${gemeldet}`
   })
   const wartend = offen
     .filter(b => b.team === ich.team)
