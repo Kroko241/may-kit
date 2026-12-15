@@ -116,3 +116,9 @@ Vor Teil 2 zu klären: Schließen bei Session-Ende statt Stop (Vorschlag oben); 
 ## Stand
 
 - 2026-12-15: Plan (Arbeiter „3“).
+- 2026-12-15: Teil 1 umgesetzt. Abweichungen: Die Eintragserkennung liest `.claude.json` (`tools/chrome-eintrag.cjs`,
+  gibt nur `missing`/`ours`/`other` aus) statt `claude mcp get`, weil dessen Health-Check den Server und damit ein
+  Chrome startet. Chrome wird nur vor einem neuen Eintrag gesucht (ein vorhandener kann seinen eigenen Pfad in `env`
+  tragen). `-RemoveChrome` sichert auch eine alte Kopie am Zielort weg, sonst käme die Einrichtung beim nächsten Lauf
+  wieder. Trockenlauf im Wegwerf-Zuhause (9 Fälle) wie erwartet, `claude mcp list` dort „Connected“, echte
+  `mcpServers` unverändert.

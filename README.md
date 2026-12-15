@@ -16,6 +16,7 @@ Out of the box, Claude Code leaves the process up to the model: it may plan a on
 | [`output-styles/marius.md`](output-styles/marius.md) | How Claude answers: result first, short, every hint in a fixed shape |
 | [`mods/may-kit-panel`](mods/may-kit-panel) | A row of buttons above the prompt that reads those hints and runs them |
 | [`mods/may-kit-sperren`](mods/may-kit-sperren/hooks/sperren.mjs) | Locks between parallel sessions on one working tree — only work that really collides waits (opt-in per repo: `.claude/sperren` starting with `an`) |
+| [`tools/chrome-geteilt.mjs`](tools/chrome-geteilt.mjs) | One Chrome for the browser tests of all sessions, instead of one per session fighting over the profile (opt-in: `install.ps1 -Chrome`, undo with `-RemoveChrome`) |
 
 ## How it works
 
@@ -179,6 +180,7 @@ set-user-settings.cjs     sets the settings keys, touches nothing else
 output-styles/marius.md   the output style
 mods/may-kit-panel/       the button panel (hooks/register.tsx, tests/); hooks/kern.ts is its reading of an answer as pure functions
 tools/auto-analyse.cjs    why auto mode acted or not: the panel's protocol, the transcripts
+tools/chrome-geteilt.mjs  the shared Chrome as MCP server; chrome-eintrag.cjs tells the installer whose the entry is
 tools/verbrauch-analyse.cjs  where a project's token budget goes: cost per model and reason, context base, cache rebuilds, tool output, answer length
 ```
 
