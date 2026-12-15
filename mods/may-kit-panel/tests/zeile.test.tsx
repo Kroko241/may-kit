@@ -466,6 +466,9 @@ function autoBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an:
   on('session.messages', () => ({ value: [{ role: 'user', text: 'go' }, { role: 'assistant', text: antwort }] }) as never)
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
+  // how many turns the conversation has had (a chat without a history has none)
+  let runden = 1
+  on('session.turns', () => ({ value: runden }) as never)
   const uhr = mock.clock(on)
   const person = (text: string, turnId?: string) => $.prompt.submit({ text, wait: false, origin: { kind: 'composer' }, ...(turnId ? { turnId } : {}) } as never)
   const beginn = (turnId: string, text = 'go') => $.turn.start({ text, turnId })
@@ -495,6 +498,7 @@ function autoBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an:
     warten,
     pollen,
     pauseSetzen,
+    rundenSetzen: (n: number) => void (runden = n),
     antwortSetzen: (text: string) => void (antwort = text),
     agentenSetzen: (liste: unknown[]) => void (agenten = liste),
   }
@@ -1072,6 +1076,458 @@ test('account-switch pause: an unreadable account file still pauses, and only a 
   expect(b.speicher.get('pause')).toMatchObject({ an: false, art: 'konto' })
 })
 
+// 2026-12-15, machine-switch pause (plan docs/plans/2026-12-15-rechnerwechsel.md): every chat with a history leaves a
+// handover file; lifting the pause never sends an order to carry on.
+const RECHNER_START = 'Pause for a machine switch: '
+const rechnerAuftraege = (b: ReturnType<typeof autoBuehne>) => b.vomPlugin.filter(t => t.startsWith(RECHNER_START))
+
+test('machine-switch pause: ⏏ sends the order into the running turn, once; subagents are refused, a notification gets the line', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  on('tool.call', () => ({ result: 'ran' }) as never)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.person('go')
+  await b.beginn('t1')
+  const aus = await $.ui.mount({ ...BAND, surface: 'vscode', props: { ...BAND.props, isWorking: true } })
+  expect((await aus.find({ key: 'rechner' }))?.props.label).toBe('⏏')
+  expect((await aus.find({ key: 'rechner' }))?.props.variant).toBe('secondary')
+  await aus.press({ key: 'rechner' })
+  await aus.unmount()
+  expect(b.speicher.get('pause')).toEqual({ an: true, seit: expect.any(Number), art: 'rechner' })
+  expect(b.toasts.join()).toContain('Machine switch: every chat writes its handover')
+  await b.pollen()
+  await b.pollen()
+  // into the running turn, with the file named
+  expect(rechnerAuftraege(b)).toHaveLength(1)
+  expect(rechnerAuftraege(b)[0]).toContain('`.claude/uebergabe/')
+  expect(rechnerAuftraege(b)[0]).not.toContain('Panel-Rolle')
+  // its subagents get the machine-switch words; a notification gets its line
+  b.agentenSetzen([{ id: 'a1', description: 'tests', type: 'general-purpose', status: 'running' }])
+  expect(JSON.stringify(await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a1' } as never))).toContain('may-kit: PAUSE (machine switch)')
+  await $.prompt.submit({ text: 'Background task finished', wait: false, isMeta: true, turnId: 't1', origin: { kind: 'task-notification' } } as never)
+  expect(b.eingang.at(-1)?.context?.[0]).toContain('may-kit: PAUSE (machine switch) is on.')
+  b.agentenSetzen([])
+  const an = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await an.find({ key: 'rechner' }))?.props.variant).toBe('primary')
+  await an.unmount()
+  // the turn ends, the chat rests: no second order for the same pause
+  await b.ende('t1')
+  await b.pollen()
+  await b.pollen()
+  expect(rechnerAuftraege(b)).toHaveLength(1)
+})
+
+test('machine-switch pause: a chat at rest gets the order too, as it loses its history as well', async ($, on) => {
+  const ruhend = autoBuehne($, on, false)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await ruhend.person('go')
+  await ruhend.beginn('t1')
+  await ruhend.ende('t1')
+  ruhend.speicher.set('pause', { an: true, seit: 5, art: 'rechner' })
+  await ruhend.pollen()
+  await ruhend.pollen()
+  expect(rechnerAuftraege(ruhend)).toHaveLength(1)
+})
+
+test('machine-switch pause: a chat without a history gets no order', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  b.rundenSetzen(0)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  b.speicher.set('pause', { an: true, seit: 5, art: 'rechner' })
+  await b.pollen()
+  await b.pollen()
+  expect(rechnerAuftraege(b)).toEqual([])
+  // once it has a history, the next poll sends it
+  b.rundenSetzen(1)
+  await b.pollen()
+  expect(rechnerAuftraege(b)).toHaveLength(1)
+})
+
+test('machine-switch pause: the same pause gets one order, a pause begun anew (a new start) gets a new one', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.person('go')
+  await b.beginn('t1')
+  await b.ende('t1')
+  b.speicher.set('pause', { an: true, seit: 5, art: 'rechner' })
+  await b.pollen()
+  await b.pollen()
+  await b.pollen()
+  expect(rechnerAuftraege(b)).toHaveLength(1)
+  b.speicher.set('pause', { an: false, seit: 6, art: 'rechner' })
+  await b.pollen()
+  b.speicher.set('pause', { an: true, seit: 7, art: 'rechner' })
+  await b.pollen()
+  await b.pollen()
+  expect(rechnerAuftraege(b)).toHaveLength(2)
+})
+
+test('machine-switch pause: lifting it sends no order to carry on, not for a running turn nor for one that rested', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.person('go')
+  await b.beginn('t1')
+  const aus = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await aus.press({ key: 'rechner' })
+  await aus.unmount()
+  await b.pollen()
+  expect(rechnerAuftraege(b)).toHaveLength(1)
+  b.antwortSetzen('Handover written, committed, pushed.')
+  await b.ende('t1')
+  const an = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await an.find({ key: 'rechner' }))?.props.variant).toBe('primary')
+  await an.press({ key: 'rechner' })
+  await an.unmount()
+  expect(b.speicher.get('pause')).toMatchObject({ an: false, art: 'rechner' })
+  expect(b.toasts.join()).toContain('Machine-switch pause lifted')
+  await b.pollen()
+  await b.pollen()
+  await b.warten()
+  // the one order of the pause, and nothing after it
+  expect(b.vomPlugin).toHaveLength(1)
+  // the same by ▶ of the pause button
+  b.speicher.set('pause', { an: true, seit: 9, art: 'rechner' })
+  await b.pollen()
+  const zeile = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await zeile.press({ key: 'pause' })
+  await zeile.unmount()
+  await b.pollen()
+  await b.pollen()
+  expect(b.vomPlugin.filter(t => !t.startsWith(RECHNER_START))).toEqual([])
+})
+
+test('machine-switch pause: ⏏ during a pause for the internet turns it into one; the turn that was warned gets the order at its end', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.person('go')
+  await b.beginn('t1')
+  b.pauseSetzen(true)
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG])
+  const zeile = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await zeile.press({ key: 'rechner' })
+  await zeile.unmount()
+  await b.pollen()
+  // the turn runs on and was warned: no second order into it
+  expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG])
+  b.antwortSetzen('State: committed.')
+  await b.ende('t1')
+  await b.pollen()
+  await b.pollen()
+  expect(b.vomPlugin).toHaveLength(2)
+  expect(b.vomPlugin[1]?.startsWith(RECHNER_START)).toBe(true)
+  expect(b.vomPlugin.filter(t => t.startsWith('Pause over'))).toEqual([])
+})
+
+const vor = (min: number) => Date.now() - min * 60_000
+
+test('machine-switch pause: back on the old machine — a new interactive process after more than an hour lifts it, without any order', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  b.speicher.set('pause', { an: true, seit: vor(90), art: 'rechner' })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.pollen()
+  expect(b.speicher.get('pause')).toMatchObject({ an: false, art: 'rechner' })
+  expect(b.toasts.join()).toContain('You are back on this machine')
+  expect(b.vomPlugin).toEqual([])
+})
+
+test('machine-switch pause: a pause of 20 minutes is the old machine\'s still, also for a new process (review 2026-12-15, M4)', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  b.speicher.set('pause', { an: true, seit: vor(20), art: 'rechner' })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.pollen()
+  expect(b.speicher.get('pause')).toMatchObject({ an: true })
+})
+
+test('machine-switch pause: a headless run lifts nothing, however old the pause', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  b.speicher.set('pause', { an: true, seit: vor(300), art: 'rechner' })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: false })
+  await b.pollen()
+  expect(b.speicher.get('pause')).toMatchObject({ an: true })
+})
+
+test('machine-switch pause: a reload of the panel lifts nothing and sends the order not again; the person\'s prompt lifts nothing either', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.person('go')
+  await b.beginn('t1')
+  await b.ende('t1')
+  b.speicher.set('pause', { an: true, seit: vor(90), art: 'rechner' })
+  await b.pollen()
+  await b.pollen()
+  expect(rechnerAuftraege(b)).toHaveLength(1)
+  // the panel reloads (session.start again, the state of the session stays): the old pause is not "the person is back"
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.pollen()
+  await b.pollen()
+  expect(b.speicher.get('pause')).toMatchObject({ an: true })
+  expect(rechnerAuftraege(b)).toHaveLength(1)
+  // an hour later the person writes: the chat is theirs, the pause stays for the others
+  await b.person('hello again')
+  expect(b.speicher.get('pause')).toMatchObject({ an: true })
+  // a pause for the internet is never lifted this way, either
+  b.speicher.set('pause', { an: true, seit: vor(600), art: 'netz' })
+  await b.person('and again')
+  expect(b.speicher.get('pause')).toMatchObject({ an: true })
+})
+
+test('machine-switch pause (H1): ⇄ during it is refused; ⏏ and ▶ lift it; nothing carries on', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.person('go')
+  await b.beginn('t1')
+  const aus = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await aus.press({ key: 'rechner' })
+  await aus.unmount()
+  await b.pollen()
+  expect(rechnerAuftraege(b)).toHaveLength(1)
+  // ⇄ does not turn it into an account-switch pause
+  const an = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await an.press({ key: 'konto' })
+  await an.unmount()
+  expect(b.speicher.get('pause')).toMatchObject({ an: true, art: 'rechner' })
+  expect(b.toasts.join()).toContain('lift it with ⏏ first')
+  // ▶ lifts it as ⏏ does, with the words of this pause
+  const zeile = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await zeile.press({ key: 'pause' })
+  await zeile.unmount()
+  expect(b.speicher.get('pause')).toMatchObject({ an: false, art: 'rechner' })
+  expect(b.toasts.join()).toContain('Machine-switch pause lifted')
+  b.antwortSetzen('Handover written.')
+  await b.ende('t1')
+  await b.pollen()
+  await b.pollen()
+  await b.warten()
+  expect(b.vomPlugin.filter(t => !t.startsWith(RECHNER_START))).toEqual([])
+})
+
+test('machine-switch pause (H1): turned into another kind meanwhile it still ends without an order or a chain, auto mode on', async ($, on) => {
+  const b = autoBuehne($, on, true)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.person('go')
+  await b.beginn('t1')
+  b.speicher.set('pause', { an: true, seit: 5, art: 'rechner' })
+  await b.pollen()
+  expect(rechnerAuftraege(b)).toHaveLength(1)
+  // another process (an older panel) turns it into an account-switch pause
+  b.speicher.set('pause', { an: true, seit: 6, art: 'konto', konto: 'a', datei: 'konto-datei' })
+  await b.pollen()
+  // the turn ends with a review recommendation: the chain is held by the pause, as it always is
+  await b.ende('t1')
+  await b.warten()
+  expect(b.vomPlugin.filter(t => !t.startsWith(RECHNER_START))).toEqual([])
+  b.speicher.set('pause', { an: false, seit: 7, art: 'konto' })
+  await b.pollen()
+  await b.pollen()
+  await b.warten()
+  // no order to carry on, no chain
+  expect(b.vomPlugin.filter(t => !t.startsWith(RECHNER_START))).toEqual([])
+  expect(b.toasts.join()).not.toContain('Account switched')
+})
+
+test('machine-switch pause: a chat the person writes to at the very moment the pause is read gets no order', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.person('go')
+  await b.beginn('t1')
+  await b.ende('t1')
+  b.speicher.set('pause', { an: true, seit: 5, art: 'rechner' })
+  // the prompt reads the switch first (the order is set to go out a moment later), then the chat is the person's
+  await b.person('wait, I am still here')
+  await b.warten()
+  await b.pollen()
+  expect(rechnerAuftraege(b)).toEqual([])
+})
+
+// The new machine: handover files lying in the repo's .claude/uebergabe/ (the chats there have lost their history).
+function uebergabenImRepo(on: Parameters<TestBody>[1], dateien: Record<string, string>, mehr: { transkript?: string; beiLesen?: (name: string) => void } = {}) {
+  const norm = (p: string) => p.split(String.fromCharCode(92)).join('/')
+  on('fs.list', (_, e, next) =>
+    norm(e.path).endsWith('/.claude/uebergabe')
+      ? ({ value: [...Object.keys(dateien).map(name => ({ name, kind: 'file', size: 1, mtimeMs: 1, isLink: false })), { name: 'README.md', kind: 'file', size: 1, mtimeMs: 1, isLink: false }, { name: 'alt', kind: 'dir', size: 0, mtimeMs: 0, isLink: false }] } as never)
+      : next(e),
+  )
+  on('fs.read', (_, e, next) => {
+    if (mehr.transkript !== undefined && norm(e.path).endsWith('/transcript.jsonl')) return { value: mehr.transkript } as never
+    const name = norm(e.path).split('/.claude/uebergabe/')[1]
+    if (name !== undefined && name in dateien) {
+      mehr.beiLesen?.(name)
+      return { value: dateien[name] } as never
+    }
+    return next(e)
+  })
+}
+
+const REPO_UEBERGABEN = {
+  '1.md': '# Übergabe 1\nPanel-Rolle: arbeiter „M4“\n\nAufgabe: …',
+  '4.md': '# Übergabe 4\nAufgabe: …',
+}
+
+test('machine switch, new machine: ⏏ shows the number of handovers; a press hands this chat the next free one with its role', async ($, on) => {
+  const b = teamBuehne($, on, 's-1')
+  b.rundenSetzen(0)
+  uebergabenImRepo(on, REPO_UEBERGABEN)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.warten()
+  const zeile = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  // README.md and folders do not count
+  expect((await zeile.find({ key: 'rechner' }))?.props.label).toBe('⏏ 2')
+  expect((await zeile.find({ key: 'rechner' }))?.props.variant).toBe('primary')
+  await zeile.press({ key: 'rechner' })
+  await zeile.unmount()
+  expect(b.speicher.get('pause')).toBeUndefined()
+  expect(b.vomPlugin).toHaveLength(1)
+  expect(b.vomPlugin[0]).toContain('you take over the session "1"')
+  expect(b.vomPlugin[0]).toContain('`.claude/uebergabe/1.md`')
+  expect(b.toasts.join()).toContain('Handover 1.md taken over')
+  // no tab title that matches the file: the person is told how to name the tab
+  expect(b.toasts.join()).toContain('/rename 1')
+  expect(b.speicher.get('uebergabeBelegt')).toEqual({ '1.md': { sitzung: 's-1', at: expect.any(Number) } })
+  // the role of the file is this chat's now
+  await b.warten()
+  const danach = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await danach.find({ key: 'team' }))?.props.label).toBe('Worker „M4“ · planner')
+  await danach.unmount()
+})
+
+test('machine switch, new machine: a file another chat holds is skipped', async ($, on) => {
+  const b = teamBuehne($, on, 's-2')
+  b.rundenSetzen(0)
+  uebergabenImRepo(on, REPO_UEBERGABEN)
+  b.speicher.set('uebergabeBelegt', { '1.md': { sitzung: 'andere', at: Date.now() - 60_000 } })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.warten()
+  const zeile = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await zeile.press({ key: 'rechner' })
+  await zeile.unmount()
+  expect(b.vomPlugin).toHaveLength(1)
+  expect(b.vomPlugin[0]).toContain('`.claude/uebergabe/4.md`')
+  // the first chat's claim stays, this chat's is added
+  expect(Object.keys(b.speicher.get('uebergabeBelegt') as object).sort()).toEqual(['1.md', '4.md'])
+})
+
+test('machine switch, new machine: all files held by others: told, nothing sent; a pause shows the plain button', async ($, on) => {
+  const b = teamBuehne($, on, 's-2b')
+  b.rundenSetzen(0)
+  uebergabenImRepo(on, REPO_UEBERGABEN)
+  b.speicher.set('uebergabeBelegt', { '1.md': { sitzung: 'a', at: Date.now() }, '4.md': { sitzung: 'b', at: Date.now() } })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.warten()
+  const zeile = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await zeile.press({ key: 'rechner' })
+  await zeile.unmount()
+  expect(b.vomPlugin).toEqual([])
+  expect(b.toasts.join()).toContain('Another chat has already taken over this handover')
+  // nothing was taken over, so a pause may still come: while it holds, the button is the pause's
+  b.pauseSetzen(true)
+  await b.pollen()
+  const pause = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await pause.find({ key: 'rechner' }))?.props.label).toBe('⏏')
+  await pause.unmount()
+})
+
+test('machine switch, new machine: the list is read fresh at the press — a file that came after the last look is taken over (review 2026-12-15, M1)', async ($, on) => {
+  const b = teamBuehne($, on, 's-4')
+  b.rundenSetzen(0)
+  const dateien: Record<string, string> = {}
+  uebergabenImRepo(on, dateien)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.warten()
+  dateien['7.md'] = '# Übergabe 7\n'
+  const zeile = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await zeile.find({ key: 'rechner' }))?.props.label).toBe('⏏')
+  await zeile.press({ key: 'rechner' })
+  await zeile.unmount()
+  expect(b.speicher.get('pause')).toBeUndefined()
+  expect(b.vomPlugin).toHaveLength(1)
+  expect(b.vomPlugin[0]).toContain('`.claude/uebergabe/7.md`')
+})
+
+test('machine switch, new machine: a second press after the takeover takes nothing over again (review 2026-12-15, M2); ⏏ is the pause button there', async ($, on) => {
+  const b = teamBuehne($, on, 's-6')
+  b.rundenSetzen(0)
+  uebergabenImRepo(on, REPO_UEBERGABEN)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.warten()
+  const zeile = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await zeile.press({ key: 'rechner' })
+  await zeile.press({ key: 'rechner' })
+  await zeile.unmount()
+  // one order, no pause started by the double press, the person is told what a second press would do
+  expect(b.vomPlugin).toHaveLength(1)
+  expect(b.speicher.get('pause')).toBeUndefined()
+  expect(b.toasts.join()).toContain('2 handovers lie in the repo')
+  await b.warten()
+  const danach = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await danach.find({ key: 'rechner' }))?.props.label).toBe('⏏')
+  expect((await danach.find({ key: 'rechner' }))?.props.variant).toBe('secondary')
+  await danach.unmount()
+})
+
+test('machine switch, new machine: a chat with a history takes none over; the first press only says so, a second within 5 s starts the pause (review 2026-12-15, M1)', async ($, on) => {
+  const b = teamBuehne($, on, 's-7')
+  uebergabenImRepo(on, REPO_UEBERGABEN)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.warten()
+  const zeile = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await zeile.find({ key: 'rechner' }))?.props.label).toBe('⏏')
+  await zeile.press({ key: 'rechner' })
+  expect(b.speicher.get('pause')).toBeUndefined()
+  expect(b.vomPlugin).toEqual([])
+  expect(b.toasts.join()).toContain('2 handovers lie in the repo')
+  await zeile.press({ key: 'rechner' })
+  await zeile.unmount()
+  expect(b.speicher.get('pause')).toMatchObject({ an: true, art: 'rechner' })
+})
+
+test('machine switch, new machine: a file that cannot be read gives this chat\'s claim back, and only that one (review 2026-12-15, L1)', async ($, on) => {
+  const b = teamBuehne($, on, 's-5')
+  b.rundenSetzen(0)
+  uebergabenImRepo(on, { '1.md': 'x' }, {
+    beiLesen: () => {
+      // another chat claims a file while this one reads
+      b.speicher.set('uebergabeBelegt', { ...(b.speicher.get('uebergabeBelegt') as object), '9.md': { sitzung: 'fremd', at: Date.now() } })
+      throw new Error('EBUSY')
+    },
+  })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.warten()
+  const zeile = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await zeile.press({ key: 'rechner' })
+  await zeile.unmount()
+  expect(b.vomPlugin).toEqual([])
+  expect(b.toasts.join()).toContain('Handover not read')
+  expect(b.speicher.get('uebergabeBelegt')).toEqual({ '9.md': { sitzung: 'fremd', at: expect.any(Number) } })
+})
+
+test('machine switch, new machine: a worker without a name in the file gets the file\'s key as its name', async ($, on) => {
+  const b = teamBuehne($, on, 's-8')
+  b.rundenSetzen(0)
+  uebergabenImRepo(on, { 'm4-a1b2c3d4.md': '# Übergabe m4\n- `Panel-Rolle: arbeiter`\n' })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.warten()
+  const zeile = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await zeile.press({ key: 'rechner' })
+  await zeile.unmount()
+  await b.warten()
+  expect(b.vomPlugin[0]).toContain('you take over the session "m4"')
+  const danach = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await danach.find({ key: 'team' }))?.props.label).toBe('Worker „m4“ · planner')
+  await danach.unmount()
+})
+
+test('machine switch, new machine: without a handover folder the button is the plain one and a press starts the pause', async ($, on) => {
+  const b = teamBuehne($, on, 's-3')
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.warten()
+  const zeile = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await zeile.find({ key: 'rechner' }))?.props.label).toBe('⏏')
+  expect((await zeile.find({ key: 'rechner' }))?.props.variant).toBe('secondary')
+  await zeile.press({ key: 'rechner' })
+  await zeile.unmount()
+  expect(b.speicher.get('pause')).toMatchObject({ an: true, art: 'rechner' })
+})
+
 // Review 2026-12-09 of e803c5c: the findings, each as a test of the fixed behaviour.
 const ZUSAMMENFASSUNG = { messages: [{ role: 'user', text: 'Summary of the stage.', toolUses: [] }] }
 
@@ -1626,4 +2082,19 @@ test('controller /clear: the old entry leaves at once, the new one names the old
   expect(await ui.find({ key: 'auftraege' })).toBeUndefined()
   expect((await ui.find({ key: 'team' }))?.props.label).toBe('Controller · planner (1)')
   await ui.unmount()
+})
+
+// The tab title comes from the transcript through `$.session.info()`, which the installed test host does not know: the
+// choice by title is tested on the pure functions (hinweis.test.ts); here the id alone names the file.
+test('machine-switch pause: without a tab title the order names the file by the first 8 characters of the session id', async ($, on) => {
+  const b = teamBuehne($, on, 'A1B2C3D4-0000-4000-8000-123456789ABC')
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.person('go')
+  await b.beginn('t1')
+  await b.ende('t1')
+  b.speicher.set('pause', { an: true, seit: 5, art: 'rechner' })
+  await b.pollen()
+  await b.pollen()
+  expect(rechnerAuftraege(b)).toHaveLength(1)
+  expect(rechnerAuftraege(b)[0]).toContain('`.claude/uebergabe/a1b2c3d4.md`')
 })

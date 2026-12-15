@@ -50,7 +50,21 @@ import {
   reviewerFestlegen,
   nachParallelStart,
   pauseWert,
+  uebergabeSchluessel,
+  uebergabeWaehlen,
+  uebergabeDateien,
+  uebergabeBelegen,
+  uebergabeBelegtAus,
+  uebergabeRolle,
+  uebergabeDateiname,
+  uebergabeBasis,
+  uebergabeBelegtZurueck,
+  uebergabeId8,
+  rolleZeile,
+  rechnerPauseAlt,
+  istRechnerBefehl,
 } from '../hooks/register'
+import { DE, EN } from '../hooks/kern.ts'
 
 const REVIEW = [
   'Done: E12.c on dev.',
@@ -1214,12 +1228,164 @@ test('parallel review: the field counts inside the block only', () => {
   expect(reviewInfo(`${REVIEW}\n\n- Parallel: Yes`)?.parallel).toBe(false)
 })
 
-test('the pause switch: kind and account read from the store; a value of an older panel is a pause for the internet', () => {
-  expect(pauseWert({ an: true, seit: 1 })).toEqual({ an: true, art: 'netz', konto: null, datei: null })
-  expect(pauseWert({ an: true, seit: 1, art: 'konto', konto: ' c\n', datei: 'C:/u/.claude-accounts/current' })).toEqual({ an: true, art: 'konto', konto: 'c', datei: 'C:/u/.claude-accounts/current' })
-  expect(pauseWert({ an: true, art: 'konto', konto: '  ' })).toEqual({ an: true, art: 'konto', konto: null, datei: null })
-  expect(pauseWert({ an: 'yes', art: 'other' })).toEqual({ an: false, art: 'netz', konto: null, datei: null })
-  expect(pauseWert(undefined)).toEqual({ an: false, art: 'netz', konto: null, datei: null })
+test('the pause switch: kind, start and account read from the store; a value of an older panel is a pause for the internet', () => {
+  expect(pauseWert({ an: true, seit: 1 })).toEqual({ an: true, art: 'netz', seit: 1, konto: null, datei: null })
+  expect(pauseWert({ an: true, seit: 1, art: 'konto', konto: ' c\n', datei: 'C:/u/.claude-accounts/current' })).toEqual({ an: true, art: 'konto', seit: 1, konto: 'c', datei: 'C:/u/.claude-accounts/current' })
+  expect(pauseWert({ an: true, art: 'konto', konto: '  ' })).toEqual({ an: true, art: 'konto', seit: null, konto: null, datei: null })
+  expect(pauseWert({ an: 'yes', art: 'other' })).toEqual({ an: false, art: 'netz', seit: null, konto: null, datei: null })
+  expect(pauseWert(undefined)).toEqual({ an: false, art: 'netz', seit: null, konto: null, datei: null })
+  // the machine switch (2026-12-15); a start that is no positive number reads as unknown
+  expect(pauseWert({ an: true, seit: 1_700_000_000_000, art: 'rechner' })).toEqual({ an: true, art: 'rechner', seit: 1_700_000_000_000, konto: null, datei: null })
+  expect(pauseWert({ an: true, seit: 0, art: 'rechner' }).seit).toBeNull()
+  expect(pauseWert({ an: true, seit: '5', art: 'rechner' }).seit).toBeNull()
+})
+
+test('machine switch: the file key out of the tab title', () => {
+  expect(uebergabeSchluessel('„4“')).toBe('4')
+  expect(uebergabeSchluessel('Controller')).toBe('controller')
+  expect(uebergabeSchluessel('Übergabe Prüfrunde')).toBe('übergabe-prüfrunde')
+  expect(uebergabeSchluessel('Straße: M4 / HVQuadrat!')).toBe('straße-m4-hvquadrat')
+  expect(uebergabeSchluessel('  --a--  b-- ')).toBe('a-b')
+  expect(uebergabeSchluessel('„“')).toBeNull()
+  expect(uebergabeSchluessel('')).toBeNull()
+  expect(uebergabeSchluessel(null)).toBeNull()
+})
+
+test('machine switch: the handover files of a folder are *.md without README.md, in name order', () => {
+  expect(uebergabeDateien(['controller.md', 'README.md', '4.md', 'notiz.txt', '2.MD', 'readme.md'])).toEqual(['2.MD', '4.md', 'controller.md'])
+  expect(uebergabeDateien([])).toEqual([])
+})
+
+test('machine switch: which handover a chat gets', () => {
+  const jetzt = 10_000_000
+  const min = 60_000
+  const dateien = ['1.md', '4.md', 'controller.md']
+  // the title's file, free
+  expect(uebergabeWaehlen(dateien, '4', {}, 'aaaaaaaa', jetzt)).toEqual({ datei: '4.md', grund: 'titel' })
+  // the title's file, held by this very chat: still its own
+  expect(uebergabeWaehlen(dateien, '4', { '4.md': { sitzung: 'aaaaaaaa', at: jetzt - 5 * min } }, 'aaaaaaaa', jetzt)).toEqual({ datei: '4.md', grund: 'titel' })
+  // held by another chat for less than 60 minutes: taken
+  expect(uebergabeWaehlen(dateien, '4', { '4.md': { sitzung: 'bbbbbbbb', at: jetzt - 59 * min } }, 'aaaaaaaa', jetzt)).toEqual({ datei: null, grund: 'belegt' })
+  // a claim older than 60 minutes lapsed
+  expect(uebergabeWaehlen(dateien, '4', { '4.md': { sitzung: 'bbbbbbbb', at: jetzt - 61 * min } }, 'aaaaaaaa', jetzt)).toEqual({ datei: '4.md', grund: 'titel' })
+  // no title: the first free one in name order, skipping the held ones
+  expect(uebergabeWaehlen(dateien, null, { '1.md': { sitzung: 'bbbbbbbb', at: jetzt - min } }, 'aaaaaaaa', jetzt)).toEqual({ datei: '4.md', grund: 'frei' })
+  // a title without a file: the first free one
+  expect(uebergabeWaehlen(dateien, 'unbekannt', {}, 'aaaaaaaa', jetzt)).toEqual({ datei: '1.md', grund: 'frei' })
+  // all held by others
+  const alle = Object.fromEntries(dateien.map(d => [d, { sitzung: 'bbbbbbbb', at: jetzt - min }]))
+  expect(uebergabeWaehlen(dateien, null, alle, 'aaaaaaaa', jetzt)).toEqual({ datei: null, grund: 'belegt' })
+  // none at all
+  expect(uebergabeWaehlen([], '4', {}, 'aaaaaaaa', jetzt)).toEqual({ datei: null, grund: 'keine' })
+})
+
+test('machine switch: the claim keeps the live ones and drops the lapsed; a store value of another shape reads as none', () => {
+  const jetzt = 10_000_000
+  const neu = uebergabeBelegen({ 'alt.md': { sitzung: 'x', at: jetzt - 61 * 60_000 }, 'frisch.md': { sitzung: 'y', at: jetzt - 1000 } }, '4.md', 'aaaaaaaa', jetzt)
+  expect(neu).toEqual({ 'frisch.md': { sitzung: 'y', at: jetzt - 1000 }, '4.md': { sitzung: 'aaaaaaaa', at: jetzt } })
+  expect(uebergabeBelegtAus({ 'a.md': { sitzung: 'x', at: 5 }, 'b.md': { sitzung: 1 }, 'c.md': null })).toEqual({ 'a.md': { sitzung: 'x', at: 5 } })
+  expect(uebergabeBelegtAus('x')).toEqual({})
+  expect(uebergabeBelegtAus(null)).toEqual({})
+})
+
+test('machine switch: a pause counts as "the person is back" only when it is old enough', () => {
+  const jetzt = 100_000_000
+  const min = 60_000
+  const rechner = (vor: number | null) => ({ an: true, art: 'rechner', seit: vor === null ? null : jetzt - vor * min })
+  expect(rechnerPauseAlt(rechner(59), jetzt)).toBe(false)
+  expect(rechnerPauseAlt(rechner(61), jetzt)).toBe(true)
+  expect(rechnerPauseAlt(rechner(null), jetzt)).toBe(false)
+  expect(rechnerPauseAlt({ an: true, art: 'konto', seit: jetzt - 120 * min }, jetzt)).toBe(false)
+  expect(rechnerPauseAlt({ an: false, art: 'rechner', seit: jetzt - 120 * min }, jetzt)).toBe(false)
+})
+
+test('machine switch: the file name carries the chat (key and 8 characters of its id); the key of a file is read back without them', () => {
+  expect(uebergabeDateiname('„4“', 'a1b2c3d4')).toBe('4-a1b2c3d4.md')
+  expect(uebergabeDateiname('Straße: M4', 'a1b2c3d4')).toBe('straße-m4-a1b2c3d4.md')
+  // no title: the id alone; two chats of one title get two files
+  expect(uebergabeDateiname(null, 'a1b2c3d4')).toBe('a1b2c3d4.md')
+  expect(uebergabeDateiname('Review', 'aaaaaaaa')).not.toBe(uebergabeDateiname('Review', 'bbbbbbbb'))
+  expect(uebergabeBasis('4-a1b2c3d4.md')).toBe('4')
+  expect(uebergabeBasis('straße-m4-a1b2c3d4.md')).toBe('straße-m4')
+  expect(uebergabeBasis('4.md')).toBe('4')
+  expect(uebergabeBasis('a1b2c3d4.md')).toBe('a1b2c3d4')
+  // the name never is a Windows device name: the id always follows the key
+  expect(uebergabeDateiname('CON', 'a1b2c3d4')).toBe('con-a1b2c3d4.md')
+  // the id: its own first 8 characters when hex, a stable hash of anything else, none without
+  expect(uebergabeId8('A1B2C3D4-0000-4000-8000-123456789abc')).toBe('a1b2c3d4')
+  expect(uebergabeId8('s-1')).toMatch(/^[0-9a-f]{8}$/)
+  expect(uebergabeId8('s-1')).toBe(uebergabeId8('s-1'))
+  expect(uebergabeId8('s-1')).not.toBe(uebergabeId8('s-2'))
+  expect(uebergabeId8('')).toBeNull()
+})
+
+test('machine switch: a title takes the files of its key; of several the first free one; a decomposed umlaut is the same key', () => {
+  const jetzt = 100_000_000
+  const min = 60_000
+  const dateien = ['review-aaaaaaaa.md', 'review-bbbbbbbb.md', 'review-extra-cccccccc.md', 'x-dddddddd.md']
+  expect(uebergabeWaehlen(dateien, 'review', {}, 's1', jetzt)).toEqual({ datei: 'review-aaaaaaaa.md', grund: 'titel' })
+  // the first is held by another chat: the second one is this chat's
+  const erste = { 'review-aaaaaaaa.md': { sitzung: 's2', at: jetzt - min } }
+  expect(uebergabeWaehlen(dateien, 'review', erste, 's1', jetzt)).toEqual({ datei: 'review-bbbbbbbb.md', grund: 'titel' })
+  // both held: told, and no file of another title instead
+  const beide = { ...erste, 'review-bbbbbbbb.md': { sitzung: 's3', at: jetzt - min } }
+  expect(uebergabeWaehlen(dateien, 'review', beide, 's1', jetzt)).toEqual({ datei: null, grund: 'belegt' })
+  // "review" is not the key of "review-extra"
+  expect(uebergabeWaehlen(['review-extra-cccccccc.md'], 'review', {}, 's1', jetzt)).toEqual({ datei: 'review-extra-cccccccc.md', grund: 'frei' })
+  // an umlaut typed as a base letter and a combining mark is the same key
+  expect(uebergabeSchluessel('Pru\u0308fung')).toBe(uebergabeSchluessel('Prüfung'))
+})
+
+test('machine switch: a claim is taken back only where it is this chat\'s own', () => {
+  const b = { 'a.md': { sitzung: 'x', at: 5 }, 'b.md': { sitzung: 'y', at: 6 } }
+  expect(uebergabeBelegtZurueck(b, 'a.md', 'x')).toEqual({ 'b.md': { sitzung: 'y', at: 6 } })
+  // a foreign claim, or none, stays as it is (null: nothing to write)
+  expect(uebergabeBelegtZurueck(b, 'a.md', 'y')).toBeNull()
+  expect(uebergabeBelegtZurueck(b, 'c.md', 'x')).toBeNull()
+  // the input is not changed
+  expect(Object.keys(b)).toEqual(['a.md', 'b.md'])
+})
+
+test('machine switch: the role line is read as models write it (list item, quote, bold, backticks), names in NFC', () => {
+  const arbeiter = { rolle: 'arbeiter', name: 'M4', teamName: null }
+  expect(uebergabeRolle('- Panel-Rolle: arbeiter „M4“')).toEqual(arbeiter)
+  expect(uebergabeRolle('> Panel-Rolle: arbeiter „M4“')).toEqual(arbeiter)
+  expect(uebergabeRolle('**Panel-Rolle:** arbeiter „M4“')).toEqual(arbeiter)
+  expect(uebergabeRolle('`Panel-Rolle: arbeiter „M4“`')).toEqual(arbeiter)
+  expect(uebergabeRolle('  * `Panel-Rolle: controller`')).toEqual({ rolle: 'controller', name: null, teamName: null })
+  expect(uebergabeRolle('Panel-Rolle: controller**')).toEqual({ rolle: 'controller', name: null, teamName: null })
+  // still only at the start of a line
+  expect(uebergabeRolle('Aufgabe - Panel-Rolle: controller')).toBeNull()
+  // a name typed with a combining mark is the precomposed one
+  expect(uebergabeRolle('Panel-Rolle: arbeiter „Pru\u0308fung“')?.name).toBe('Prüfung')
+})
+
+test('machine switch: the role line of a handover file, written and read', () => {
+  expect(uebergabeRolle('# Übergabe 4\nPanel-Rolle: controller\n\nAufgabe: …')).toEqual({ rolle: 'controller', name: null, teamName: null })
+  expect(uebergabeRolle('# Übergabe 4\nPanel-Rolle: arbeiter „4“\n')).toEqual({ rolle: 'arbeiter', name: '4', teamName: null })
+  expect(uebergabeRolle('Panel-Rolle: Arbeiter "M4 Import"')).toEqual({ rolle: 'arbeiter', name: 'M4 Import', teamName: null })
+  expect(uebergabeRolle('Panel-Rolle: arbeiter\r\nrest')).toEqual({ rolle: 'arbeiter', name: null, teamName: null })
+  expect(uebergabeRolle('# Übergabe 4\nAufgabe: Panel-Rolle: controller')).toBeNull()
+  expect(uebergabeRolle('# Übergabe ohne Rolle')).toBeNull()
+  expect(uebergabeRolle('Panel-Rolle: chef')).toBeNull()
+  // what the order asks for reads back as the same role
+  expect(uebergabeRolle(rolleZeile({ rolle: 'arbeiter', name: 'M4', teamName: null }))).toEqual({ rolle: 'arbeiter', name: 'M4', teamName: null })
+  expect(uebergabeRolle(rolleZeile({ rolle: 'controller', name: null, teamName: null }))?.rolle).toBe('controller')
+  expect(rolleZeile(null)).toBe('')
+})
+
+test('machine switch: the order names the file and the role, and is recognised by its start in both languages', () => {
+  const de = DE.rechnerBefehl('.claude/uebergabe/4.md', 'Panel-Rolle: arbeiter „4“')
+  expect(de).toContain('.claude/uebergabe/4.md')
+  expect(de).toContain('Panel-Rolle: arbeiter „4“')
+  expect(DE.rechnerBefehl('x.md', '')).not.toContain('Panel-Rolle')
+  expect(istRechnerBefehl(de)).toBe(true)
+  expect(istRechnerBefehl(EN.rechnerBefehl('x.md', ''))).toBe(true)
+  expect(istRechnerBefehl(DE.kontoBefehl)).toBe(false)
+  expect(DE.rechnerWeiter('.claude/uebergabe/4.md', '4')).toContain('.claude/uebergabe/4.md')
+  // the stand has to have arrived: fetch first, then the status against origin
+  expect(DE.rechnerWeiter('x.md', '4')).toMatch(/git fetch.*git status -sb/)
+  expect(EN.rechnerWeiter('x.md', '4')).toMatch(/git fetch.*git status -sb/)
 })
 
 test('textDerRunde: alle Texte des Turns, nicht der vorherigen Runde, Tool-Ergebnisse stören nicht', () => {

@@ -135,9 +135,18 @@ declare module 'claude-code' {
       auto: boolean
       /**
        * The pause: the row's copy of the store's switch, which holds for every chat on this machine. False,
-       * or its kind since 2026-12-09: "netz" (the internet may go), "konto" (an account switch).
+       * or its kind since 2026-12-09: "netz" (the internet may go), "konto" (an account switch), since 2026-12-15
+       * "rechner" (a machine switch: only git survives).
        */
-      pause: false | 'netz' | 'konto'
+      pause: false | 'netz' | 'konto' | 'rechner'
+      /** The start of the machine-switch pause this chat has had its order for (since 2026-12-15); null: none yet. */
+      rechnerAuftrag: number | null
+      /** True once this session ran before: a reload of the panel keeps it, a new process does not. */
+      gestartet: boolean
+      /** The handover files lying in the repo's `.claude/uebergabe/` (names, since 2026-12-15): the number on ⏏ on the new machine. */
+      uebergaben: string[]
+      /** The handover file this chat took over on the new machine (since 2026-12-15); null: none. From then on ⏏ is the pause button here. */
+      uebernommen: string | null
       /** Controller or worker (since 2026-12-15), kept with the conversation; null: no team role. */
       team: TeamRolle | null
       /** Controller only: the team as the store shows it, for the chip. */

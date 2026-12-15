@@ -44,8 +44,23 @@ import {
   teamArgs,
   controllerVon,
   lebendig,
+  istRechnerBefehl,
+  UEBERGABE_ORDNER,
+  uebergabeSchluessel,
+  rolleZeile,
+  rechnerPauseAlt,
+  uebergabeDateien,
+  uebergabeWaehlen,
+  uebergabeBelegen,
+  uebergabeBelegtAus,
+  uebergabeRolle,
+  uebergabeDateiname,
+  uebergabeBasis,
+  uebergabeBelegtZurueck,
+  uebergabeId8,
+  UEBERGABE_BELEGT_MS,
 } from './kern.ts'
-import type { AutoSchritt, AutoWartet, HinweisArt, Auftrag } from './kern.ts'
+import type { AutoSchritt, AutoWartet, HinweisArt, Auftrag, UebergabeBeleg } from './kern.ts'
 export {
   modellKurz,
   modellRang,
@@ -72,6 +87,19 @@ export {
   autoSchritte,
   hinweisArt,
   kontextZeile,
+  uebergabeSchluessel,
+  uebergabeWaehlen,
+  uebergabeDateien,
+  uebergabeBelegen,
+  uebergabeBelegtAus,
+  uebergabeRolle,
+  uebergabeDateiname,
+  uebergabeBasis,
+  uebergabeBelegtZurueck,
+  uebergabeId8,
+  rolleZeile,
+  rechnerPauseAlt,
+  istRechnerBefehl,
 } from './kern.ts'
 export type { ReviewInfo, AutoSchritt, AutoLage, AutoWartet, HinweisArt } from './kern.ts'
 
@@ -123,6 +151,18 @@ const auto = atom({ plugin: 'may-kit-panel', key: 'auto' } as const, false)
 // before an account switch, since 2026-12-09).
 const pause = atom({ plugin: 'may-kit-panel', key: 'pause' } as const, false)
 const PAUSE_KEY = 'pause'
+// Machine switch (2026-12-15, plan docs/plans/2026-12-15-rechnerwechsel.md): the start of the machine-switch pause
+// this chat has had its order for (a reload keeps it, so the order goes out once per chat and pause), and whether
+// this session ran before (a reload keeps it, a new process does not).
+const rechnerAuftrag = atom({ plugin: 'may-kit-panel', key: 'rechnerAuftrag' } as const, null)
+const gestartet = atom({ plugin: 'may-kit-panel', key: 'gestartet' } as const, false)
+// The handover files lying in the repo (names), for the button's number on the new machine; and the claims on them
+// in the store (per machine): which chat took which file over, lapsing after an hour.
+const uebergaben = atom({ plugin: 'may-kit-panel', key: 'uebergaben' } as const, [] as string[])
+const UEBERGABE_KEY = 'uebergabeBelegt'
+// The handover this chat took over on the new machine (a reload keeps it): from then on ⏏ is the pause button here, and
+// a second press takes nothing over a second time.
+const uebernommen = atom({ plugin: 'may-kit-panel', key: 'uebernommen' } as const, null)
 // Controller and workers (2026-12-15, plan docs/plans/2026-12-15-controller-und-arbeiter.md): this chat's team
 // role, set by the person with /team and kept with the conversation like the auto switch; the controller's
 // picture of its team for the chip; the order a worker holds for the person's word.
@@ -833,8 +873,18 @@ let pauseAn = false
 // the thinking is gone afterwards, so the order asks for a note of state and reasoning). The kind of the pause
 // last seen on; it stays when the pause ends, so the order to go on knows which pause that was. A value
 // without `art` (an older panel on this machine) is "netz".
-export type PauseArt = 'netz' | 'konto'
+// Since 2026-12-15 a third: "rechner" (a machine switch: only git survives, every chat leaves a handover file).
+export type PauseArt = 'netz' | 'konto' | 'rechner'
 let pauseArt: PauseArt = 'netz'
+/** When the pause on now began (the store's `seit`), null when unknown. */
+let pauseSeit: number | null = null
+/** The machine-switch pause whose order is being sent (a variable, set before any wait: two reads at once send once). */
+let rechnerImGang: number | null = null
+/**
+ * The pause on now was a machine-switch pause in this chat at some point (reset when a pause begins, set at each sight of
+ * the kind). Its end never carries on, whatever kind it was turned into meanwhile (review 2026-12-15, H1).
+ */
+let warRechner = false
 /** The account file's content when the account-switch pause began, and the file; null when unreadable. */
 let pauseKonto: string | null = null
 let pauseDatei: string | null = null
@@ -852,13 +902,19 @@ let pauseUhr: { cancel: () => void } | null = null
 let pauseLeseNr = 0
 let pauseAngewandt = 0
 
-const istPauseBefehl = (text: string) => [DE.pauseBefehl, EN.pauseBefehl, DE.kontoBefehl, EN.kontoBefehl].includes(text)
+const istPauseBefehl = (text: string) => [DE.pauseBefehl, EN.pauseBefehl, DE.kontoBefehl, EN.kontoBefehl].includes(text) || istRechnerBefehl(text)
 
 /** The store's pause switch as read: on or off, its kind, and the account it began on. */
-export function pauseWert(w: unknown): { an: boolean; art: PauseArt; konto: string | null; datei: string | null } {
-  const o = (typeof w === 'object' && w !== null ? w : {}) as { an?: unknown; art?: unknown; konto?: unknown; datei?: unknown }
+export function pauseWert(w: unknown): { an: boolean; art: PauseArt; seit: number | null; konto: string | null; datei: string | null } {
+  const o = (typeof w === 'object' && w !== null ? w : {}) as { an?: unknown; art?: unknown; seit?: unknown; konto?: unknown; datei?: unknown }
   const text = (x: unknown) => (typeof x === 'string' && x.trim() ? x.trim() : null)
-  return { an: o.an === true, art: o.art === 'konto' ? 'konto' : 'netz', konto: text(o.konto), datei: text(o.datei) }
+  return {
+    an: o.an === true,
+    art: o.art === 'konto' ? 'konto' : o.art === 'rechner' ? 'rechner' : 'netz',
+    seit: typeof o.seit === 'number' && Number.isFinite(o.seit) && o.seit > 0 ? o.seit : null,
+    konto: text(o.konto),
+    datei: text(o.datei),
+  }
 }
 
 /**
@@ -933,11 +989,15 @@ async function pauseLesen($: Dollar, amEnde = false) {
     pauseArt = wert.art
     pauseKonto = wert.konto
     pauseDatei = wert.datei
+    pauseSeit = wert.seit
+    if (!warAn) warRechner = false
+    if (wert.art === 'rechner') warRechner = true
   }
   // the transition first, before any wait: a read at the same moment then sees it done
   if (an && !warAn) await pauseBeginnt($, amEnde)
   else if (!an && warAn) pauseEndet($, amEnde)
   else if (an && !amEnde) pauseWarnen($)
+  if (an) await rechnerAuftragPruefen($, amEnde).catch(() => undefined)
   const zeigen = an ? pauseArt : false
   if ((await read($, pause).catch(() => null)) !== zeigen) await update($, pause, () => zeigen).catch(() => undefined)
 }
@@ -948,12 +1008,211 @@ async function pauseLesen($: Dollar, amEnde = false) {
  */
 function pauseWarnen($: Dollar): boolean {
   const l = laufend
-  if (!pauseAn || !l || l.gewarnt || pauseUebernommen) return false
+  // the machine-switch order (it names a file) goes out from rechnerAuftragPruefen
+  if (!pauseAn || pauseArt === 'rechner' || warRechner || !l || l.gewarnt || pauseUebernommen) return false
   l.gewarnt = true
   pausiert ??= { personBei }
   const art = pauseArt
   spaeter($, () => auftragSenden($, t => (art === 'konto' ? t.kontoBefehl : t.pauseBefehl), false))
   return true
+}
+
+/** The handover file of this chat: `<tab title key>-<first 8 characters of the session id>.md` (two chats never share one). */
+async function rechnerPfad($: Dollar): Promise<string> {
+  const id8 = uebergabeId8(await $.session.id().catch(() => '')) ?? Math.random().toString(16).slice(2, 10).padEnd(8, '0')
+  return `${UEBERGABE_ORDNER}/${uebergabeDateiname(await titelLesen($, true), id8)}`
+}
+
+/** Whether the machine-switch pause that began at `seit` still holds and this chat is still the pause's. */
+const rechnerPauseNoch = (seit: number) => pauseAn && pauseArt === 'rechner' && pauseSeit === seit && !pauseUebernommen
+
+/**
+ * The order of a machine-switch pause, once per chat and pause (the start of the pause is the mark): into the
+ * running turn after its tool calls under way, else (a chat at rest, a turn's end) as a prompt of its own that waits
+ * until the session rests. Also a chat at rest gets it, as it loses its history too; not one without a history
+ * (no turn yet) and not one the person has taken over. The mark is set before the order goes out, and the order is
+ * looked at once more right before it does (the pause may have ended in the moment between).
+ */
+async function rechnerAuftragPruefen($: Dollar, amEnde: boolean) {
+  const seit = pauseSeit
+  if (!pauseAn || pauseArt !== 'rechner' || seit === null || pauseUebernommen || rechnerImGang === seit) return
+  // set before any wait: two reads at the same moment send once
+  rechnerImGang = seit
+  const vorbei = () => {
+    if (rechnerImGang === seit) rechnerImGang = null
+  }
+  try {
+    if ((await read($, rechnerAuftrag).catch(() => null)) === seit) return vorbei()
+    if ((await $.session.turns().catch(() => 0)) === 0) return vorbei()
+    // a turn that was warned by another pause's order ends first; its end brings the order (laufend is null then)
+    if (!amEnde && laufend?.gewarnt === true) return vorbei()
+    const pfad = await rechnerPfad($)
+    const rolle = rolleZeile(await read($, team).catch(() => null))
+    // the pause may have ended, or the chat become the person's, while we read
+    if (!rechnerPauseNoch(seit)) return vorbei()
+    // the chat is the pause's from here: marked before the write, taken back if the pause ended during it
+    const hatte = pausiert
+    const meine: Pausiert = hatte ?? { personBei }
+    pausiert = meine
+    await update($, rechnerAuftrag, () => seit)
+    if (!rechnerPauseNoch(seit)) {
+      if (pausiert === meine) pausiert = hatte
+      return vorbei()
+    }
+    const senden = async (wait: boolean) => {
+      // a moment passed since: the pause may have ended, nobody is to get an order of it then
+      if (!rechnerPauseNoch(seit)) {
+        vorbei()
+        await update($, rechnerAuftrag, v => (v === seit ? null : v)).catch(() => undefined)
+        return
+      }
+      await auftragSenden($, t => t.rechnerBefehl(pfad, rolle), wait)
+    }
+    const l = laufend
+    if (l && !l.gewarnt && !amEnde) {
+      l.gewarnt = true
+      spaeter($, () => senden(false))
+    } else {
+      // without wait: false, so it waits until the session rests
+      spaeter($, () => senden(true))
+    }
+  } catch {
+    vorbei()
+  }
+}
+
+// ---------- Machine switch, the new machine (2026-12-15) ----------
+
+/** Last look into the handover folder (ms): at most one in UEBERGABEN_ABSTAND_MS unless forced. */
+let uebergabenBei = 0
+const UEBERGABEN_ABSTAND_MS = 30_000
+/** A takeover is under way (set before any wait): a second press must not send a second order. */
+let uebernimmt = false
+/** The handover this chat took over (set before the order goes out; the atom `uebernommen` keeps it over a reload). */
+let uebernommenDatei: string | null = null
+/** A press of ⏏ with handovers lying there and a chat that cannot take one over: the second press within this long starts the pause. */
+let rechnerBestaetigtBis = 0
+const RECHNER_BESTAETIGEN_MS = 5000
+
+/**
+ * The handover files in `.claude/uebergabe/` of the repo, into the atom the button draws its number from. A missing
+ * folder or a refused read is an empty list, never an error.
+ */
+async function uebergabenLesen($: Dollar, erzwingen = false): Promise<string[]> {
+  const jetzt = Date.now()
+  if (!erzwingen && jetzt - uebergabenBei < UEBERGABEN_ABSTAND_MS) return read($, uebergaben).catch(() => [])
+  uebergabenBei = jetzt
+  const wurzel = await wurzelLesen($)
+  const dateien = wurzel
+    ? await $.fs.list(`${wurzel.replace(/[\\/]+$/, '')}/${UEBERGABE_ORDNER}`).then(
+        eintraege => uebergabeDateien(eintraege.filter(x => x.kind === 'file').map(x => x.name)),
+        () => [] as string[],
+      )
+    : []
+  const alt = await read($, uebergaben).catch(() => [] as string[])
+  if (JSON.stringify(alt) !== JSON.stringify(dateien)) await update($, uebergaben, () => dateien).catch(() => undefined)
+  return dateien
+}
+
+/**
+ * Writes the claims of the handover store through `aendern` (old claims → new ones, null: nothing to write). Read and
+ * written with the store's version, so two chats at once do not overwrite each other (three tries); an engine that
+ * answers the versioned read with the bare value gets a plain write. Gives back what was written, null for nothing.
+ */
+async function belegAendern($: Dollar, aendern: (alt: UebergabeBeleg) => UebergabeBeleg | null): Promise<UebergabeBeleg | null> {
+  for (let versuch = 0; versuch < 3; versuch++) {
+    let alt: unknown
+    let stand: number | null = null
+    try {
+      const r = await $.store.get(UEBERGABE_KEY, { isVersioned: true })
+      if (typeof r?.version !== 'number') throw new Error('unversioned')
+      alt = r.value
+      stand = r.version
+    } catch {
+      alt = await $.store.get(UEBERGABE_KEY).catch(() => undefined)
+    }
+    const neu = aendern(uebergabeBelegtAus(alt))
+    if (neu === null) return null
+    if (stand === null) {
+      await $.store.set(UEBERGABE_KEY, neu)
+      return neu
+    }
+    if ((await $.store.set(UEBERGABE_KEY, neu, { ifVersion: stand })).isSet) return neu
+  }
+  throw new Error('store busy')
+}
+
+/** Whether this chat can take a handover over: none taken yet (in this process or before a reload), no takeover under way, no history. */
+async function uebernahmeFrei($: Dollar): Promise<boolean> {
+  if (uebernimmt || uebernommenDatei !== null) return false
+  if ((await read($, uebernommen).catch(() => 'x')) !== null) return false
+  // an unreadable count counts as a history: nothing is taken over blind
+  return (await $.session.turns().catch(() => 1)) === 0
+}
+
+/**
+ * The press of ⏏ on the new machine with handovers lying there, in a chat without a history: this chat takes the one
+ * that fits it (its tab title names it, else the next free one), the claim goes into the store first, the role of the
+ * file is taken over, and the order to read it and carry on goes out. Once per chat. Nothing is written or deleted
+ * here: the model deletes the file.
+ */
+async function uebergabeUebernehmen($: Dollar) {
+  if (uebernimmt || uebernommenDatei !== null) return
+  uebernimmt = true
+  const t = TEXTE[await read($, sprache).catch((): Sprache => 'en')]
+  try {
+    if ((await read($, uebernommen).catch(() => 'x')) !== null) return
+    const dateien = await uebergabenLesen($, true)
+    const schluessel = uebergabeSchluessel(await titelLesen($, true))
+    const sitzung = (await $.session.id().catch(() => '')).slice(0, 8)
+    const belegt = uebergabeBelegtAus(await $.store.get(UEBERGABE_KEY).catch(() => undefined))
+    const wahl = uebergabeWaehlen(dateien, schluessel, belegt, sitzung, Date.now())
+    if (wahl.datei === null) return void $.ui.toast(wahl.grund === 'belegt' ? t.uebergabeBelegt : t.uebergabeKeine)
+    const datei = wahl.datei
+    // before any wait: from here ⏏ is the pause button of this chat again, and a second press takes nothing over
+    uebernommenDatei = datei
+    const jetzt = Date.now()
+    const belegung = await belegAendern($, alt => {
+      const b = alt[datei]
+      // another chat claimed it in the moment since we looked
+      return b && b.sitzung !== sitzung && jetzt - b.at <= UEBERGABE_BELEGT_MS ? null : uebergabeBelegen(alt, datei, sitzung, jetzt)
+    }).catch(() => null)
+    if (belegung === null) {
+      uebernommenDatei = null
+      return void $.ui.toast(t.uebergabeBelegt)
+    }
+    const wurzel = (await wurzelLesen($)).replace(/[\\/]+$/, '')
+    let text: string
+    try {
+      text = String(await $.fs.read(`${wurzel}/${UEBERGABE_ORDNER}/${datei}`))
+    } catch (err) {
+      // not read: only this chat's own claim goes back (another chat's stays), so another try or chat can have the file
+      uebernommenDatei = null
+      await belegAendern($, alt => uebergabeBelegtZurueck(alt, datei, sitzung)).catch(() => undefined)
+      return void $.ui.toast(t.uebergabeNichtGelesen(err instanceof Error ? err.message : String(err)))
+    }
+    await update($, uebernommen, () => datei).catch(() => undefined)
+    // the role the file names, unless the person has given this chat one already; a worker without a name gets the file's key
+    const rolle = uebergabeRolle(text)
+    if (rolle && !(await read($, team).catch(() => null))) {
+      await teamSetzen($, rolle.rolle === 'arbeiter' && !rolle.name ? { ...rolle, name: uebergabeBasis(datei) } : rolle)
+      await mitgliedSchreiben($)
+    }
+    const titel = uebergabeBasis(datei)
+    await auftragSenden($, tt => tt.rechnerWeiter(`${UEBERGABE_ORDNER}/${datei}`, titel), true)
+    $.ui.toast(t.uebergabeUebernommen(datei))
+    if (wahl.grund === 'frei' && schluessel !== titel) $.ui.toast(t.uebergabeUmbenennen(titel))
+  } finally {
+    uebernimmt = false
+  }
+}
+
+/** Lifts an old machine-switch pause: the person is back on this machine. Never an order to carry on. */
+async function rechnerZurueck($: Dollar) {
+  const w = pauseWert(await $.store.get(PAUSE_KEY).catch(() => undefined))
+  if (!rechnerPauseAlt(w, Date.now())) return
+  await $.store.set(PAUSE_KEY, { an: false, seit: Date.now(), art: 'rechner' })
+  $.ui.toast(TEXTE[await read($, sprache).catch((): Sprache => 'en')].rechnerZurueck)
 }
 
 async function pauseBeginnt($: Dollar, amEnde: boolean) {
@@ -973,6 +1232,14 @@ function pauseEndet($: Dollar, amEnde: boolean) {
   pausiert = null
   pauseUebernommen = false
   pauseEndeBei = Date.now()
+  // a machine-switch pause never carries on: the work lies on the other machine now, two machines at one task would be harm.
+  // It counts whatever kind it was turned into since (⇄ during it is refused, an older panel may still write it): no held
+  // chain, no order to go on.
+  if (warRechner) {
+    pausiert = null
+    weiterNachRunde = null
+    return
+  }
   // only a chat the pause stopped, and only if the person has not written to it since
   if (!p || p.personBei !== personBei) return
   // the turn the pause order ended still runs (or ends right now): its answer decides
@@ -1013,6 +1280,8 @@ function pauseUhrStarten($: Dollar) {
         .then(() => pauseLesen($))
         .catch(() => undefined)
         .then(() => nachClear($))
+        .catch(() => undefined)
+        .then(() => uebergabenLesen($))
         .catch(() => undefined)
         .then(() => herzschlag($))
         .then(() => void befehlAbholen($).catch(() => undefined)),
@@ -1067,6 +1336,8 @@ const SCHWER = '🏋'
 const PAUSE = '⏸'
 // The account-switch pause, right of it (2026-12-09); highlighted while that pause holds.
 const KONTO = '⇄'
+// The machine-switch pause, right of it (2026-12-15); highlighted while that pause holds.
+const RECHNER = '⏏'
 
 // A small turning arc, grey at half strength so it reads on light and dark themes.
 const SPINNER =
@@ -1792,6 +2063,16 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const r = await next(e)
     pauseUhrStarten($)
+    // the takeover and the press to confirm are this process's: the atom `uebernommen` keeps what a reload must not forget
+    uebernommenDatei = null
+    rechnerBestaetigtBis = 0
+    void uebergabenLesen($, true).catch(() => undefined)
+    // a new interactive process (not a reload of the panel, not a headless run) meeting a machine-switch pause that is old:
+    // the person is back on this machine
+    if ((await read($, gestartet).catch(() => null)) !== true) {
+      if (e.isInteractive === true) await rechnerZurueck($).catch(() => undefined)
+      await update($, gestartet, () => true).catch(() => undefined)
+    }
     void pauseLesen($).catch(() => undefined)
     // /team (2026-12-15): the command, the clean-up of what closed sessions left, this chat's own entry
     void $.command
@@ -1883,7 +2164,7 @@ export const register: Register = on => {
       const agenten = await $.agent.list().catch(() => [])
       if (agenten.some(a => a.id === e.agentId)) {
         const t = TEXTE[await read($, sprache).catch((): Sprache => 'en')]
-        return { deny: pauseArt === 'konto' ? t.kontoAgent : t.pauseAgent }
+        return { deny: pauseArt === 'konto' ? t.kontoAgent : pauseArt === 'rechner' ? t.rechnerAgent : t.pauseAgent }
       }
     }
     return next(e)
@@ -1946,7 +2227,7 @@ export const register: Register = on => {
         // message that starts a turn takes none: that turn gets the order at its start)
         if (!e.isMeta || e.turnId !== undefined) {
           const t = TEXTE[await read($, sprache).catch((): Sprache => 'en')]
-          zusatz.push(pauseArt === 'konto' ? t.kontoZeile : t.pauseZeile)
+          zusatz.push(pauseArt === 'konto' ? t.kontoZeile : pauseArt === 'rechner' ? t.rechnerZeile : t.pauseZeile)
         }
         // it wakes a resting chat: that one carries on afterwards, unless it waits for the person's answer
         if (laufend === null && pausiert === null && !(await letzteAntwort($).then(offeneFrage, () => true))) pausiert = { personBei }
@@ -2108,6 +2389,10 @@ export const register: Register = on => {
     const pauseWertJetzt = (await read($, pause)) as boolean | PauseArt
     const pauseJetzt = pauseWertJetzt !== false
     const kontoPauseJetzt = pauseWertJetzt === 'konto'
+    const rechnerPauseJetzt = pauseWertJetzt === 'rechner'
+    // handovers lying in the repo: the button then takes one over (only while no pause holds)
+    const uebergabenJetzt = await read($, uebergaben).catch(() => [] as string[])
+    const uebernehmbar = !pauseJetzt && uebergabenJetzt.length > 0 && (await uebernahmeFrei($))
     const hintergrundJetzt = await read($, reviewHintergrund)
     // controller or worker: the chip names the role and the team (the repo's folder unless the person named one)
     const teamJetzt = await read($, team)
@@ -2258,8 +2543,8 @@ export const register: Register = on => {
     const pauseDruecken = async () => {
       try {
         const neu = !pauseJetzt
-        await $.store.set(PAUSE_KEY, neu ? { an: true, seit: Date.now(), art: 'netz' } : { an: false, seit: Date.now(), art: kontoPauseJetzt ? 'konto' : 'netz' })
-        $.ui.toast(neu ? t.pauseAnToast : t.pauseAusToast)
+        await $.store.set(PAUSE_KEY, neu ? { an: true, seit: Date.now(), art: 'netz' } : { an: false, seit: Date.now(), art: kontoPauseJetzt ? 'konto' : rechnerPauseJetzt ? 'rechner' : 'netz' })
+        $.ui.toast(neu ? t.pauseAnToast : rechnerPauseJetzt ? t.rechnerAusToast : t.pauseAusToast)
       } catch (err) {
         return $.ui.toast(t.pauseNichtGeschrieben(err instanceof Error ? err.message : String(err)))
       }
@@ -2270,6 +2555,8 @@ export const register: Register = on => {
     // it as ▶ does; during a pause for the internet a press turns that one into an account-switch pause,
     // without a second order to the chats it has stopped already.
     const kontoDruecken = async () => {
+      // during a machine-switch pause ⇄ would turn it into one that carries on afterwards (review 2026-12-15, H1)
+      if (rechnerPauseJetzt) return $.ui.toast(t.kontoWaehrendRechner)
       try {
         if (kontoPauseJetzt) {
           await $.store.set(PAUSE_KEY, { an: false, seit: Date.now(), art: 'konto' })
@@ -2280,6 +2567,40 @@ export const register: Register = on => {
           await $.store.set(PAUSE_KEY, { an: true, seit: Date.now(), art: 'konto', ...(konto && datei ? { konto, datei } : {}) })
           // a pause for the internet turned into this one sends no second order: no note gets written (L7)
           $.ui.toast(!konto ? t.kontoNichtLesbar : pauseJetzt ? t.kontoUmgestellt : t.kontoAnToast)
+        }
+      } catch (err) {
+        return $.ui.toast(t.pauseNichtGeschrieben(err instanceof Error ? err.message : String(err)))
+      }
+      void pauseLesen($).catch(() => undefined)
+    }
+    // The machine-switch pause (2026-12-15): the same switch with the kind "rechner" and its start as the mark of
+    // each chat's order. A press lifts it as ▶ does, and lifting never sends an order to carry on (the work lies on the
+    // other machine now); a press during a pause for the internet or an account switch turns that one into it.
+    const rechnerDruecken = async () => {
+      if (!pauseJetzt) {
+        // the list as it is now, not the poll's of up to 30 s ago
+        const liste = await uebergabenLesen($, true).catch(() => [] as string[])
+        if (liste.length > 0) {
+          if (await uebernahmeFrei($)) {
+            if (arbeitet) return $.ui.toast(t.arbeitet)
+            if (schrittLaeuft()) return $.ui.toast(t.schrittLaeuftNoch)
+            return uebergabeUebernehmen($).catch(err => $.ui.toast(t.nichtGesendet(err instanceof Error ? err.message : String(err))))
+          }
+          // handovers lie there, but this chat has a history (or took one over): a pause for every chat only on a second press
+          if (Date.now() >= rechnerBestaetigtBis) {
+            rechnerBestaetigtBis = Date.now() + RECHNER_BESTAETIGEN_MS
+            return $.ui.toast(t.rechnerBestaetigen(liste.length))
+          }
+          rechnerBestaetigtBis = 0
+        }
+      }
+      try {
+        if (rechnerPauseJetzt) {
+          await $.store.set(PAUSE_KEY, { an: false, seit: Date.now(), art: 'rechner' })
+          $.ui.toast(t.rechnerAusToast)
+        } else {
+          await $.store.set(PAUSE_KEY, { an: true, seit: Date.now(), art: 'rechner' })
+          $.ui.toast(t.rechnerAnToast)
         }
       } catch (err) {
         return $.ui.toast(t.pauseNichtGeschrieben(err instanceof Error ? err.message : String(err)))
@@ -2303,8 +2624,9 @@ export const register: Register = on => {
       ['review', reviewDran ? t.tipp.review : reviewLaeuft ? t.tipp.reviewLaeuft : hintergrundJetzt ? t.tipp.reviewHintergrund : t.tipp.review],
       ['compact', laeuftCompact ? t.tipp.compactLaeuft : t.tipp.compact],
       ['auto', autoJetzt ? t.tippAutoAn : t.tippAutoAus],
-      ['pause', pauseJetzt ? t.tippPauseAn : t.tippPauseAus],
+      ['pause', pauseJetzt ? (rechnerPauseJetzt ? t.tippRechnerAn : t.tippPauseAn) : t.tippPauseAus],
       ['konto', kontoPauseJetzt ? t.tippKontoAn : t.tippKonto],
+      ['rechner', rechnerPauseJetzt ? t.tippRechnerAn : uebernehmbar ? t.tippRechnerUebergabe(uebergabenJetzt.length) : t.tippRechner],
       ['live', laeuftRelease ? t.tipp.liveLaeuft : t.tipp.live],
       ['blitz', schnell ? t.tipp.blitzAn : t.tipp.blitzAus],
       ['schwer', schwerOhne ? t.tipp.schwerAn : t.tipp.schwerAus],
@@ -2320,6 +2642,7 @@ export const register: Register = on => {
       auto: t.auto,
       pause: PAUSE,
       konto: KONTO,
+      rechner: t.rechnerName,
       live: t.live,
       blitz: BLITZ,
       schwer: SCHWER,
@@ -2434,6 +2757,16 @@ export const register: Register = on => {
         {mitTipp(
           'konto',
           <Button key="konto" label={KONTO} variant={kontoPauseJetzt ? 'primary' : 'secondary'} dimColor={!kontoPauseJetzt} onPress={kontoDruecken} />,
+        )}
+        {mitTipp(
+          'rechner',
+          <Button
+            key="rechner"
+            label={uebernehmbar ? `${RECHNER} ${uebergabenJetzt.length}` : RECHNER}
+            variant={rechnerPauseJetzt || uebernehmbar ? 'primary' : 'secondary'}
+            dimColor={!rechnerPauseJetzt && !uebernehmbar}
+            onPress={rechnerDruecken}
+          />,
         )}
         {mitRelease
           ? mitTipp(
