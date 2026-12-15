@@ -40,7 +40,16 @@ export type TeamRolle = { rolle: 'controller' | 'arbeiter'; name: string | null;
 export type TeamStand = { mitglieder: number; offen: number; konflikt: 'mehrere' | null; /** Orders of the last answer held for the "Send orders" button. */ gehalten?: number }
 
 /** An order for this worker that waits for the person (the last answer asks something): shown with the buttons Run and Discard. */
-export type AuftragWartet = { id: string; vonName: string; modell: string; effort: string; /** The held order is the answer to this worker's question. */ antwort?: boolean }
+export type AuftragWartet = {
+  id: string
+  vonName: string
+  modell: string
+  effort: string
+  /** The held order is the answer to this worker's question. */
+  antwort?: boolean
+  /** The held order has the text of the one this worker ran last (Befund 6). */
+  wiederholt?: boolean
+}
 
 /** The model and effort the session ran on before the first switch: what the "↺" button restores. */
 export type Vorher = { modell: string; effort: string | null }
@@ -77,7 +86,8 @@ export type Mitglied = {
   seit: number
   lebt: number
   /** The last order run here; `text` at most 120 characters. */
-  auftrag?: { id: string; text: string; at: number }
+  /** The order run last: `text` shortened for the team line, `hash` of the full text (textHash) to know a repeat. */
+  auftrag?: { id: string; text: string; at: number; hash?: string }
   quittung?: Quittung
   /** Core line of the last answer after an order, at most 200 characters. */
   meldung?: string

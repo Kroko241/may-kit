@@ -467,7 +467,18 @@ function autoBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an:
     return { value: { isSet: !belegt, version: 1 } } as never
   })
   let antwort = AUTO_ANTWORT
-  on('session.messages', () => ({ value: [{ role: 'user', text: 'go' }, { role: 'assistant', text: antwort }] }) as never)
+  // with `zeilen` set, the transcript as the engine gives it: rows with a uuid, `last` and `after` honoured, a
+  // gone `after` refused; else the plain two rows of the older tests
+  let zeilen: { role: string; text: string; uuid: string }[] | null = null
+  on('session.messages', (_, e) => {
+    if (!zeilen) return { value: [{ role: 'user', text: 'go' }, { role: 'assistant', text: antwort }] } as never
+    const a = (e ?? {}) as { last?: number; after?: string }
+    if (a.after !== undefined) {
+      const i = zeilen.findIndex(z => z.uuid === a.after)
+      return { value: i < 0 ? { deny: 'gone' } : zeilen.slice(i + 1) } as never
+    }
+    return { value: a.last ? zeilen.slice(-a.last) : zeilen.map(({ role, text }) => ({ role, text })) } as never
+  })
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
   // how many turns the conversation has had (a chat without a history has none)
@@ -504,6 +515,7 @@ function autoBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an:
     pauseSetzen,
     rundenSetzen: (n: number) => void (runden = n),
     antwortSetzen: (text: string) => void (antwort = text),
+    zeilenSetzen: (liste: { role: string; text: string; uuid: string }[] | null) => void (zeilen = liste),
     agentenSetzen: (liste: unknown[]) => void (agenten = liste),
   }
 }
@@ -983,9 +995,9 @@ test('review in the background, by hand: the press starts it, Compact stays free
 
 // 2026-12-09, account-switch pause: claude-switch writes the active account to ~/.claude-accounts/current.
 const KONTO_AUFTRAG =
-  'Pause for an account switch: the Claude account changes shortly. Your thinking from this session is gone afterwards; only the chat and the files stay. Start no new step. Bring the change under way into a clean state and commit your own finished changes (`git commit --only`). Then write under the heading "State before account switch" into the plan file, or without a plan file as your answer: what is done, what you were at, your hypotheses with their reasons, discarded paths with the reason, open decisions, the next concrete step. End the turn with one line of state and where the note is.'
+  'Pause for an account switch: the Claude account changes shortly. Afterwards only what stands in the chat and in files counts. Start no new step. Bring the change under way into a clean state and commit your own finished changes (`git commit --only`). Then write under the heading "State before account switch" your working state into the plan file, or without a plan file as your answer: what is done, what you were at, assumptions with their evidence, discarded paths with the reason, open decisions, the next concrete step. End the turn with one line of state and where the note is.'
 const KONTO_FORTSETZEN =
-  'Account switched, pause over. Your earlier thinking is gone: first read your note "State before account switch" (plan file or your last answer), then carry on from there. If a review was cut off, start it again for the commits not yet reviewed.'
+  'Account switched, pause over. First read your note "State before account switch" (plan file or your last answer), then carry on from there. If a review was cut off, start it again for the commits not yet reviewed.'
 
 function kontoDatei(on: Parameters<TestBody>[1], start: string | null) {
   let konto = start
@@ -1008,7 +1020,7 @@ test('account-switch pause: ⇄ stops the running turn with the note order; clau
   await aus.press({ key: 'konto' })
   await aus.unmount()
   expect(b.speicher.get('pause')).toMatchObject({ an: true, art: 'konto', konto: 'a' })
-  expect(b.toasts.join()).toContain('Account-switch pause: sessions secure their thinking')
+  expect(b.toasts.join()).toContain('Account-switch pause: sessions secure their working state')
   await b.pollen()
   expect(b.vomPlugin).toEqual([KONTO_AUFTRAG])
   // its subagents get the account-switch words; a notification gets its line
@@ -1923,7 +1935,7 @@ test('worker: the closing line of the order\'s turn becomes the entry\'s report,
   await b.warten()
   expect(b.speicher.get('mitglied:w-1')).toMatchObject({ meldung: 'Done: Stage 1 — x is ready.' })
   // the next order starts the report over; its turn is cut off: no report
-  b.speicher.set('befehl:w-1', { ...BEFEHL(Date.now()), id: 'b-2' })
+  b.speicher.set('befehl:w-1', { ...BEFEHL(Date.now()), id: 'b-2', text: 'Say hello once more.' })
   await b.pollen()
   expect((b.speicher.get('mitglied:w-1') as { meldung?: string }).meldung).toBeUndefined()
   await b.beginn('t2')
@@ -2197,6 +2209,89 @@ test('controller: a header the panel cannot read is counted in a toast, not drop
   await b.warten()
   expect([...b.speicher.keys()].filter(k => k.startsWith('befehl:'))).toEqual([])
   expect(b.toasts.join()).toContain('One WORKER ORDER block not read')
+})
+
+// ── Befund 6: the same order arrives more than once (docs/plans/2026-12-15-controller-befunde.md) ─────────
+
+const zeile = (role: 'user' | 'assistant', text: string, uuid: string) => ({ role, text, uuid })
+
+test('controller: a turn begun by a peer\'s message does not send the turn before\'s orders again (Befund 6)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['1'])
+  const liste = [zeile('user', 'earlier', 'u0'), zeile('assistant', 'Hello.', 'a0')]
+  b.zeilenSetzen(liste)
+  await alsController(b, $)
+  await b.person('Tell 1 to start.')
+  liste.push(zeile('user', 'Tell 1 to start.', 'u1'), zeile('assistant', ['Sent.', 'WORKER ORDER → 1 · Sonnet high', '```', 'Start part one.', '```'].join('\n'), 'a1'))
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ text: 'Start part one.' })
+  // the worker takes it; then a peer's message starts a turn: the engine leaves the meta message out of
+  // session.messages() (evidenced 16.12. on a transcript), so only the answer follows
+  b.speicher.delete('befehl:w1')
+  liste.push(zeile('assistant', 'Noted the report of 1.', 'a2'))
+  await b.beginn('t2')
+  await b.ende('t2')
+  await b.warten()
+  expect(b.speicher.has('befehl:w1')).toBe(false)
+})
+
+test('controller: after a reload of the panel, orders written before it are not sent (Befund 6)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['1'])
+  b.zeilenSetzen([zeile('user', 'Tell 1 to start.', 'u1'), zeile('assistant', ['WORKER ORDER → 1 · Sonnet high', '```', 'Start part one.', '```'].join('\n'), 'a1')])
+  await alsController(b, $)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.speicher.has('befehl:w1')).toBe(false)
+})
+
+test('controller: when the marked message is gone (/clear, compaction), the last turn counts as before (Befund 6)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['1'])
+  b.zeilenSetzen([zeile('user', 'earlier', 'u0'), zeile('assistant', 'Hello.', 'a0')])
+  await alsController(b, $)
+  b.zeilenSetzen([zeile('user', 'summary', 's1'), zeile('user', 'Tell 1 to start.', 'u1'), zeile('assistant', ['WORKER ORDER → 1 · Sonnet high', '```', 'Start part one.', '```'].join('\n'), 'a1')])
+  await b.person('Tell 1 to start.')
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ text: 'Start part one.' })
+})
+
+test('worker: the same text as the order run last, under a new id, waits for "Run"; Run runs it (Befund 6)', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $)
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
+  await b.pollen()
+  expect(b.speicher.get('mitglied:w-1')).toMatchObject({ auftrag: { id: 'b-1' } })
+  expect(typeof (b.speicher.get('mitglied:w-1') as { auftrag: { hash?: string } }).auftrag.hash).toBe('string')
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  b.befehle.length = 0
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { id: 'b-2' }))
+  await b.pollen()
+  expect(b.befehle).toEqual([])
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect(JSON.stringify(await ui.find({ key: 'auftrag-wartet' }))).toContain('The same order from')
+  await ui.press({ key: 'auftrag-ausfuehren' })
+  await b.warten()
+  await ui.unmount()
+  expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
+  // another text runs at once
+  b.befehle.length = 0
+  await b.beginn('t2')
+  await b.ende('t2')
+  await b.warten()
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { id: 'b-3', text: 'Say goodbye.' }))
+  await b.pollen()
+  expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
 })
 
 test('worker turns down an order of someone who is not the controller and an old one; a second run of one is dropped silently', async ($, on) => {

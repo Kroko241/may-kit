@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { CoreEngineInterface, ElementConstructor, Register, RenderChildren, SvgProps } from 'claude-code'
 
-import type { Befehl, Hinweis, Mitglied, Modellwahl, ReviewHintergrund, Sprache, TeamRolle, TeamStand, Vorher } from '../types'
+import type { AuftragWartet, Befehl, Hinweis, Mitglied, Modellwahl, ReviewHintergrund, Sprache, TeamRolle, TeamStand, Vorher } from '../types'
 import {
   modellKurz,
   modellRang,
@@ -43,6 +43,8 @@ import {
   auftragText,
   antwortAuf,
   auftragHalten,
+  textHash,
+  wiederholt,
   teamArgs,
   controllerVon,
   lebendig,
@@ -1556,6 +1558,13 @@ let gehalten: Auftrag[] = []
  * before the person wrote into it (review cc1d879, M3: a question asked while that turn ran is not answered).
  */
 let gehaltenSeit = 0
+/**
+ * The `uuid` of the newest message the controller has searched for `WORKER ORDER` blocks (Befund 6): the next
+ * answer's end reads only what came after it. `session.messages()` leaves out messages marked meta (a peer's
+ * `SendMessage`, a plugin's order): without this, a turn begun by one reached back over it into the turn before
+ * and sent that turn's orders again. null: not known (no ranged read yet, a host without uuids, after /clear).
+ */
+let verteiltBis: string | null = null
 /** The team role carried over a /clear, like auto mode. undefined: nothing to carry. */
 let teamNachClear: TeamRolle | null | undefined
 /**
@@ -1816,8 +1825,7 @@ async function auftraegeZustellen($: Dollar, liste: Auftrag[], spr: Sprache, per
 async function auftraegeVerteilen($: Dollar) {
   const rolle = await read($, team).catch(() => null)
   if (rolle?.rolle !== 'controller') return
-  const msgs = await $.session.messages()
-  const { auftraege: liste, verworfen } = auftraegeLesen(Array.isArray(msgs) ? textDerRunde(msgs) : '')
+  const { auftraege: liste, verworfen } = auftraegeLesen(await neueBloeckeLesen($))
   const spr = await read($, sprache).catch((): Sprache => 'en')
   const t = TEXTE[spr]
   if (verworfen > 0) $.ui.toast(t.kopfVerworfen(verworfen))
@@ -1842,6 +1850,33 @@ async function auftraegeVerteilen($: Dollar) {
   gehaltenSeit = Math.max(rundeZeit, personTippZeit)
   const ich = await ichLesen($)
   if (ich) await teamStandSetzen($, ich).catch(() => undefined)
+}
+
+/**
+ * The text the controller's last answer wrote and no earlier answer's end has searched yet: every assistant
+ * message after `verteiltBis`. Without a mark, or when the marked message is gone (/clear, compaction: the
+ * read is refused), the last turn as before; then the mark is set to the newest message.
+ */
+async function neueBloeckeLesen($: Dollar): Promise<string> {
+  type Zeile = { role: string; text: string; toolResults?: readonly unknown[]; uuid?: string }
+  if (verteiltBis !== null) {
+    const neu = (await $.session.messages({ after: verteiltBis }).catch(() => null)) as Zeile[] | { deny: string } | null
+    if (Array.isArray(neu)) {
+      const letzte = neu.at(-1)?.uuid
+      if (letzte) verteiltBis = letzte
+      return neu.filter(m => m.role === 'assistant' && m.text.trim()).map(m => m.text).join('\n')
+    }
+  }
+  const msgs = (await $.session.messages({ last: 400 }).catch(() => $.session.messages())) as Zeile[] | { deny: string }
+  if (!Array.isArray(msgs)) return ''
+  verteiltBis = msgs.at(-1)?.uuid ?? null
+  return textDerRunde(msgs)
+}
+
+/** At the panel's load: the mark goes to the newest message, so nothing written before is sent (again). */
+async function verteiltBisSetzen($: Dollar) {
+  const msgs = (await $.session.messages({ last: 1 }).catch(() => null)) as { uuid?: string }[] | { deny: string } | null
+  verteiltBis = Array.isArray(msgs) ? (msgs.at(-1)?.uuid ?? null) : null
 }
 
 /** The "Send orders" button: the held orders go out now (the person's press is the release). */
@@ -1961,9 +1996,19 @@ async function befehlAbholen($: Dollar) {
       return
     }
     if (Date.now() - pauseEndeBei < 5_000 || !(await ruhtGanz($))) return
-    if (auftragHalten(b, { frageOffen, frageSeit, abgebrochen, personGetippt: personTippBei > rundeBei })) {
+    // the text the worker ran last, under a new id (Befund 6): waits for "Run", a repeat may be meant
+    const nochmal = wiederholt(b, ich, Date.now())
+    if (auftragHalten(b, { frageOffen, frageSeit, abgebrochen, personGetippt: personTippBei > rundeBei, wiederholt: nochmal })) {
       const alt = await read($, auftragWartet).catch(() => null)
-      if (alt?.id !== b.id) await update($, auftragWartet, () => ({ id: b.id, vonName: b.vonName, modell: b.modell, effort: b.effort, ...(b.antwort !== undefined ? { antwort: true } : {}) })).catch(() => undefined)
+      if (alt?.id !== b.id)
+        await update($, auftragWartet, () => ({
+          id: b.id,
+          vonName: b.vonName,
+          modell: b.modell,
+          effort: b.effort,
+          ...(b.antwort !== undefined ? { antwort: true } : {}),
+          ...(nochmal ? { wiederholt: true } : {}),
+        })).catch(() => undefined)
       return
     }
     await auftragAusfuehren($, b, gefunden.nehmen, spr)
@@ -2005,7 +2050,7 @@ async function auftragAusfuehren($: Dollar, b: Befehl, nehmen: () => Promise<boo
     if (await halt()) return zurueckLegen(stopGrund())
     // The order is entered before it goes in: that starts the report over, and the turn's end (which may come
     // before submit returns) writes the new one behind it.
-    await mitgliedSchreiben($, { auftrag: { id: b.id, text: b.text.slice(0, 120), at: Date.now() } })
+    await mitgliedSchreiben($, { auftrag: { id: b.id, text: b.text.slice(0, 120), at: Date.now(), hash: textHash(b.text) } })
     meldungOffen = true
     const r = await $.prompt.submit({ text: auftragText(b, spr) })
     if (r.drop !== undefined) {
@@ -2113,6 +2158,7 @@ export const register: Register = on => {
     const r = await next(e)
     // before the clock polls: a reload of the panel must not forget the open question (review cc1d879, H2)
     await frageZurueckholen($).catch(() => undefined)
+    await verteiltBisSetzen($).catch(() => undefined)
     pauseUhrStarten($)
     // the takeover and the press to confirm are this process's: the atom `uebernommen` keeps what a reload must not forget
     uebernommenDatei = null
@@ -2176,6 +2222,7 @@ export const register: Register = on => {
       frageOffen = false
       frageSeit = null
       personTippZeit = 0
+      verteiltBis = null
       meldungOffen = false
       abgebrochen = false
       gehalten = []
@@ -2456,6 +2503,7 @@ export const register: Register = on => {
     const teamJetzt = await read($, team)
     const teamStandJetzt = teamJetzt?.rolle === 'controller' ? await read($, teamStand) : null
     const wartetJetzt = teamJetzt?.rolle === 'arbeiter' ? await read($, auftragWartet) : null
+    const wartendText = (w: AuftragWartet | null) => (w?.wiederholt ? t.auftragWiederholtWartet : w?.antwort ? t.antwortWartet : t.auftragWartet)
     const teamChip = teamJetzt
       ? `${teamStandJetzt?.konflikt ? '⚠ ' : ''}${teamJetzt.rolle === 'controller' ? t.controllerWort : `${t.arbeiterWort}${teamJetzt.name ? ` „${teamJetzt.name}“` : ''}`} · ${teamAnzeige(teamId(await wurzelLesen($), teamJetzt.teamName))}${teamStandJetzt ? ` (${teamStandJetzt.mitglieder})` : ''}`
       : null
@@ -2692,7 +2740,7 @@ export const register: Register = on => {
     // The same texts as a list beneath the row, for the buttons drawn now; "?" opens and closes it.
     const namen: Record<string, string> = {
       team: 'Team',
-      auftrag: (wartetJetzt?.antwort ? t.antwortWartet : t.auftragWartet)(wartetJetzt?.vonName ?? ''),
+      auftrag: wartendText(wartetJetzt)(wartetJetzt?.vonName ?? ''),
       modell: t.modell,
       zurueck: t.zurueck,
       review: t.review,
@@ -2750,7 +2798,7 @@ export const register: Register = on => {
           ? mitTipp(
               'auftrag',
               <Box key="auftrag-wartet" flexDirection="row" alignItems="center" columnGap={1}>
-                <Text>{(wartetJetzt.antwort ? t.antwortWartet : t.auftragWartet)(wartetJetzt.vonName)}</Text>
+                <Text>{wartendText(wartetJetzt)(wartetJetzt.vonName)}</Text>
                 <Button key="auftrag-ausfuehren" label={t.auftragAusfuehren} variant="primary" onPress={auftragAusfuehrenDruecken} />
                 <Button key="auftrag-verwerfen" label={t.auftragVerwerfen} variant="secondary" onPress={auftragVerwerfenDruecken} />
               </Box>,

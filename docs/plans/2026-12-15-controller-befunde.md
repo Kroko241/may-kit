@@ -104,3 +104,26 @@ Die Zustellung an „9“ trägt die Id `1797372528160` = 22:08:48.160. Der Cont
 1. **Controller:** Nach jedem Ende einer Antwort die Zahl der gelesenen Nachrichten merken und nur Nachrichten **danach** nach Blöcken durchsuchen. Beim Laden des Panels auf die aktuelle Zahl setzen (nichts aus der Zeit davor nachliefern), bei kleinerer Zahl (`/clear`, Komprimieren) von vorn. Das behebt die Ursache, ohne die Peer-Nachricht deuten zu müssen.
 2. **Arbeiter, zusätzlich:** Den vollen Text (Hash) des zuletzt ausgeführten Auftrags in `auftrag` speichern. Ein gleicher Text binnen 6 h **wartet auf „Ausführen“**, statt zu laufen. Das fängt auch den Fall, dass das Modell einen Block selbst wiederholt. Kosten: Ein bewusst wiederholter Auftrag (`Review starten`) braucht einen Klick. **Entscheidung offen:** Marius soll sagen, ob der Klick tragbar ist; ohne Punkt 2 bleibt der Befund bei Punkt 1 stehen, solange das Modell nicht doppelt schreibt.
 3. **Prüfen vor dem Bau:** Was liefert `session.messages()` in einer Peer-Runde (Rolle, Text, Meta)? Ein Test mit dieser Form hält die Ursache fest.
+
+### Befund 6: Ursache belegt, Plan und Umsetzung (16.12., Panel 0.14.0)
+
+**Ursache, belegt am 16.12.:** `session.messages()` lässt Nachrichten mit `isMeta` weg. Das gilt für Peer-Nachrichten per `SendMessage` (`origin: peer`) und für Aufträge eines Plugins.
+- Geprüft mit einer Probe-Mod (`prompt.submit` liest `session.messages()` und verwirft dann den Prompt). Sie lief headless, `--resume --fork-session`, gegen eine Kopie des Transkripts `87f07d7a…`.
+- Die Peer-Nachricht steht dort in Zeile 484, `isMeta: true`, String-Inhalt. In `session.messages()` folgt auf die Antwort davor (Index 133) direkt die Antwort auf die Peer-Nachricht (146). Dazwischen stehen nur Tool-Zeilen, keine `user`-Zeile mit Text.
+- Deshalb läuft `textDerRunde` in einer Peer-Runde über die vorige Runde zurück bis zur letzten Eingabe der Person und liest deren Blöcke noch einmal.
+- Der Test „a turn begun by a peer's message …“ bildet genau diese Form nach.
+
+**Plan, umgesetzt:**
+1. **Controller:** Die Modulvariable `verteiltBis` ist die `uuid` der neuesten Nachricht, die schon nach Blöcken durchsucht wurde.
+   - `neueBloeckeLesen` liest `session.messages({ after: verteiltBis })` und nimmt alle Texte des Assistenten darin.
+   - Ohne Marke oder bei einem `deny` (`/clear`, Komprimieren: Die markierte Nachricht ist weg) liest es die letzte Runde wie bisher, mit `{ last: 400 }`. Danach steht die Marke auf der neuesten Nachricht.
+   - `session.start` setzt die Marke auf die neueste Nachricht. Aus der Zeit vor dem Laden wird also nichts nachgeliefert. `/clear` setzt sie auf null.
+   - Abweichung vom Vorschlag: Die Marke ist die `uuid`, nicht die Zahl der Nachrichten. `session.messages()` liefert höchstens die neuesten 4096, eine Zahl bliebe dort stehen.
+2. **Arbeiter:** `auftrag.hash` ist `textHash(volltext)` (FNV-1a mit Länge). Hat ein neuer Auftrag eine andere Id, aber denselben Text binnen 6 h (`wiederholt`), hält `auftragHalten` ihn an. Die Wartezeile sagt „Derselbe Auftrag von „X“ wie zuletzt wartet“, „Ausführen“ führt ihn aus. Marius hat am 15.12. entschieden, dass der Klick tragbar ist.
+3. **Tests:**
+   - Peer-Runde ohne Neuversand.
+   - Kein Versand nach einem Reload.
+   - Rückfall bei weggefallener Marke.
+   - Gleicher Text wartet, anderer Text läuft.
+   - `wiederholt` und `textHash` als reine Funktionen.
+
