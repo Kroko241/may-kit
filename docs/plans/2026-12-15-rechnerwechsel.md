@@ -129,5 +129,13 @@ Arbeitsort: Worktree `C:\Users\avatis\Documents\GitHub\may-kit-wechsel` (Branch 
 ## Stand
 
 - 2026-12-15: Plan geschrieben (Controller). Umsetzung an „4“ übergeben.
+- 2026-12-15: Etappen 1–4 umgesetzt (Branch `rechnerwechsel`, Panel 0.12.0), Review durch den Controller offen. Abweichungen und Befunde:
+  - `$.session.turns(): Promise<number>` und `$.fs.list(path): Promise<FsEntry[]>` verhalten sich wie angenommen; `list` liefert Einträge `{ name, kind, … }`, keine Namen, `uebergabenLesen` filtert `kind === 'file'`.
+  - Texte: „Marius“ durch „die Person“ ersetzt (das Panel ist öffentlich, die übrigen Texte sagen auch „the person“); dazu `uebergabeNichtGelesen` (Lesefehler beim Übernehmen: Beleg wird zurückgenommen).
+  - `pauseEndet` für `'rechner'` zeigt keinen Toast (jeder Chat der Maschine ruft es, das gäbe n Toasts); die Toasts kommen vom Knopf (`rechnerAusToast`) und vom Zurück-Aufheben (`rechnerZurueck`).
+  - Ein Turn, den eine andere Pause schon gewarnt hat (⏸ → ⏏), bekommt den Rechnerauftrag nicht zusätzlich in die Runde, sondern an ihrem Ende (`rechnerAuftragPruefen` wartet auf `laufend === null`).
+  - `teamName` einer Rolle steht nicht in der Übergabedatei (Format wie im Plan): am neuen Rechner gilt der Repo-Ordner als Team.
+  - Prüfung: `claude plugin test` 184 pass, 2 fail; beide (`auto mode … lasts: 'transcript'`) schlagen schon auf `aa055d6` fehl (CLI 2.1.304 kennt `lasts` nicht, das Panel verlangt 2.1.337). `tsc` mit der Typdatei des Skills: 22 Fehler, alle schon vor der Änderung (`noUncheckedIndexedAccess` in team-Code), keiner neu.
+  - Gerätetest (zwei Rechner) bleibt offen, nicht automatisierbar.
 
 **Model:** Sonnet high setzt um (Architektur steht, Plan bindend), danach Opus-Review.

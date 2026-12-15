@@ -36,6 +36,7 @@ The buttons depend on the project:
 | Auto | always | auto mode for this chat: after each answer the panel presses the due button itself (README, "Auto mode") |
 | ⏸ | always | pause for every chat on this machine: running turns secure their state and stop; "▶ Resume" lifts it (README, "Pause") |
 | ⇄ | always | pause before a `claude-switch` account switch: turns also write a note of their state and reasoning; ends by itself once the account changed (README, "Account switch") |
+| ⏏ | always | pause before you carry on on another machine: every chat writes a handover file into `.claude/uebergabe/`, commits and pushes; on the new machine "⏏ n" hands each chat its file (README, "Machine switch") |
 | Live | `scripts/merge.ps1` exists | sends "Release to production"; the project's `CLAUDE.md` has to describe what that means |
 | ⚡ | `.claude/working-mode` exists | sends "Mode fast" / "Mode careful"; grey = careful, yellow = fast |
 | ? | always | opens the explanations |

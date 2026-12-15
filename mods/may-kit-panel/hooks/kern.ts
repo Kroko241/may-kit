@@ -1151,7 +1151,7 @@ export function rolleZeile(rolle: TeamRolle | null): string {
 export function uebergabeRolle(text: string): TeamRolle | null {
   const m = /^[ \t]*Panel-Rolle:[ \t]*(controller|arbeiter|worker)\b[ \t]*(?:[„“"]([^„“”"\r\n]*)[“”"])?/im.exec(text)
   if (!m) return null
-  const rolle = m[1].toLowerCase() === 'controller' ? 'controller' : 'arbeiter'
+  const rolle = m[1]?.toLowerCase() === 'controller' ? 'controller' : 'arbeiter'
   const name = m[2]?.trim()
   return { rolle, name: name ? name : null, teamName: null }
 }
