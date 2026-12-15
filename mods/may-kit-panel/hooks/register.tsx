@@ -41,6 +41,8 @@ import {
   kernzeile,
   annehmen,
   auftragText,
+  antwortAuf,
+  auftragHalten,
   teamArgs,
   controllerVon,
   lebendig,
@@ -1534,11 +1536,17 @@ let ruhtZustand = true
 let ruhtSeit = Date.now()
 /** The last answer ends with an open question to the person. */
 let frageOffen = false
+/** Wall clock at the end of the turn that asked it: an answer from the controller names this question by it. */
+let frageSeit: number | null = null
+/** Wall clock of the person's last prompt here: as controller, what an answer block needs to pass (0: none since the load). */
+let personTippZeit = 0
 /** An order was submitted and its turn has not ended: that turn's closing line becomes the entry's `meldung`. */
 let meldungOffen = false
 let letzterHerzschlag = 0
 /** Orders of the controller's last answer that wait for the "Send orders" button (auto mode off, a pause, the person wrote into the turn). A reload loses them. */
 let gehalten: Auftrag[] = []
+/** Wall clock at which they were held: the button's word covers only what was asked before the answer lay there. */
+let gehaltenSeit = 0
 /** The team role carried over a /clear, like auto mode. undefined: nothing to carry. */
 let teamNachClear: TeamRolle | null | undefined
 /**
@@ -1636,6 +1644,7 @@ async function mitgliedSchreibenJetzt($: Dollar, teil?: Partial<Pick<Mitglied, '
     effort: lauf?.effort ?? null,
     ruht,
     frage: frageOffen,
+    ...(frageOffen && frageSeit !== null ? { frageSeit } : {}),
     seit: ruhtSeit,
     lebt: jetzt,
   }
@@ -1710,7 +1719,7 @@ async function befehleLesen($: Dollar): Promise<Befehl[]> {
  * the entry `befehl:<worker>` is written only while none lies there (`ifVersion: 0`: an older order is not
  * overwritten), and every order that cannot go says why in a toast. Returns how many were written.
  */
-async function auftraegeZustellen($: Dollar, liste: Auftrag[], spr: Sprache): Promise<number> {
+async function auftraegeZustellen($: Dollar, liste: Auftrag[], spr: Sprache, personZeit: number): Promise<number> {
   const t = TEXTE[spr]
   let ich = await ichLesen($)
   if (!ich) {
@@ -1737,6 +1746,7 @@ async function auftraegeZustellen($: Dollar, liste: Auftrag[], spr: Sprache): Pr
       $.ui.toast(z.grund === 'unbekannt' ? t.zielUnbekannt(a.ziel) : z.grund === 'mehrdeutig' ? t.zielMehrdeutig(a.ziel) : z.grund === 'tot' ? t.zielTot(a.ziel) : t.keinFreier)
       continue
     }
+    const frage = antwortAuf(a, z.ok, personZeit)
     const b: Befehl = {
       id: `${jetzt}-${Math.random().toString(36).slice(2, 8)}`,
       team: ich.team,
@@ -1748,11 +1758,15 @@ async function auftraegeZustellen($: Dollar, liste: Auftrag[], spr: Sprache): Pr
       compact: a.compact,
       text: a.text,
       at: jetzt,
+      ...(typeof frage === 'number' ? { antwort: frage } : {}),
     }
     try {
       const r = await $.store.set(BEFEHL_PRAEFIX + z.ok.sessionId, b, { ifVersion: 0 })
       if (r && r.isSet === false) $.ui.toast(t.auftragBelegt(z.ok.name))
-      else geschrieben++
+      else {
+        geschrieben++
+        if (frage === 'ohne-person') $.ui.toast(t.antwortOhnePerson(z.ok.name))
+      }
     } catch (err) {
       $.ui.toast(t.nichtGesendet(err instanceof Error ? err.message : String(err)))
     }
@@ -1787,11 +1801,12 @@ async function auftraegeVerteilen($: Dollar) {
   if (sofort && autoFolge + liste.length <= AUTO_MAX) {
     autoFolge += liste.length
     gehalten = []
-    await auftraegeZustellen($, liste, spr)
+    await auftraegeZustellen($, liste, spr, personTippZeit)
     return
   }
   if (sofort) $.ui.toast(t.autoPause.grenze(AUTO_MAX))
   gehalten = liste
+  gehaltenSeit = Date.now()
   const ich = await ichLesen($)
   if (ich) await teamStandSetzen($, ich).catch(() => undefined)
 }
@@ -1800,7 +1815,8 @@ async function auftraegeVerteilen($: Dollar) {
 async function gehalteneSenden($: Dollar, spr: Sprache) {
   const liste = gehalten
   gehalten = []
-  await auftraegeZustellen($, liste, spr)
+  // the press is the person's word, but not on a question a worker asked after these orders were written
+  await auftraegeZustellen($, liste, spr, gehaltenSeit)
 }
 
 /** The team line for the controller's prompt (English): null unless the chat is a controller with a living worker beside it. */
@@ -1912,9 +1928,9 @@ async function befehlAbholen($: Dollar) {
       return
     }
     if (Date.now() - pauseEndeBei < 5_000 || !(await ruhtGanz($))) return
-    if (frageOffen || abgebrochen || personTippBei > rundeBei) {
+    if (auftragHalten(b, { frageOffen, frageSeit, abgebrochen, personGetippt: personTippBei > rundeBei })) {
       const alt = await read($, auftragWartet).catch(() => null)
-      if (alt?.id !== b.id) await update($, auftragWartet, () => ({ id: b.id, vonName: b.vonName, modell: b.modell, effort: b.effort })).catch(() => undefined)
+      if (alt?.id !== b.id) await update($, auftragWartet, () => ({ id: b.id, vonName: b.vonName, modell: b.modell, effort: b.effort, ...(b.antwort !== undefined ? { antwort: true } : {}) })).catch(() => undefined)
       return
     }
     await auftragAusfuehren($, b, gefunden.nehmen, spr)
@@ -2123,6 +2139,7 @@ export const register: Register = on => {
       }
       // what the old conversation said is over: no open question, no interrupted turn, no held orders
       frageOffen = false
+      frageSeit = null
       meldungOffen = false
       abgebrochen = false
       gehalten = []
@@ -2174,7 +2191,10 @@ export const register: Register = on => {
     const wer = eingriff(e)
     if (wer === 'person') {
       personBei = ++folge
-      if (!(e.command && LOKALE_BEFEHLE.has(e.command.name))) personTippBei = personBei
+      if (!(e.command && LOKALE_BEFEHLE.has(e.command.name))) {
+        personTippBei = personBei
+        personTippZeit = Date.now()
+      }
     }
     else if (wer === 'andere') andereBei = ++folge
     // after the count: a pause lifted at this very moment does not send its order to go on beside the
@@ -2249,6 +2269,7 @@ export const register: Register = on => {
       const warGewarnt = laufend?.gewarnt === true
       laufend = null
       frageOffen = e.reason === 'answer' && offeneFrage(e.answer)
+      frageSeit = frageOffen ? Date.now() : null
       abgebrochen = e.reason !== 'answer'
       // the end of the turn an order started: its closing line is what the worker reports (an interrupted turn reports nothing)
       const gemeldet = meldungOffen && e.reason === 'answer' ? kernzeile(e.answer) : ''
@@ -2634,7 +2655,7 @@ export const register: Register = on => {
     // The same texts as a list beneath the row, for the buttons drawn now; "?" opens and closes it.
     const namen: Record<string, string> = {
       team: 'Team',
-      auftrag: t.auftragWartet(wartetJetzt?.vonName ?? ''),
+      auftrag: (wartetJetzt?.antwort ? t.antwortWartet : t.auftragWartet)(wartetJetzt?.vonName ?? ''),
       modell: t.modell,
       zurueck: t.zurueck,
       review: t.review,
@@ -2692,7 +2713,7 @@ export const register: Register = on => {
           ? mitTipp(
               'auftrag',
               <Box key="auftrag-wartet" flexDirection="row" alignItems="center" columnGap={1}>
-                <Text>{t.auftragWartet(wartetJetzt.vonName)}</Text>
+                <Text>{(wartetJetzt.antwort ? t.antwortWartet : t.auftragWartet)(wartetJetzt.vonName)}</Text>
                 <Button key="auftrag-ausfuehren" label={t.auftragAusfuehren} variant="primary" onPress={auftragAusfuehrenDruecken} />
                 <Button key="auftrag-verwerfen" label={t.auftragVerwerfen} variant="secondary" onPress={auftragVerwerfenDruecken} />
               </Box>,

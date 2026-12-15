@@ -460,8 +460,9 @@ function autoBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an:
   const speicher = new Map<string, unknown>()
   on('store.get', (_, e) => ({ value: speicher.get(e.key) }) as never)
   // `ifVersion` (the panel writes `befehl:` keys with `ifVersion: 0`) is the engine's to decide under the
-  // store's lock; this stand-in does not model it, so no test here claims an order is not overwritten
-  on('store.set', (_, e) => (speicher.set(e.key, e.value), { value: undefined }) as never)
+  // store's lock; this stand-in does not model it (every write is answered as set), so no test here
+  // claims an order is not overwritten
+  on('store.set', (_, e) => (speicher.set(e.key, e.value), { value: { isSet: true, version: 1 } }) as never)
   let antwort = AUTO_ANTWORT
   on('session.messages', () => ({ value: [{ role: 'user', text: 'go' }, { role: 'assistant', text: antwort }] }) as never)
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
@@ -1954,6 +1955,114 @@ test('worker whose last answer asks the person: the order is held, Discard turns
   await zwei.unmount()
   expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
   expect(b.speicher.get('mitglied:w-1')).toMatchObject({ quittung: { id: 'b-2', status: 'ausgefuehrt' } })
+})
+
+// ── Answers to a worker's question (plan docs/plans/2026-12-15-antwort-durchlass.md) ────────────────
+
+async function fragend($: Parameters<TestBody>[0], on: Parameters<TestBody>[1]) {
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $)
+  b.befehle.length = 0
+  b.antwortSetzen('Done with part one. Shall I start part two?')
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  const eintrag = b.speicher.get('mitglied:w-1') as { frage: boolean; frageSeit: number }
+  expect(eintrag.frage).toBe(true)
+  return { b, frageSeit: eintrag.frageSeit }
+}
+
+test('worker that asks: the answer to exactly that question runs without "Run"', async ($, on) => {
+  const { b, frageSeit } = await fragend($, on)
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { antwort: frageSeit }))
+  await b.pollen()
+  expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
+  expect(b.eingang.at(-1)?.text).toBe('Answer from controller "Controller" to your open question (now Sonnet high):\n\nSay hello.')
+  expect(b.eingang.at(-1)?.asUser).toBeFalsy()
+})
+
+test('worker that asks: an answer to another question waits, "Run" runs it', async ($, on) => {
+  const { b, frageSeit } = await fragend($, on)
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { antwort: frageSeit - 1 }))
+  await b.pollen()
+  expect(b.befehle).toEqual([])
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect(JSON.stringify(await ui.find({ key: 'auftrag-wartet' }))).toContain('Answer from')
+  await ui.press({ key: 'auftrag-ausfuehren' })
+  await b.warten()
+  await ui.unmount()
+  expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
+})
+
+const ANTWORT_BLOCK = ['Passed on.', 'WORKER ORDER → 1 · Sonnet high · answer', '```', 'Yes, start part two.', '```'].join('\n')
+
+function fragenderArbeiter(b: ReturnType<typeof teamBuehne>, frageSeit: number) {
+  arbeiterSetzen(b, ['1'])
+  b.speicher.set('mitglied:w1', { ...(b.speicher.get('mitglied:w1') as object), frage: true, frageSeit })
+}
+
+test('controller: after the person wrote, an answer block carries the question it answers', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  const frageSeit = Date.now() - 60_000
+  fragenderArbeiter(b, frageSeit)
+  await alsController(b, $)
+  await b.person('Tell 1: yes.')
+  b.antwortSetzen(ANTWORT_BLOCK)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ an: 'w1', antwort: frageSeit })
+})
+
+test('controller: without a word of the person since the question, the answer goes as an order that waits, and says so', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  await alsController(b, $)
+  fragenderArbeiter(b, Date.now())
+  b.antwortSetzen(ANTWORT_BLOCK)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect((b.speicher.get('befehl:w1') as { antwort?: number }).antwort).toBeUndefined()
+  expect(b.toasts.join()).toContain('you wrote nothing here since the question')
+})
+
+test('controller, auto off: the press on "Send orders" is the person\'s word for the answer', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  const frageSeit = Date.now() - 60_000
+  fragenderArbeiter(b, frageSeit)
+  await alsController(b, $)
+  b.antwortSetzen(ANTWORT_BLOCK)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await ui.press({ key: 'auftraege' })
+  await b.warten()
+  await ui.unmount()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ antwort: frageSeit })
+})
+
+test('controller, auto off: a question asked after the answer was held is not answered by the press', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  await alsController(b, $)
+  b.antwortSetzen(ANTWORT_BLOCK)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  const weiter = () => {
+    const von = Date.now()
+    while (Date.now() < von + 3) {}
+  }
+  weiter()
+  fragenderArbeiter(b, Date.now())
+  weiter()
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await ui.press({ key: 'auftraege' })
+  await b.warten()
+  await ui.unmount()
+  expect((b.speicher.get('befehl:w1') as { antwort?: number }).antwort).toBeUndefined()
 })
 
 test('worker turns down an order of someone who is not the controller and an old one; a second run of one is dropped silently', async ($, on) => {

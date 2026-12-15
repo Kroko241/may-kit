@@ -199,6 +199,8 @@ export const DE = {
   teamNurPerson: 'Die Team-Rolle setzt nur die Person selbst, per /team',
   auftraegeSenden: (n: number) => `Aufträge senden (${n})`,
   auftragWartet: (name: string) => `Auftrag von „${name}“ wartet`,
+  antwortWartet: (name: string) => `Antwort von „${name}“ wartet`,
+  antwortOhnePerson: (name: string) => `Antwort an „${name}“ wartet dort auf „Ausführen“: Seit der Frage hast du hier nichts geschrieben.`,
   auftragAbgelehnt: (g: string) => `Auftrag abgelehnt: ${g}`,
   ablehnGrund: {
     team: 'anderes Team',
@@ -221,8 +223,9 @@ export const DE = {
   auftragGeloescht: 'Der Auftrag liegt nicht mehr im Speicher',
   auftragNichtAusgefuehrt: (g: string) => `Auftrag nicht ausgeführt: ${g}`,
   auftragKopf: (von: string, modell: string, effort: string) => `Auftrag von Controller „${von}“ (jetzt ${modell} ${effort}):`,
+  antwortKopf: (von: string, modell: string, effort: string) => `Antwort von Controller „${von}“ auf deine offene Frage (jetzt ${modell} ${effort}):`,
   teamHilfe:
-    'Team: /team controller [teamname] macht diesen Chat zum Controller, /team arbeiter [name] [teamname] zum Arbeiter (ohne Name gilt der Tab-Titel), /team aus hebt die Rolle auf. Der Controller schreibt Aufträge als WORKER ORDER-Block; das Panel des Arbeiters stellt Modell und Effort um und reicht den Auftrag danach ein. Teams trennen sich nach Repo und Teamname.',
+    'Team: /team controller [teamname] macht diesen Chat zum Controller, /team arbeiter [name] [teamname] zum Arbeiter (ohne Name gilt der Tab-Titel), /team aus hebt die Rolle auf. Der Controller schreibt Aufträge als WORKER ORDER-Block; das Panel des Arbeiters stellt Modell und Effort um und reicht den Auftrag danach ein. Mit · answer im Kopf geht die Antwort auf die offene Frage eines Arbeiters ohne „Ausführen“ durch, wenn du nach der Frage beim Controller geschrieben hast. Teams trennen sich nach Repo und Teamname.',
 }
 
 export const EN: typeof DE = {
@@ -405,6 +408,8 @@ export const EN: typeof DE = {
   teamNurPerson: 'Only the person sets the team role, with /team',
   auftraegeSenden: (n: number) => `Send orders (${n})`,
   auftragWartet: (name: string) => `Order from "${name}" is waiting`,
+  antwortWartet: (name: string) => `Answer from "${name}" is waiting`,
+  antwortOhnePerson: (name: string) => `Answer to "${name}" waits there for "Run": you wrote nothing here since the question.`,
   auftragAbgelehnt: (g: string) => `Order turned down: ${g}`,
   ablehnGrund: {
     team: 'another team',
@@ -427,8 +432,9 @@ export const EN: typeof DE = {
   auftragGeloescht: 'The order is no longer in the store',
   auftragNichtAusgefuehrt: (g: string) => `Order not run: ${g}`,
   auftragKopf: (von: string, modell: string, effort: string) => `Order from controller "${von}" (now ${modell} ${effort}):`,
+  antwortKopf: (von: string, modell: string, effort: string) => `Answer from controller "${von}" to your open question (now ${modell} ${effort}):`,
   teamHilfe:
-    'Team: /team controller [teamname] makes this chat the controller, /team worker [name] [teamname] a worker (without a name the tab title counts), /team off removes the role. The controller writes orders as a WORKER ORDER block; the worker’s panel switches model and effort and then submits the order. Teams are told apart by repo and team name.',
+    'Team: /team controller [teamname] makes this chat the controller, /team worker [name] [teamname] a worker (without a name the tab title counts), /team off removes the role. The controller writes orders as a WORKER ORDER block; the worker’s panel switches model and effort and then submits the order. With · answer in the header, the answer to a worker’s open question runs without "Run" when you wrote in the controller after the question. Teams are told apart by repo and team name.',
 }
 
 export const TEXTE: Record<Sprache, typeof DE> = { de: DE, en: EN }
@@ -765,7 +771,7 @@ export function kontextZeile(aktuell: Vorher | null): string {
 // the clock and the sessions stay in register.tsx.
 
 /** One order block read from an answer: who it is for, on which model and effort, the text. */
-export type Auftrag = { ziel: string; modell: Befehl['modell']; effort: Befehl['effort']; compact: boolean; text: string }
+export type Auftrag = { ziel: string; modell: Befehl['modell']; effort: Befehl['effort']; compact: boolean; antwort: boolean; text: string }
 
 export const AUFTRAG_MAX = 8000
 /** A worker counts as alive for this long after its last sign of life. */
@@ -798,7 +804,7 @@ export function teamAnzeige(team: string): string {
   return name || wurzel.split('/').filter(Boolean).pop() || wurzel
 }
 
-const KOPF = /^WORKER ORDER\s*(?:→|->)\s*(.+?)\s*·\s*(opus|sonnet|fable)\s+(low|medium|high|xhigh)(\s*·\s*compact)?[ \t]*$/i
+const KOPF = /^WORKER ORDER\s*(?:→|->)\s*(.+?)\s*·\s*(opus|sonnet|fable)\s+(low|medium|high|xhigh)((?:\s*·\s*(?:compact|answer))*)[ \t]*$/i
 const ZAUN = /^\s*(`{3,})(.*)$/
 
 /**
@@ -819,7 +825,9 @@ export function auftraegeAus(antwort: string): Auftrag[] {
       continue
     }
     const kopf = z.trim().match(KOPF)
-    if (kopf) {
+    const zusaetze = kopf ? kopf[4].split('·').map(s => s.trim().toLowerCase()).filter(Boolean) : []
+    // a flag given twice is no header line
+    if (kopf && new Set(zusaetze).size === zusaetze.length) {
       const auf = zeilen[i + 1]?.match(ZAUN)
       if (!auf) continue
       let ende = -1
@@ -838,7 +846,8 @@ export function auftraegeAus(antwort: string): Auftrag[] {
         ziel: nameNorm(kopf[1]),
         modell: kopf[2].toLowerCase() as Befehl['modell'],
         effort: kopf[3].toLowerCase() as Befehl['effort'],
-        compact: !!kopf[4],
+        compact: zusaetze.includes('compact'),
+        antwort: zusaetze.includes('answer'),
         text,
       })
       continue
@@ -935,7 +944,31 @@ export function annehmen(b: Befehl, ich: Mitglied, alle: Mitglied[], jetzt: numb
  * other orders: the model counts as settled for this phase (CLAUDE.md §3 Mechanics).
  */
 export const auftragText = (b: Befehl, sprache: Sprache = 'en'): string =>
-  `${TEXTE[sprache].auftragKopf(b.vonName, modellName(b.modell), b.effort)}\n\n${b.text}`
+  `${TEXTE[sprache][b.antwort !== undefined ? 'antwortKopf' : 'auftragKopf'](b.vonName, modellName(b.modell), b.effort)}\n\n${b.text}`
+
+/**
+ * What an answer block (`· answer`) gets on its way to a worker that asks: the question's time, when the
+ * person wrote in the controller after it (`personZeit`, wall clock — the panel measures, not the model);
+ * 'ohne-person' when they did not; null when it is an ordinary order (no flag, or no open question).
+ */
+export function antwortAuf(a: Auftrag, ziel: Mitglied, personZeit: number): number | 'ohne-person' | null {
+  if (!a.antwort || !ziel.frage || typeof ziel.frageSeit !== 'number') return null
+  return personZeit > ziel.frageSeit ? ziel.frageSeit : 'ohne-person'
+}
+
+/**
+ * Whether a resting worker holds an order for the person's "Run": after an interrupted turn or their own
+ * prompt always; an answer runs only into exactly the question it answers, any other order only while
+ * nothing is asked.
+ */
+export function auftragHalten(
+  b: Pick<Befehl, 'antwort'>,
+  s: { frageOffen: boolean; frageSeit: number | null; abgebrochen: boolean; personGetippt: boolean },
+): boolean {
+  if (s.abgebrochen || s.personGetippt) return true
+  if (b.antwort !== undefined) return !(s.frageOffen && s.frageSeit === b.antwort)
+  return s.frageOffen
+}
 
 const kurz = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
 const uhr = (ms: number) => {
@@ -1059,7 +1092,8 @@ export function befehlAus(x: unknown): Befehl | null {
     typeof o.effort === 'string' &&
     typeof o.compact === 'boolean' &&
     typeof o.text === 'string' &&
-    typeof o.at === 'number'
+    typeof o.at === 'number' &&
+    (o.antwort === undefined || typeof o.antwort === 'number')
   return ok ? (o as unknown as Befehl) : null
 }
 

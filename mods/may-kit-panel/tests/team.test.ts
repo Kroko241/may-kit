@@ -2,8 +2,11 @@ import { expect, test } from 'claude-code/testing'
 
 import {
   annehmen,
+  antwortAuf,
   auftraegeAus,
+  auftragHalten,
   auftragText,
+  befehlAus,
   controllerVon,
   kernzeile,
   mitgliedAus,
@@ -53,7 +56,7 @@ const controller = mitglied({ sessionId: 'c1', rolle: 'controller', name: 'Contr
 
 test('auftraegeAus: ein Block', () => {
   const a = ['Done.', 'WORKER ORDER → 1 · Sonnet high · compact', '```', 'Zeile eins', 'Zeile zwei', '```', 'Open: nichts'].join('\n')
-  expect(auftraegeAus(a)).toEqual([{ ziel: '1', modell: 'sonnet', effort: 'high', compact: true, text: 'Zeile eins\nZeile zwei' }])
+  expect(auftraegeAus(a)).toEqual([{ ziel: '1', modell: 'sonnet', effort: 'high', compact: true, antwort: false, text: 'Zeile eins\nZeile zwei' }])
 })
 
 test('auftraegeAus: zwei Blöcke, einer mit -> und „2“', () => {
@@ -77,7 +80,7 @@ test('auftraegeAus: zwei Blöcke, einer mit -> und „2“', () => {
 
 test('auftraegeAus: Kleinschreibung bei Modell und Effort, free als Ziel', () => {
   const a = 'WORKER ORDER → free · sonnet HIGH\n```\nTu es.\n```'
-  expect(auftraegeAus(a)).toEqual([{ ziel: 'free', modell: 'sonnet', effort: 'high', compact: false, text: 'Tu es.' }])
+  expect(auftraegeAus(a)).toEqual([{ ziel: 'free', modell: 'sonnet', effort: 'high', compact: false, antwort: false, text: 'Tu es.' }])
 })
 
 test('auftraegeAus: ohne Codeblock ungültig', () => {
@@ -101,6 +104,47 @@ test('auftraegeAus: leerer und zu langer Text werden verworfen', () => {
 test('auftraegeAus: Kopfzeile mit Zusatz oder unbekanntem Modell ist keine', () => {
   expect(auftraegeAus('WORKER ORDER → 1 · Haiku high\n```\nA\n```')).toEqual([])
   expect(auftraegeAus('Siehe WORKER ORDER → 1 · Sonnet high\n```\nA\n```')).toEqual([])
+})
+
+test('auftraegeAus: die Kennungen answer und compact, in beiden Reihenfolgen', () => {
+  const block = (zusatz: string) => auftraegeAus(`WORKER ORDER → 1 · Sonnet high${zusatz}\n\`\`\`\nA\n\`\`\``).map(x => [x.compact, x.antwort])
+  expect(block(' · answer')).toEqual([[false, true]])
+  expect(block(' · compact · answer')).toEqual([[true, true]])
+  expect(block(' · Answer · compact')).toEqual([[true, true]])
+  expect(block(' · answer · answer')).toEqual([])
+  expect(block(' · urgent')).toEqual([])
+})
+
+// ── Antwort auf eine offene Frage ───────────────────────────────────────────────────────────────
+
+test('antwortAuf: nur mit Kennung, offener Frage und einer Eingabe der Person danach', () => {
+  const auftrag = { ziel: '1', modell: 'sonnet' as const, effort: 'high' as const, compact: false, antwort: true, text: 'Ja.' }
+  const fragt = mitglied({ frage: true, frageSeit: JETZT })
+  expect(antwortAuf({ ...auftrag, antwort: false }, fragt, JETZT + 1)).toBeNull()
+  expect(antwortAuf(auftrag, mitglied({}), JETZT + 1)).toBeNull()
+  expect(antwortAuf(auftrag, mitglied({ frage: true }), JETZT + 1)).toBeNull()
+  expect(antwortAuf(auftrag, fragt, JETZT + 1)).toBe(JETZT)
+  expect(antwortAuf(auftrag, fragt, JETZT)).toBe('ohne-person')
+  expect(antwortAuf(auftrag, fragt, 0)).toBe('ohne-person')
+})
+
+test('auftragHalten: ein Auftrag wartet bei offener Frage, eine Antwort läuft nur in ihre Frage', () => {
+  const ruhig = { frageOffen: false, frageSeit: null, abgebrochen: false, personGetippt: false }
+  const fragt = { ...ruhig, frageOffen: true, frageSeit: JETZT }
+  expect(auftragHalten({}, ruhig)).toBe(false)
+  expect(auftragHalten({}, fragt)).toBe(true)
+  expect(auftragHalten({ antwort: JETZT }, fragt)).toBe(false)
+  expect(auftragHalten({ antwort: JETZT - 1 }, fragt)).toBe(true)
+  expect(auftragHalten({ antwort: JETZT }, ruhig)).toBe(true)
+  for (const s of [{ abgebrochen: true }, { personGetippt: true }]) {
+    expect(auftragHalten({}, { ...ruhig, ...s })).toBe(true)
+    expect(auftragHalten({ antwort: JETZT }, { ...fragt, ...s })).toBe(true)
+  }
+})
+
+test('befehlAus: antwort ist eine Zahl oder fehlt', () => {
+  expect(befehlAus(befehl({ antwort: JETZT }))?.antwort).toBe(JETZT)
+  expect(befehlAus({ ...befehl(), antwort: 'ja' })).toBeNull()
 })
 
 // ── teamId / nameNorm ───────────────────────────────────────────────────────────────────────────
@@ -229,6 +273,11 @@ test('annehmen: ungültige Felder', () => {
 test('auftragText: Rahmen mit „(jetzt …)“, Text darunter', () => {
   expect(auftragText(befehl(), 'de')).toBe('Auftrag von Controller „Controller“ (jetzt Sonnet high):\n\nSag Hallo.')
   expect(auftragText(befehl({ modell: 'opus', effort: 'xhigh' }), 'en')).toBe('Order from controller "Controller" (now Opus xhigh):\n\nSag Hallo.')
+})
+
+test('auftragText: eine Antwort trägt ihren eigenen Kopf mit „(now …)“', () => {
+  expect(auftragText(befehl({ antwort: JETZT }), 'en')).toBe('Answer from controller "Controller" to your open question (now Sonnet high):\n\nSag Hallo.')
+  expect(auftragText(befehl({ antwort: JETZT }), 'de')).toBe('Antwort von Controller „Controller“ auf deine offene Frage (jetzt Sonnet high):\n\nSag Hallo.')
 })
 
 test('teamZeile: Zustände, wartende Aufträge, Quittungen', () => {

@@ -84,7 +84,7 @@ Fehlt eine Bedingung, wartet der Auftrag wie heute.
 - Ist `frage === 'ohne-person'` und der Eintrag geschrieben, folgt der Toast `t.antwortOhnePerson(z.ok.name)`.
 - Aufrufer:
   - `auftraegeVerteilen`, Zweig `sofort`: `personTippZeit`.
-  - `gehalteneSenden`: `Date.now()`, denn der Knopfdruck ist das Wort der Person.
+  - `gehalteneSenden`: `gehaltenSeit`, der Zeitpunkt des Zurückhaltens. (Abweichung in der Umsetzung, 15.12.: geplant war `Date.now()`. Damit hätte der Knopfdruck eine alte Antwort an eine erst danach gestellte Frage gebunden.)
 
 **e) Zeile:** Zeilen 2637 und 2695 zeigen bei `wartetJetzt.antwort` den Text `t.antwortWartet(…)` statt `t.auftragWartet(…)`.
 

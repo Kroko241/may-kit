@@ -40,7 +40,7 @@ export type TeamRolle = { rolle: 'controller' | 'arbeiter'; name: string | null;
 export type TeamStand = { mitglieder: number; offen: number; konflikt: 'mehrere' | null; /** Orders of the last answer held for the "Send orders" button. */ gehalten?: number }
 
 /** An order for this worker that waits for the person (the last answer asks something): shown with the buttons Run and Discard. */
-export type AuftragWartet = { id: string; vonName: string; modell: string; effort: string }
+export type AuftragWartet = { id: string; vonName: string; modell: string; effort: string; /** The held order is the answer to this worker's question. */ antwort?: boolean }
 
 /** The model and effort the session ran on before the first switch: what the "↺" button restores. */
 export type Vorher = { modell: string; effort: string | null }
@@ -71,6 +71,8 @@ export type Mitglied = {
   ruht: boolean
   /** The last answer ends with an open question to the person. */
   frage: boolean
+  /** Wall clock (ms) at the end of the turn that asked the open question; only while `frage`. */
+  frageSeit?: number
   /** Since when the session rests or is busy, ms. */
   seit: number
   lebt: number
@@ -103,6 +105,11 @@ export type Befehl = {
   /** The order text, 1–8000 characters. */
   text: string
   at: number
+  /**
+   * The order answers the worker's open question: its `frageSeit`. Set by the controller's panel alone, and
+   * only when the person wrote there after the question (plan docs/plans/2026-12-15-antwort-durchlass.md).
+   */
+  antwort?: number
 }
 
 declare module 'claude-code' {
