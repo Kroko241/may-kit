@@ -27,7 +27,10 @@
  * No lock runs longer than 20 minutes from its last renewal, a command's start or end (2026-12-16;
  * before: 30).
  * An automatic lock lives for one command, at most its "timeout" plus one minute; without a timeout
- * or with run_in_background 20 minutes (git: 5). An explicit lock ("nehmen") lapses 15 minutes after
+ * or with run_in_background 20 minutes (git: 5). A command that still runs when its call returns (run
+ * in the background, or moved there at its timeout: the result carries "backgroundTaskId") keeps its
+ * lock up to 20 minutes from its start; the first turn's end whose "background_tasks" no longer list
+ * it frees it, as do "freigeben" and the session's end. An explicit lock ("nehmen") lapses 15 minutes after
  * it was taken, or after "--min N" (1-20); a command of the holder in its area renews it for that
  * command's duration (a run in the background reports its end at once, and must stay covered) and,
  * at its end, to the 15 or N minutes again. Taking it again never shortens what is left; its last
@@ -51,7 +54,8 @@
  *   datei   PostToolUse Edit|Write|NotebookEdit — records the edited file, warns about foreign changes in it
  *   prompt  UserPromptSubmit — heartbeat, name (tab title from the transcript, else the first prompt),
  *           lists other active sessions
- *   stop    Stop — releases the automatic locks the main loop left over in this turn;
+ *   stop    Stop — releases the automatic locks the main loop left over in this turn and those of
+ *           background commands that have ended;
  *           SubagentStop — those a subagent's calls left over
  *   ende    SessionEnd — releases all locks of the session
  *   CLI     status | warten <bereich> [sekunden] | alle-aufheben (user only)
@@ -463,9 +467,11 @@ const werkzeugeVon = (s) => (Array.isArray(s.werkzeuge) ? s.werkzeuge : s.werkze
 function mitAufrufen(s, rest) {
   const neu = { ...s, werkzeuge: rest };
   delete neu.werkzeug;
-  const agenten = Object.fromEntries(Object.entries(s.agenten || {}).filter(([w]) => rest.includes(w)));
-  if (Object.keys(agenten).length) neu.agenten = agenten;
-  else delete neu.agenten;
+  for (const karte of ["agenten", "hintergrund"]) {
+    const bleibt = Object.fromEntries(Object.entries(s[karte] || {}).filter(([w]) => rest.includes(w)));
+    if (Object.keys(bleibt).length) neu[karte] = bleibt;
+    else delete neu[karte];
+  }
   return neu;
 }
 
@@ -648,6 +654,20 @@ function auslaufen(id, werkzeug, nur = null) {
       if (rest.length === 0) loeschen(f);
       else schreibenWenn(f, s, mitAufrufen(s, rest));
     }
+  }
+}
+
+/**
+ * A call that returned while its command runs on (`task`: the id of the background task): its automatic
+ * locks stay for `rest` more ms (git: as taken), and the turn's end leaves them.
+ */
+function weiterlaufen(id, werkzeug, task, rest) {
+  for (const f of existsSync(dir) ? readdirSync(dir) : []) {
+    if (!f.startsWith("bereich-")) continue;
+    const s = lesen(f);
+    if (!s || s.sitzung !== id || s.explizit || !werkzeugeVon(s).includes(werkzeug)) continue;
+    const bis = KURZ.has(s.bereich) ? s.bis : Math.max(s.bis, Date.now() + rest);
+    schreibenWenn(f, s, { ...s, bis, hintergrund: { ...(s.hintergrund || {}), [werkzeug]: task } });
   }
 }
 
@@ -846,7 +866,11 @@ function wartezeit() {
 
 function post(event) {
   const id = event.session_id;
-  auslaufen(id, event.tool_use_id || null);
+  // still running (run_in_background, or moved there at its timeout): the lock must stay
+  const task = event.tool_response?.backgroundTaskId;
+  const rest = MAX_AUTO - (Number(event.tool_response?.timedOutAfterMs) || 0);
+  if (task && event.tool_use_id) weiterlaufen(id, event.tool_use_id, String(task), rest);
+  else auslaufen(id, event.tool_use_id || null);
   const { bereiche, functions } = klassifizieren(event);
   // An explicit lock keeps at least its idle time (15 minutes or "--min") from the end of a command in
   // its area. Raised, never set: the pre hook stretched "bis" to what that command may run, and a run in the background
@@ -857,7 +881,7 @@ function post(event) {
   for (const b of ziele) {
     const s = sperreLesen(b);
     if (s && s.sitzung === id && s.explizit) {
-      s.bis = Math.max(s.bis, Date.now() + (s.leerlauf || TTL_EXPLIZIT));
+      s.bis = Math.max(s.bis, Date.now() + Math.max(s.leerlauf || TTL_EXPLIZIT, task ? rest : 0));
       schreiben(sperrDatei(b), s);
     }
   }
@@ -941,6 +965,8 @@ function prompt(event) {
   );
 }
 
+const BEENDET = /^(?:completed|failed|killed|stopped)$/i;
+
 // End of a turn: no foreground tool of the main loop is running any more. Catches automatic locks
 // whose post hook never came (call denied, interrupted). Explicit locks stay until "freigeben",
 // SessionEnd or their time has run out. A subagent in the background runs on past the turn under the
@@ -949,14 +975,23 @@ function stop(event) {
   const id = event.session_id;
   const subagent = event.hook_event_name === "SubagentStop";
   if (subagent && !event.agent_id) return;
+  // the background tasks still running; null where the input does not say (every such lock stays then)
+  const laufend = Array.isArray(event.background_tasks)
+    ? new Set(event.background_tasks.filter((t) => !BEENDET.test(t?.status)).map((t) => String(t?.id)))
+    : null;
   for (const f of existsSync(dir) ? readdirSync(dir) : []) {
     if (!f.startsWith("bereich-")) continue;
     const s = lesen(f);
     if (!s || s.sitzung !== id || s.explizit) continue;
     const liste = werkzeugeVon(s);
     const agenten = s.agenten || {};
-    // what stays: at a turn's end the calls of subagents, at a subagent's end everything but its own
-    const rest = liste.filter((w) => (subagent ? agenten[w] !== event.agent_id : Boolean(agenten[w])));
+    // what stays: a call whose command runs in the background until that task has ended; of the others,
+    // at a turn's end the calls of subagents, at a subagent's end everything but its own
+    const rest = liste.filter((w) => {
+      const task = s.hintergrund?.[w];
+      if (task) return !laufend || laufend.has(task);
+      return subagent ? agenten[w] !== event.agent_id : Boolean(agenten[w]);
+    });
     if (subagent && rest.length === liste.length) continue;
     if (rest.length === 0) loeschen(f);
     else schreibenWenn(f, s, mitAufrufen(s, rest));

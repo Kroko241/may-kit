@@ -657,3 +657,53 @@ test("--min across a line continuation, before a comment, beside quoted separato
   assert.equal(min('"x" --min5').min, "5");
   assert.equal(minuten(min('"x" --minutes 5').min), null);
 });
+
+// Review 2026-12-16, H1: a foreground command moved to the background at its timeout lost its lock at
+// once and ran on unprotected; the same for every run_in_background.
+test("a command that runs on after its call keeps its lock, also over the turn's end", OPT, () => {
+  for (const [name, eingabe, antwort] of [
+    ["run_in_background", { run_in_background: true }, { backgroundTaskId: "b1" }],
+    ["moved at its timeout", { timeout: 3_000 }, { backgroundTaskId: "b2", timedOutAfterMs: 3_000 }],
+  ]) {
+    const d = repo();
+    const felder = { session_id: "aaaa", tool_use_id: "t1", tool_input: { command: "npm run db:test", ...eingabe } };
+    lauf(d, "pre", felder);
+    lauf(d, "post", { ...felder, tool_response: antwort });
+    zwischen(restMin(d, "dbtest"), 19, 20);
+    lauf(d, "stop", { session_id: "aaaa", hook_event_name: "Stop" });
+    lauf(d, "stop", { session_id: "aaaa", hook_event_name: "SubagentStop", agent_id: "ag1" });
+    assert.equal(hook(d, "pre", "bbbb", "npm run db:test").status, 2, name);
+    hook(d, "pre", "aaaa", "node .claude/hooks/sperren.mjs freigeben dbtest");
+    assert.equal(sperre(d, "dbtest"), null, name);
+  }
+});
+
+test("a finished command still releases; a git command that runs on stays at 5 minutes", OPT, () => {
+  const d = repo();
+  const felder = { session_id: "aaaa", tool_use_id: "t1", tool_input: { command: "git commit --only a.ts -m x", timeout: 3_000 } };
+  lauf(d, "pre", felder);
+  lauf(d, "post", { ...felder, tool_response: { backgroundTaskId: "b1", timedOutAfterMs: 3_000 } });
+  zwischen(restMin(d, "git"), 4, 5);
+  const e = repo();
+  lauf(e, "pre", felder);
+  lauf(e, "post", { ...felder, tool_response: { stdout: "", interrupted: false } });
+  assert.equal(sperre(e, "git"), null);
+});
+
+test("the turn's end frees a background lock once the task is no longer listed as running", OPT, () => {
+  const d = repo();
+  const felder = { session_id: "aaaa", tool_use_id: "t1", tool_input: { command: "npm run db:test", run_in_background: true } };
+  const start = () => {
+    lauf(d, "pre", felder);
+    lauf(d, "post", { ...felder, tool_response: { backgroundTaskId: "b1" } });
+  };
+  const ende = (background_tasks) => lauf(d, "stop", { session_id: "aaaa", hook_event_name: "Stop", background_tasks });
+  start();
+  ende([{ id: "b1", type: "shell", status: "running" }, { id: "a9", type: "subagent", status: "running" }]);
+  assert.equal(sperre(d, "dbtest").sitzung, "aaaa");
+  ende([{ id: "a9", type: "subagent", status: "running" }]);
+  assert.equal(sperre(d, "dbtest"), null);
+  start();
+  ende([{ id: "b1", type: "shell", status: "completed" }]);
+  assert.equal(sperre(d, "dbtest"), null);
+});
