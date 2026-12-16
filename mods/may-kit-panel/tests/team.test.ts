@@ -1,19 +1,20 @@
 import { expect, test } from 'claude-code/testing'
 
 import {
-  ANTWORT_HALTEN,
+  ANTWORT_UNGEPRUEFT,
   AUTO_REVIEW_MS,
   HINTERGRUND_MAX_MS,
   URSPRUNG_MAX,
   TEAMZEILE_MAX,
   annehmen,
   antwortAuf,
+  antwortGeprueft,
   auftraegeAus,
   auftraegeLesen,
-  auftragHalten,
   auftragText,
   befehlAus,
   controllerVon,
+  gehaltenDazu,
   gleicheSha,
   hintergrundHaelt,
   hintergrundNach,
@@ -28,11 +29,9 @@ import {
   teamId,
   teamName,
   teamZeile,
-  textHash,
   titelAus,
   ursprungOffen,
   ursprungZeile,
-  wiederholt,
   zielWaehlen,
 } from '../hooks/kern.ts'
 import type { Befehl, Mitglied } from '../types'
@@ -151,52 +150,41 @@ test('auftraegeLesen: zählt Köpfe, aus denen kein Auftrag wurde, nicht aber Be
 
 // ── Antwort auf eine offene Frage ───────────────────────────────────────────────────────────────
 
-test('antwortAuf: jede Antwort trägt eine Frage; ohne Frage oder Eingabe der Person den Wächterwert, der immer wartet', () => {
+test('antwortAuf: geprüft trägt die Antwort die Zeit ihrer Frage; ohne Frage oder Eingabe der Person den Wert „ungeprüft“', () => {
   const auftrag = { ziel: '1', modell: 'sonnet' as const, effort: 'high' as const, compact: false, antwort: true, text: 'Ja.' }
   const fragt = mitglied({ frage: true, frageSeit: JETZT })
   expect(antwortAuf({ ...auftrag, antwort: false }, fragt, JETZT + 1)).toBeNull()
-  // review cc1d879, H1: no open question (answered in the worker's tab, a reload) is no ordinary order
-  expect(antwortAuf(auftrag, mitglied({}), JETZT + 1)).toEqual({ antwort: ANTWORT_HALTEN, grund: 'ohne-frage' })
-  expect(antwortAuf(auftrag, mitglied({ frage: true }), JETZT + 1)).toEqual({ antwort: ANTWORT_HALTEN, grund: 'ohne-frage' })
-  expect(antwortAuf(auftrag, fragt, JETZT + 1)).toEqual({ antwort: JETZT, grund: null })
-  expect(antwortAuf(auftrag, fragt, JETZT)).toEqual({ antwort: ANTWORT_HALTEN, grund: 'ohne-person' })
-  expect(antwortAuf(auftrag, fragt, 0)).toEqual({ antwort: ANTWORT_HALTEN, grund: 'ohne-person' })
+  // review cc1d879, H1: no open question (answered in the worker's tab, a reload) is never checked as the person's answer
+  expect(antwortAuf(auftrag, mitglied({}), JETZT + 1)).toBe(ANTWORT_UNGEPRUEFT)
+  expect(antwortAuf(auftrag, mitglied({ frage: true }), JETZT + 1)).toBe(ANTWORT_UNGEPRUEFT)
+  expect(antwortAuf(auftrag, fragt, JETZT + 1)).toBe(JETZT)
+  expect(antwortAuf(auftrag, fragt, JETZT)).toBe(ANTWORT_UNGEPRUEFT)
+  expect(antwortAuf(auftrag, fragt, 0)).toBe(ANTWORT_UNGEPRUEFT)
 })
 
-test('auftragHalten: ein Auftrag wartet bei offener Frage, eine Antwort läuft nur in ihre Frage', () => {
-  const ruhig = { frageOffen: false, frageSeit: null, abgebrochen: false, personGetippt: false }
-  const fragt = { ...ruhig, frageOffen: true, frageSeit: JETZT }
-  expect(auftragHalten({}, ruhig)).toBe(false)
-  expect(auftragHalten({}, fragt)).toBe(true)
-  expect(auftragHalten({ antwort: JETZT }, fragt)).toBe(false)
-  expect(auftragHalten({ antwort: JETZT - 1 }, fragt)).toBe(true)
-  expect(auftragHalten({ antwort: JETZT }, ruhig)).toBe(true)
-  expect(auftragHalten({ antwort: ANTWORT_HALTEN }, ruhig)).toBe(true)
-  expect(auftragHalten({ antwort: ANTWORT_HALTEN }, fragt)).toBe(true)
-  expect(auftragHalten({ antwort: ANTWORT_HALTEN }, { ...fragt, frageSeit: null })).toBe(true)
-  for (const s of [{ abgebrochen: true }, { personGetippt: true }]) {
-    expect(auftragHalten({}, { ...ruhig, ...s })).toBe(true)
-    expect(auftragHalten({ antwort: JETZT }, { ...fragt, ...s })).toBe(true)
-  }
+test('antwortGeprueft: nur eine Antwort genau auf die offene Frage gilt als Wort der Person; nichts davon hält etwas an', () => {
+  const ruhig = { frageOffen: false, frageSeit: null }
+  const fragt = { frageOffen: true, frageSeit: JETZT }
+  expect(antwortGeprueft({}, fragt)).toBe(false)
+  expect(antwortGeprueft({ antwort: JETZT }, fragt)).toBe(true)
+  expect(antwortGeprueft({ antwort: JETZT - 1 }, fragt)).toBe(false)
+  expect(antwortGeprueft({ antwort: JETZT }, ruhig)).toBe(false)
+  expect(antwortGeprueft({ antwort: ANTWORT_UNGEPRUEFT }, ruhig)).toBe(false)
+  expect(antwortGeprueft({ antwort: ANTWORT_UNGEPRUEFT }, { frageOffen: true, frageSeit: ANTWORT_UNGEPRUEFT })).toBe(false)
 })
 
-test('wiederholt: gleicher Text unter neuer Id binnen 6 h; textHash unterscheidet Texte', () => {
-  const lief = { auftrag: { id: 'b1', text: 'Sag Hallo.', at: JETZT - 1000, hash: textHash('Sag Hallo.') } }
-  expect(textHash('Sag Hallo.')).toBe(textHash('Sag Hallo.'))
-  expect(textHash('Sag Hallo.')).not.toBe(textHash('Sag Hallo!'))
-  expect(wiederholt({ id: 'b2', text: 'Sag Hallo.' }, lief, JETZT)).toBe(true)
-  // the same id is the other check's ('doppelt'); another text, an old one, an entry without hash: no repeat
-  expect(wiederholt({ id: 'b1', text: 'Sag Hallo.' }, lief, JETZT)).toBe(false)
-  expect(wiederholt({ id: 'b2', text: 'Sag Tschüss.' }, lief, JETZT)).toBe(false)
-  expect(wiederholt({ id: 'b2', text: 'Sag Hallo.' }, lief, JETZT + 6 * 3_600_000)).toBe(false)
-  expect(wiederholt({ id: 'b2', text: 'Sag Hallo.' }, { auftrag: { id: 'b1', text: 'Sag Hallo.', at: JETZT } }, JETZT)).toBe(false)
-  expect(wiederholt({ id: 'b2', text: 'Sag Hallo.' }, {}, JETZT)).toBe(false)
-  expect(auftragHalten({}, { frageOffen: false, frageSeit: null, abgebrochen: false, personGetippt: false, wiederholt: true })).toBe(true)
+test('gehaltenDazu: eine Antwort ohne Auftrag nimmt nichts zurück; ein neuerer Auftrag an denselben Arbeiter ersetzt, `free` kommt dazu', () => {
+  const g = (ziel: string, text: string) => ({ auftrag: { ziel, modell: 'sonnet' as const, effort: 'high' as const, compact: false, antwort: false, text }, rundeZeit: 0, personTippZeit: 0 })
+  const alt = [g('1', 'a'), g('free', 'b'), g('„2“', 'c')]
+  expect(gehaltenDazu(alt, [])).toEqual(alt)
+  expect(gehaltenDazu(alt, [g('2', 'd')]).map(x => x.auftrag.text)).toEqual(['a', 'b', 'd'])
+  expect(gehaltenDazu(alt, [g('free', 'e')]).map(x => x.auftrag.text)).toEqual(['a', 'b', 'c', 'e'])
+  expect(gehaltenDazu(alt, [g(' 1 ', 'f'), g('1', 'g')]).map(x => x.auftrag.text)).toEqual(['b', 'c', 'f', 'g'])
 })
 
 test('befehlAus: antwort ist eine Zahl oder fehlt', () => {
   expect(befehlAus(befehl({ antwort: JETZT }))?.antwort).toBe(JETZT)
-  expect(befehlAus(befehl({ antwort: ANTWORT_HALTEN }))?.antwort).toBe(ANTWORT_HALTEN)
+  expect(befehlAus(befehl({ antwort: ANTWORT_UNGEPRUEFT }))?.antwort).toBe(ANTWORT_UNGEPRUEFT)
   expect(befehlAus({ ...befehl(), antwort: 'ja' })).toBeNull()
 })
 
@@ -336,17 +324,32 @@ test('auftragText: der Absender ist nie der Tab-Titel des Controllers, mit Teamn
   expect(de.startsWith('Auftrag vom Controller „api“ (jetzt Sonnet high):')).toBe(true)
   expect(de).not.toContain('Rechnerwechsel')
   expect(auftragText(benannt, 'en').startsWith('Order from the controller "api" (now Sonnet high):')).toBe(true)
-  expect(auftragText({ ...benannt, antwort: JETZT }, 'en').startsWith('Answer from the controller "api" to your open question (now Sonnet high). ')).toBe(true)
+  expect(auftragText({ ...benannt, antwort: JETZT }, 'en', true).startsWith('Answer from the controller "api" to your open question (now Sonnet high). ')).toBe(true)
 })
 
 test('auftragText: eine Antwort trägt ihren eigenen Kopf mit „(now …)“ und der Regel, dass sie keine Sperre aufhebt', () => {
-  const en = auftragText(befehl({ antwort: JETZT }), 'en')
+  const en = auftragText(befehl({ antwort: JETZT }), 'en', true)
   expect(en.startsWith('Answer from the controller to your open question (now Sonnet high). ')).toBe(true)
   expect(en).toContain('it lifts no gate of your rules')
   expect(en.endsWith(':\n\nSag Hallo.')).toBe(true)
-  const de = auftragText(befehl({ antwort: JETZT }), 'de')
+  const de = auftragText(befehl({ antwort: JETZT }), 'de', true)
   expect(de.startsWith('Antwort vom Controller auf deine offene Frage (jetzt Sonnet high). ')).toBe(true)
   expect(de).toContain('hebt aber keine Sperre deiner Regeln auf')
+})
+
+test('auftragText: eine ungeprüfte Antwort sagt das, ohne sich als Wort der Person auszugeben; ohne Angabe gilt ungeprüft', () => {
+  for (const b of [befehl({ antwort: ANTWORT_UNGEPRUEFT }), befehl({ antwort: JETZT })]) {
+    const en = auftragText(b, 'en')
+    expect(en.startsWith('Answer from the controller (now Sonnet high). ')).toBe(true)
+    expect(en).toContain('the panel could not check that the person wrote in the controller after you asked')
+    expect(en).toContain('it lifts no gate of your rules')
+    expect(en).not.toContain("It passes on the person's answer")
+    const de = auftragText(b, 'de')
+    expect(de.startsWith('Antwort vom Controller (jetzt Sonnet high). ')).toBe(true)
+    expect(de).toContain('das Panel konnte nicht prüfen')
+  }
+  // an order is no answer, whatever the flag says
+  expect(auftragText(befehl(), 'en', true)).toBe('Order from the controller (now Sonnet high):\n\nSag Hallo.')
 })
 
 test('teamZeile: Zustände, wartende Aufträge, Quittungen', () => {

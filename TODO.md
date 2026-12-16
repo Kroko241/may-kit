@@ -6,12 +6,13 @@ Alles Fertige steht auf `main` (`accfe0e`, may-kit-panel 0.16.0), PC und Laptop 
 
 ## Offen
 
-- [ ] **M2: Antwort an einen Arbeiter läuft in VS Code nicht von selbst durch** (Review 0f419fb zu PR #4, zurückgestellt in PR #8, Messung in PR #9).
-  - Heute: Beantwortet Marius im Controller-Chat die Rückfrage eines Arbeiters, wartet der Auftrag `· answer` im Arbeiter-Chat in VS Code auf „Ausführen“. Das ist sicher, nur lästig.
+- [ ] **Team ohne Bestätigung (0.17, Weisung Marius 16.12.): Opus-Review, Merge, Geräteprüfung.** Plan `docs/plans/2026-12-16-team-ohne-bestaetigung.md`, Abschnitt „Verifikation am Gerät“, Punkte 1–3. Branch `team-ohne-bestaetigung`.
+- [ ] **M2: Antwort an einen Arbeiter trägt in VS Code den Kopf „ungeprüft“** (Review 0f419fb zu PR #4, zurückgestellt in PR #8, Messung in PR #9; seit 0.17 nur noch Rahmung).
+  - Seit 0.17: Die Antwort `· answer` läuft beim Arbeiter von selbst, ohne „Ausführen“. In VS Code sagt ihr Kopf aber „das Panel konnte nicht prüfen, ob die Person nach deiner Frage beim Controller geschrieben hat“, weil der getippte Prompt dort nicht als Wort der Person zählt. Keine Sicherheitsschranke mehr, nur eine ehrliche Rahmung.
   - Ursache offen: Ungemessen ist, welche `origin` die Engine einem in VS Code getippten Prompt gibt (`sdk`, `unclassified` oder keine). Eine pauschale Lockerung hat der Review als zu breit abgelehnt; L6 gilt wie vor PR #8.
   - **Schritt 1 (Marius, am Gerät):** `git pull` in `may-kit` (oder auf das Tages-Update des Panels warten), in VS Code **Developer: Reload Window**, dann in **einem Arbeiter-Chat** (in VS Code, nicht im Terminal) einen beliebigen Prompt tippen, z. B. „ok“. Ein Toast „Herkunft des Prompts gemessen (…)“ bestätigt es.
   - Ergebnis: `~/.claude/may-kit-origin-messung.log` (Laptop: `C:\Users\avatis\.claude\may-kit-origin-messung.log`). Je Prompt eine JSON-Zeile mit `origin`, Fläche, Rolle, Panel-Version, ohne Prompt-Text. Nach 8 Zeilen hört es auf; Datei löschen = neu messen.
-  - **Schritt 2 (Claude, Sonnet high):** Datei lesen und `origin.kind` für `surface === 'vscode'` bestimmen. Die Zählung von `vonPerson` gezielt dafür erweitern (nur diese Fläche, nur dieser Stempel) und die Messung (`ursprungMessen`, `ursprungZeile`, `ursprungOffen`, `URSPRUNG_MAX`, Text `ursprungGemessen`) im selben PR wieder ausbauen. Danach ein Opus-Review, denn L6 ist eine Sicherheitsschranke (eine Antwort ohne Klick der Person).
+  - **Schritt 2 (Claude, Sonnet high):** Datei lesen und `origin.kind` für `surface === 'vscode'` bestimmen. Die Zählung von `vonPerson` gezielt dafür erweitern (nur diese Fläche, nur dieser Stempel) und die Messung (`ursprungMessen`, `ursprungZeile`, `ursprungOffen`, `URSPRUNG_MAX`, Text `ursprungGemessen`) im selben PR wieder ausbauen. Danach ein Opus-Review: L6 entscheidet, ob der Kopf die Antwort als Wort der Person ausgibt.
 - [ ] **Geräteprüfung von PR #8** (Plan `docs/plans/2026-12-16-controller-befunde-2-5.md`, Abschnitt „Verifikation“, Punkte 1–4): Review-Sperre in der Teamzeile, Hintergrund-Befehl hält Aufträge an, Auftragskopf „Auftrag vom Controller (jetzt …)“, `reported HH:MM` ohne alten Auftrag. Panels < 0.15 melden Review, Subagent und Hintergrund nicht: Alle Chats nach dem Update neu laden.
 - [ ] **Bewusst nicht behoben aus dem Review von PR #8** (Begründung im PR-Text):
   - L-b: die Gegenrichtung, nicht im Plan.
