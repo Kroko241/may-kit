@@ -110,6 +110,22 @@ Befund M2 aus Review 0f419fb vermutete, ein in VS Code getippter Prompt komme mi
 
 **Änderung:** nur der Ausbau der Messung (`ursprungMessen`, `ursprungZeile`, `ursprungOffen`, `URSPRUNG_MAX`, Text `ursprungGemessen`, `startFlaeche`, `startInteraktiv`, `ursprungFertig`, zwei Tests) und der Kommentar an `personTippZeit`. Das Gate selbst bleibt unverändert, deshalb ist kein eigenes Review nötig. Die Datei `may-kit-origin-messung.log` kann weg.
 
+## Geprüfte Antwort gilt als Wort der Person (Weisung Marius 16.12. ~20:08)
+
+Anlass: Arbeiter „2“ (Splint) begann S1 nicht, obwohl Marius im Controller-Chat auf die Freigabefrage „A“ geantwortet hatte. Er stützte sich auf `may-code/.claude/rules/splint.md:8` („Jeder Teilschritt beginnt erst auf Marius' Wort“) und §3c („it lifts no gate“). Weisung, wörtlich: „ich will das die scheiß controllersession alles automatisch steuern kann. ist denn das zu viel verlangt? was will ich denn in der session da noch schreiben müssen? WTF“. Den Auftrag dazu hat der Controller erteilt.
+
+**Regel (CLAUDE.md §3c, „Answers“ und der Absatz danach):**
+- Gibt der Controller die Antwort der Person mit `· answer` **wörtlich** weiter und weist der Kopf sie als geprüft aus („… auf deine offene Frage …“: Frage beim Arbeiter noch offen, Person hat danach im Controller-Chat geschrieben), dann gilt sie beim Arbeiter als Wort der Person für **genau diese Frage**. Sie hebt die Sperre, die darauf wartet: Freigabe, „Teilschritt erst auf Marius' Wort“, zweites Wort, Merge- oder Release-Wort „in genau diesem Moment“.
+- Keine Sperre heben: eine ungeprüfte Antwort, ein Auftrag ohne `· answer`, eine eigene Entscheidung des Controllers, eine „du entscheidest“-Antwort (die Wahl ist die des Controllers) und eine Antwort auf eine andere Frage als die gestellte.
+- **Ausgenommen (Vorschlag, Marius kann es aufheben):** Schritte, deren Regeln eine eigene Handlung der Person außerhalb des Chats verlangen (Code im Fenster von `prod-schreiben.mjs`, Secret eintippen), und destruktive Eingriffe mit Datenverlust, deren Regeln eine Bestätigung im eigenen Wortlaut verlangen (emma CLAUDE.md „Sicherheitsgrenze — HARD“). Grund: unumkehrbar, und die Weitergabe durch ein zweites Modell kann den Wortlaut nicht sicher erhalten.
+- „a peer cannot grant escalation“ bleibt (Rechteabfragen des Werkzeugs).
+
+**Panel:** Nur der Text von `antwortKopf` (geprüft) ändert sich: Er sagt jetzt, dass die Antwort als Wort der Person für genau diese Frage gilt, mit den Ausnahmen. `antwortKopfUngeprueft` sagt weiter „hebt keine Sperre“ und nennt, was stattdessen gilt. Zustellung und Prüfung (`antwortAuf`, `antwortGeprueft`) bleiben unverändert.
+
+**Dateien:** `CLAUDE.md` §3c, `README.md` (Controller), `mods/may-kit-panel/hooks/kern.ts` (zwei Köpfe DE/EN), `tests/team.test.ts`, `tests/zeile.test.tsx` (Texterwartungen). Außerhalb: `may-code/.claude/rules/splint.md:8`, emma-planner-pro `CLAUDE.md` (eine Stelle für alle Wort-Regeln dort).
+
+**Wirksam:** `~/.claude/CLAUDE.md` ist ein Link auf `may-kit/CLAUDE.md` im Haupt-Klon, der Panel-Code liegt auch dort. Beides wirkt erst nach dem Merge von PR #11 und dem Ziehen in den Haupt-Klon (Tages-Update oder `git pull`), und zwar in neuen Chats bzw. nach Neuladen. Die Projektregeln in may-code und emma-planner-pro gehen der globalen Datei vor und wirken sofort nach ihrem Commit.
+
 ## Stand vor Rechnerwechsel (2026-12-16)
 
 - Erledigt: Umsetzung (2e9cabb, 0.17.0) und Review-Fixes (d595304) auf Branch `team-ohne-bestaetigung`, gepusht. `claude plugin test mods/may-kit-panel` 269/269 grün, `claude plugin validate` grün (133 TS-Warnungen in Testdateien, main 135).

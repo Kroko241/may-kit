@@ -2026,7 +2026,8 @@ test('worker that asks: the answer to exactly that question runs with the header
   expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
   const text = b.eingang.at(-1)?.text ?? ''
   expect(text.startsWith('Answer from the controller to your open question (now Sonnet high). ')).toBe(true)
-  expect(text).toContain('it lifts no gate')
+  expect(text).toContain("counts as the person's own word for exactly this question")
+  expect(text).not.toContain('lifts no gate')
   expect(text.endsWith(':\n\nSay hello.')).toBe(true)
   expect(b.eingang.at(-1)?.asUser).toBeFalsy()
 })

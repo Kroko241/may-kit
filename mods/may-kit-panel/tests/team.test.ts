@@ -334,14 +334,17 @@ test('auftragText: der Absender ist nie der Tab-Titel des Controllers, mit Teamn
   expect(auftragText({ ...benannt, antwort: JETZT }, 'en', true).startsWith('Answer from the controller "api" to your open question (now Sonnet high). ')).toBe(true)
 })
 
-test('auftragText: eine Antwort trägt ihren eigenen Kopf mit „(now …)“ und der Regel, dass sie keine Sperre aufhebt', () => {
+test('auftragText: eine geprüfte Antwort trägt ihren eigenen Kopf mit „(now …)“ und gilt als Wort der Person für genau diese Frage', () => {
   const en = auftragText(befehl({ antwort: JETZT }), 'en', true)
   expect(en.startsWith('Answer from the controller to your open question (now Sonnet high). ')).toBe(true)
-  expect(en).toContain('it lifts no gate of your rules')
+  expect(en).toContain("counts as the person's own word for exactly this question")
+  expect(en).toContain('a destructive step with data loss')
+  expect(en).not.toContain('lifts no gate')
   expect(en.endsWith(':\n\nSag Hallo.')).toBe(true)
   const de = auftragText(befehl({ antwort: JETZT }), 'de', true)
   expect(de.startsWith('Antwort vom Controller auf deine offene Frage (jetzt Sonnet high). ')).toBe(true)
-  expect(de).toContain('hebt aber keine Sperre deiner Regeln auf')
+  expect(de).toContain('gilt als Wort der Person für genau diese Frage')
+  expect(de).not.toContain('hebt aber keine Sperre')
 })
 
 test('auftragText: eine ungeprüfte Antwort sagt das, ohne sich als Wort der Person auszugeben; ohne Angabe gilt ungeprüft', () => {
@@ -351,9 +354,11 @@ test('auftragText: eine ungeprüfte Antwort sagt das, ohne sich als Wort der Per
     expect(en).toContain('the panel could not check that the person wrote in the controller after you asked')
     expect(en).toContain('it lifts no gate of your rules')
     expect(en).not.toContain("It passes on the person's answer")
+    expect(en).not.toContain('counts as the person')
     const de = auftragText(b, 'de')
     expect(de.startsWith('Antwort vom Controller (jetzt Sonnet high). ')).toBe(true)
     expect(de).toContain('das Panel konnte nicht prüfen')
+    expect(de).toContain('hebt aber keine Sperre deiner Regeln auf')
   }
   // an order is no answer, whatever the flag says
   expect(auftragText(befehl(), 'en', true)).toBe('Order from the controller (now Sonnet high):\n\nSag Hallo.')
