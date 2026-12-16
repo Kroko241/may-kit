@@ -102,4 +102,12 @@ Entscheidung: Nach einem Rechnerwechsel läuft nichts, was davor geschrieben wur
 - L3 README nannte noch 30: berichtigt.
 - L4 Tests beweisen weniger als ihr Name: Der leere Test ist ersetzt, neu sind Tests für Grenze, Rechnerwechsel und ersetzte Antwort. Nicht im Test-Kit prüfbar (echte Uhr): die 15-s-Grenze und die 5 s nach Pausenende; Zurücklegen mitten im Wechsel.
 
+## Stand vor Rechnerwechsel (2026-12-16)
+
+- Erledigt: Umsetzung (2e9cabb, 0.17.0) und Review-Fixes (d595304) auf Branch `team-ohne-bestaetigung`, gepusht. `claude plugin test mods/may-kit-panel` 269/269 grün, `claude plugin validate` grün (133 TS-Warnungen in Testdateien, main 135).
+- Kein PR, kein Merge: beides nur auf ausdrückliches Wort von Marius. Erst nach dem Merge laden die Chats 0.17.0, danach die drei Punkte unter „Verifikation am Gerät“.
+- Nächster Schritt: auf Wort PR `team-ohne-bestaetigung` → `main` anlegen und mergen (kein `--admin`), dann Panels neu laden, Gerätetest.
+- Fallen: Tests nur mit einer Claude-Binary ab 2.1.347 (die der VS-Code-Erweiterung); 2.1.304 lässt 6 Tests unabhängig von dieser Änderung scheitern. Den Branch nie im Haupt-Arbeitsbaum von may-kit auschecken: das Panel lädt direkt von dort (`CLAUDE_CODE_PLUGIN_DIRS`) und lädt in allen Sessions neu. Für Arbeit am Branch einen eigenen Worktree anlegen.
+- Test-Kit: `state.get` liefert immer Version 1, deshalb `b.zustand.delete('auto')` vor dem Drücken von Auto (steht in `zeile.test.tsx`).
+
 **Model:** Opus xhigh setzt um. Die Zustellung über die Rundengrenzen zweier Chats ändert sich (Nebenläufigkeit, Zustand über Komponenten), und der Controller hat die Etappe so vergeben. Danach Opus-Review.
