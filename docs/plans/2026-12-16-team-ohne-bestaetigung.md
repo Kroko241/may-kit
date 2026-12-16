@@ -102,6 +102,14 @@ Entscheidung: Nach einem Rechnerwechsel läuft nichts, was davor geschrieben wur
 - L3 README nannte noch 30: berichtigt.
 - L4 Tests beweisen weniger als ihr Name: Der leere Test ist ersetzt, neu sind Tests für Grenze, Rechnerwechsel und ersetzte Antwort. Nicht im Test-Kit prüfbar (echte Uhr): die 15-s-Grenze und die 5 s nach Pausenende; Zurücklegen mitten im Wechsel.
 
+## M2 geschlossen (2026-12-16 abends, PC, Session 5)
+
+Befund M2 aus Review 0f419fb vermutete, ein in VS Code getippter Prompt komme mit `origin` `sdk` oder ohne `origin` an; dann bliebe `personTippZeit` 0 und jede Antwort gälte als ungeprüft.
+
+**Beleg:** `~/.claude/may-kit-origin-messung.log` am PC enthält drei Zeilen aus dem Controller-Chat in VS Code (Panel 0.16.0, Claude Code 2.1.347), alle mit `origin: {"kind":"composer"}`. Ihre Zeitstempel (18:34:44.833, 18:38:10.557, 18:42:32.891 UTC) stimmen auf wenige Millisekunden mit drei von Marius getippten Prompts im Verlauf dieser Session überein (`entrypoint: claude-vscode`). Damit kommt ein in VS Code getippter Prompt als `composer` an, und `TIPP_QUELLEN` zählt `composer` schon. Die Vermutung ist widerlegt; L6 braucht keine Lockerung.
+
+**Änderung:** nur der Ausbau der Messung (`ursprungMessen`, `ursprungZeile`, `ursprungOffen`, `URSPRUNG_MAX`, Text `ursprungGemessen`, `startFlaeche`, `startInteraktiv`, `ursprungFertig`, zwei Tests) und der Kommentar an `personTippZeit`. Das Gate selbst bleibt unverändert, deshalb ist kein eigenes Review nötig. Die Datei `may-kit-origin-messung.log` kann weg.
+
 ## Stand vor Rechnerwechsel (2026-12-16)
 
 - Erledigt: Umsetzung (2e9cabb, 0.17.0) und Review-Fixes (d595304) auf Branch `team-ohne-bestaetigung`, gepusht. `claude plugin test mods/may-kit-panel` 269/269 grün, `claude plugin validate` grün (133 TS-Warnungen in Testdateien, main 135).

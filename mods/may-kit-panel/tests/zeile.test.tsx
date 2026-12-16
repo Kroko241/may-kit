@@ -2194,7 +2194,7 @@ test('controller: an answer to `free` is not sent, and the toast says so (H1)', 
   expect(b.toasts.join()).toContain('needs a named worker, not \\"free\\"')
 })
 
-test('controller: a prompt from the SDK is no word of the person for an answer (L6, M2 stays open until measured)', async ($, on) => {
+test('controller: a prompt from the SDK is no word of the person for an answer (L6; VS Code types as composer, M2)', async ($, on) => {
   const b = teamBuehne($, on, 'c-1')
   b.zustand.set('auto', true)
   fragenderArbeiter(b, Date.now() - 60_000)
@@ -2892,44 +2892,4 @@ test('worker: a chat that ended leaves no entry behind, a late write does not br
   await b.beginn('t1')
   await b.warten()
   expect(b.speicher.has('mitglied:w-1')).toBe(false)
-})
-
-// ── Review 0f419fb, M2: the origin measurement writes what the engine stamped, a few lines, then stops ───
-
-test('origin measurement: the first prompts the person may have typed are written without their text, then it stops', async ($, on) => {
-  let datei = ''
-  const geschrieben: string[] = []
-  const toasts: string[] = []
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('prompt.submit', (_, e) => ({ text: e.text, context: e.context }))
-  on('session.model', () => ({ value: 'claude-opus-5-5' }) as never)
-  on('env.get', (_, e) => ({ value: e.name === 'USERPROFILE' ? 'C:\\Users\\x' : undefined }) as never)
-  on('fs.read', (_, e, next) => (String(e.path).replace(/\\/g, '/').endsWith('/.claude/may-kit-origin-messung.log') && datei ? ({ value: datei } as never) : next(e)))
-  on('fs.write', (_, e) => {
-    if (String(e.path).replace(/\\/g, '/').endsWith('/.claude/may-kit-origin-messung.log')) {
-      datei = String(e.text)
-      geschrieben.push(datei)
-    }
-    return { value: undefined } as never
-  })
-  on('ui.toast', (_, e) => (toasts.push(JSON.stringify(e)), { value: undefined }) as never)
-  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
-  const senden = (text: string, extra: Record<string, unknown> = {}) => $.prompt.submit({ text, wait: false, ...extra } as never)
-  // a notification, a plugin's prompt and a local command are no candidates
-  await senden('Background task finished', { isMeta: true, origin: { kind: 'task-notification' } })
-  await senden('Order', { origin: { kind: 'plugin', name: 'may-kit-panel' } })
-  expect(geschrieben).toEqual([])
-  await senden('secret words here', { origin: { kind: 'sdk' } })
-  await new Promise(r => setTimeout(r, 20))
-  expect(geschrieben).toHaveLength(1)
-  const zeile = JSON.parse(datei.trim())
-  expect(zeile).toMatchObject({ origin: { kind: 'sdk' }, flaecheStart: 'vscode', interaktiv: true })
-  expect(datei).not.toContain('secret words')
-  expect(toasts.join()).toContain('measured (sdk)')
-  // until the file is full
-  for (let i = 0; i < 12; i++) {
-    await senden(`more ${i}`)
-    await new Promise(r => setTimeout(r, 20))
-  }
-  expect(datei.trim().split('\n')).toHaveLength(8)
 })

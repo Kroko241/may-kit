@@ -218,7 +218,6 @@ export const DE = {
   zielMehrdeutig: (name: string) => `„${name}“ gibt es mehrfach im Team`,
   zielTot: (name: string) => `Arbeiter „${name}“ meldet sich nicht (geschlossen?)`,
   keinFreier: 'Kein Arbeiter ist frei',
-  ursprungGemessen: (art: string) => `may-kit: Herkunft des Prompts gemessen (${art}), Danke. Steht in ~/.claude/may-kit-origin-messung.log`,
   auftragBelegt: (name: string) => `Arbeiter „${name}“ hat noch einen offenen Auftrag`,
   auftraegeVerloren: 'Gehaltene Aufträge gingen beim Neuladen des Panels verloren',
   auftragZurueck: {
@@ -435,7 +434,6 @@ export const EN: typeof DE = {
   zielMehrdeutig: (name: string) => `"${name}" exists more than once in the team`,
   zielTot: (name: string) => `Worker "${name}" does not answer (closed?)`,
   keinFreier: 'No worker is free',
-  ursprungGemessen: (art: string) => `may-kit: origin of the prompt measured (${art}), thanks. It is in ~/.claude/may-kit-origin-messung.log`,
   auftragBelegt: (name: string) => `Worker "${name}" still has an open order`,
   auftraegeVerloren: 'Held orders were lost when the panel reloaded',
   auftragZurueck: {
@@ -1133,40 +1131,6 @@ export function gehaltenDazu<T extends { auftrag: Pick<Auftrag, 'ziel'> }>(alt: 
   const weg = (g: T) => benannt.has(nameNorm(g.auftrag.ziel))
   return { liste: [...alt.filter(g => !weg(g)), ...neu], ersetzt: alt.filter(weg) }
 }
-
-/** How many prompts the origin measurement writes in all (M2): then it stops for good, until the file is deleted. */
-export const URSPRUNG_MAX = 8
-
-/**
- * One line of the origin measurement (review 0f419fb, M2): what the engine stamped on a prompt the person may
- * have typed, and where the chat runs. No prompt text: only what the stamp is.
- */
-export function ursprungZeile(i: {
-  at: number
-  sitzung: string
-  version: string
-  rolle: string | null
-  flaecheStart: string | null
-  interaktiv: boolean | null
-  flaechen: string[]
-  origin: unknown
-  command?: string
-}): string {
-  return JSON.stringify({
-    at: new Date(i.at).toISOString(),
-    sitzung: i.sitzung,
-    panel: i.version,
-    rolle: i.rolle,
-    flaecheStart: i.flaecheStart,
-    interaktiv: i.interaktiv,
-    flaechen: i.flaechen,
-    origin: i.origin ?? null,
-    ...(i.command ? { command: i.command } : {}),
-  })
-}
-
-/** Whether the measurement still has room: fewer than URSPRUNG_MAX lines in the file's text. */
-export const ursprungOffen = (text: string) => text.split(/\r?\n/).filter(z => z.trim()).length < URSPRUNG_MAX
 
 const kurz = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
 const uhr = (ms: number) => {

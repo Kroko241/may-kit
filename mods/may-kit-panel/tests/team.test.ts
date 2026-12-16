@@ -4,7 +4,6 @@ import {
   ANTWORT_UNGEPRUEFT,
   AUTO_REVIEW_MS,
   HINTERGRUND_MAX_MS,
-  URSPRUNG_MAX,
   TEAMZEILE_MAX,
   annehmen,
   antwortAuf,
@@ -30,8 +29,6 @@ import {
   teamName,
   teamZeile,
   titelAus,
-  ursprungOffen,
-  ursprungZeile,
   zielWaehlen,
 } from '../hooks/kern.ts'
 import type { Befehl, Mitglied } from '../types'
@@ -606,16 +603,4 @@ test('teamZeile: zehn Arbeiter mit allen Feldern bleiben unter TEAMZEILE_MAX', (
 test('teamZeile: ein kaputter Review-Eintrag wirft nicht', () => {
   const kaputt = mitglied({ review: { stand: 'laeuft', shas: [5 as never] } })
   expect(() => teamZeile(controller, [controller, kaputt], [], JETZT)).not.toThrow()
-})
-
-// ── Review 0f419fb, M2: the origin measurement ──────────────────────────────────────────────────
-
-test('ursprungZeile: eine JSON-Zeile mit der Herkunft, ohne Prompt-Text; ursprungOffen zählt bis URSPRUNG_MAX', () => {
-  const z = ursprungZeile({ at: JETZT, sitzung: 'abcd1234', version: '0.16.0', rolle: 'arbeiter 1', flaecheStart: 'vscode', interaktiv: true, flaechen: ['vscode'], origin: { kind: 'sdk' }, command: 'review' })
-  expect(z).not.toContain('\n')
-  expect(JSON.parse(z)).toMatchObject({ sitzung: 'abcd1234', rolle: 'arbeiter 1', flaecheStart: 'vscode', interaktiv: true, flaechen: ['vscode'], origin: { kind: 'sdk' }, command: 'review' })
-  expect(JSON.parse(ursprungZeile({ at: JETZT, sitzung: 'a', version: 'v', rolle: null, flaecheStart: null, interaktiv: null, flaechen: [], origin: undefined })).origin).toBeNull()
-  expect(ursprungOffen('')).toBe(true)
-  expect(ursprungOffen(Array.from({ length: URSPRUNG_MAX - 1 }, () => '{}').join('\n') + '\n')).toBe(true)
-  expect(ursprungOffen(Array.from({ length: URSPRUNG_MAX }, () => '{}').join('\n') + '\n')).toBe(false)
 })
