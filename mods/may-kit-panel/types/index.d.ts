@@ -63,6 +63,9 @@ export type Sprache = 'de' | 'en'
  */
 export type Quittung = { id: string; status: 'ausgefuehrt' | 'abgelehnt' | 'fehler'; grund?: string; at: number }
 
+/** One piece of background work (a shell command, a monitor, a workflow) that a turn left running. */
+export type Hintergrund = { id: string; seit: number; was: string }
+
 /**
  * One chat that carries a team role, as it shows in the machine-wide `$.store` under `mitglied:<sessionId>`.
  * Only the session itself writes its entry. `lebt` is the last sign of life in ms.
@@ -89,8 +92,20 @@ export type Mitglied = {
   /** The order run last: `text` shortened for the team line, `hash` of the full text (textHash) to know a repeat. */
   auftrag?: { id: string; text: string; at: number; hash?: string }
   quittung?: Quittung
-  /** Core line of the last answer after an order, at most 200 characters. */
+  /** Core line of the last answer (any turn that ends with one), at most 200 characters. */
   meldung?: string
+  /** Wall clock (ms) of `meldung`. */
+  meldungAt?: number
+  /** Auto mode is on in this chat. */
+  auto?: boolean
+  /** A review of these commits: recommended and not started yet, or running (also one an order started). */
+  review?: { stand: 'empfohlen' | 'laeuft'; shas: string[] }
+  /** A subagent of the main loop works, other than a review in the background (that one shows in `review`). */
+  agenten?: boolean
+  /** Background work other than subagents at the last turn's end (`classic.Stop`), at most 5; `seit` = first seen, ms. */
+  hintergrund?: Hintergrund[]
+  /** The order in `auftrag` is still being worked on: from its entry until this chat rests again. */
+  auftragLaeuft?: boolean
   /**
    * This chat's earlier session ids, newest first, at most 3: a /clear goes on under a new id, and an
    * order the controller wrote before its own /clear still counts as its.

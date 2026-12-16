@@ -2,6 +2,9 @@ import { expect, test } from 'claude-code/testing'
 
 import {
   ANTWORT_HALTEN,
+  AUTO_REVIEW_MS,
+  HINTERGRUND_MAX_MS,
+  TEAMZEILE_MAX,
   annehmen,
   antwortAuf,
   auftraegeAus,
@@ -10,11 +13,19 @@ import {
   auftragText,
   befehlAus,
   controllerVon,
+  gleicheSha,
+  hintergrundHaelt,
+  hintergrundNach,
+  istReviewAuftrag,
   kernzeile,
   mitgliedAus,
   nameNorm,
+  reviewSchonDa,
+  reviewStand,
+  shasAus,
   teamArgs,
   teamId,
+  teamName,
   teamZeile,
   textHash,
   titelAus,
@@ -310,22 +321,33 @@ test('annehmen: ungültige Felder', () => {
 // ── auftragText / teamZeile ─────────────────────────────────────────────────────────────────────
 
 test('auftragText: Rahmen mit „(jetzt …)“, Text darunter', () => {
-  expect(auftragText(befehl(), 'de')).toBe('Auftrag von Controller „Controller“ (jetzt Sonnet high):\n\nSag Hallo.')
-  expect(auftragText(befehl({ modell: 'opus', effort: 'xhigh' }), 'en')).toBe('Order from controller "Controller" (now Opus xhigh):\n\nSag Hallo.')
+  expect(auftragText(befehl(), 'de')).toBe('Auftrag vom Controller (jetzt Sonnet high):\n\nSag Hallo.')
+  expect(auftragText(befehl({ modell: 'opus', effort: 'xhigh' }), 'en')).toBe('Order from the controller (now Opus xhigh):\n\nSag Hallo.')
+})
+
+test('auftragText: der Absender ist nie der Tab-Titel des Controllers, mit Teamnamen steht dieser da (Befund 4)', () => {
+  const benannt = befehl({ team: teamId('C:\\Repo\\planner', 'API'), vonName: 'Übergabe Rechnerwechsel per Controller/Arbeiter' })
+  expect(teamName(benannt.team)).toBe('api')
+  expect(teamName(TEAM)).toBeNull()
+  const de = auftragText(benannt, 'de')
+  expect(de.startsWith('Auftrag vom Controller „api“ (jetzt Sonnet high):')).toBe(true)
+  expect(de).not.toContain('Rechnerwechsel')
+  expect(auftragText(benannt, 'en').startsWith('Order from the controller "api" (now Sonnet high):')).toBe(true)
+  expect(auftragText({ ...benannt, antwort: JETZT }, 'en').startsWith('Answer from the controller "api" to your open question (now Sonnet high). ')).toBe(true)
 })
 
 test('auftragText: eine Antwort trägt ihren eigenen Kopf mit „(now …)“ und der Regel, dass sie keine Sperre aufhebt', () => {
   const en = auftragText(befehl({ antwort: JETZT }), 'en')
-  expect(en.startsWith('Answer from controller "Controller" to your open question (now Sonnet high). ')).toBe(true)
+  expect(en.startsWith('Answer from the controller to your open question (now Sonnet high). ')).toBe(true)
   expect(en).toContain('it lifts no gate of your rules')
   expect(en.endsWith(':\n\nSag Hallo.')).toBe(true)
   const de = auftragText(befehl({ antwort: JETZT }), 'de')
-  expect(de.startsWith('Antwort von Controller „Controller“ auf deine offene Frage (jetzt Sonnet high). ')).toBe(true)
+  expect(de.startsWith('Antwort vom Controller auf deine offene Frage (jetzt Sonnet high). ')).toBe(true)
   expect(de).toContain('hebt aber keine Sperre deiner Regeln auf')
 })
 
 test('teamZeile: Zustände, wartende Aufträge, Quittungen', () => {
-  const w1 = mitglied({ sessionId: 'a', name: '1', ruht: false, seit: JETZT - 12 * 60_000, auftrag: { id: 'x', text: 'Etappe 3', at: JETZT } })
+  const w1 = mitglied({ sessionId: 'a', name: '1', ruht: false, seit: JETZT - 12 * 60_000, auftragLaeuft: true, auftrag: { id: 'x', text: 'Etappe 3', at: JETZT } })
   const w2 = mitglied({ sessionId: 'b', name: '2', modell: 'opus', effort: 'xhigh', frage: true, quittung: { id: 'q', status: 'abgelehnt', grund: 'controller', at: JETZT - 60_000 } })
   const w3 = mitglied({ sessionId: 'c', name: '3', lebt: JETZT - 900_000 })
   const z = teamZeile(controller, [controller, w1, w2, w3], [befehl({ an: 'a' })], JETZT)
@@ -337,12 +359,12 @@ test('teamZeile: Zustände, wartende Aufträge, Quittungen', () => {
   expect(z).toContain('„2“ rejected')
 })
 
-test('teamZeile: höchstens 600 Zeichen bei zehn Arbeitern', () => {
+test('teamZeile: höchstens TEAMZEILE_MAX Zeichen bei zehn Arbeitern', () => {
   const viele = Array.from({ length: 10 }, (_, i) =>
     mitglied({ sessionId: `s${i}`, name: String(i + 1), ruht: false, auftrag: { id: `x${i}`, text: 'Ein langer Auftragstext, der gekürzt werden muss', at: JETZT }, quittung: { id: 'q', status: 'fehler', grund: 'ein langer Grund', at: JETZT - 1000 } }),
   )
   const z = teamZeile(controller, [controller, ...viele], viele.map((m, i) => befehl({ id: `b${i}`, an: m.sessionId })), JETZT)
-  expect(z.length).toBeLessThanOrEqual(600)
+  expect(z.length).toBeLessThanOrEqual(TEAMZEILE_MAX)
 })
 
 test('teamZeile: zwei Controller werden gemeldet', () => {
@@ -379,7 +401,7 @@ test('teamZeile: die Warnung vor zwei Controllern überlebt das Kürzen, Zeilenu
     mitglied({ sessionId: `s${i}`, name: String(i + 1), ruht: false, auftrag: { id: `x${i}`, text: 'Zeile eins\nZeile zwei, und noch ein langer Rest', at: JETZT } }),
   )
   const z = teamZeile(controller, [controller, { ...controller, sessionId: 'c2' }, ...viele], [], JETZT)
-  expect(z.length).toBeLessThanOrEqual(600)
+  expect(z.length).toBeLessThanOrEqual(TEAMZEILE_MAX)
   expect(z).toContain('two controllers')
   expect(z).not.toContain('\n')
 })
@@ -407,5 +429,165 @@ test('teamZeile: die Meldung eines ruhenden Arbeiters steht gekürzt dabei, die 
   const z = teamZeile(controller, [controller, w1, w2], [], JETZT)
   expect(z).toContain('„1“ Sonnet high, idle — reported: Done: ' + 'a'.repeat(53) + '…')
   expect(z).not.toContain('old')
-  expect(z.length).toBeLessThanOrEqual(600)
+  expect(z.length).toBeLessThanOrEqual(TEAMZEILE_MAX)
+})
+
+// ── Befunde 2, 3, 5: Review, Meldung mit Zeit, Hintergrund (docs/plans/2026-12-16-controller-befunde-2-5.md) ──
+
+test('shasAus, gleicheSha: Hex-Token ab 7 Zeichen, klein, ohne Doppelte, höchstens 8; Präfix in beide Richtungen', () => {
+  expect(shasAus('Commits 2B3C729 2b3c729c3 abc12 und deadbeef0')).toEqual(['2b3c729', '2b3c729c3', 'deadbeef0'])
+  expect(shasAus('a1b2c3d a1b2c3d')).toEqual(['a1b2c3d'])
+  expect(shasAus(Array.from({ length: 12 }, (_, i) => `${i.toString(16).padStart(7, 'a')}`).join(' '))).toHaveLength(8)
+  expect(shasAus('kein Hash hier')).toEqual([])
+  expect(gleicheSha('2b3c729', '2b3c729c3')).toBe(true)
+  expect(gleicheSha('2b3c729c3', '2b3c729')).toBe(true)
+  expect(gleicheSha('2b3c729', '3f2a1b9')).toBe(false)
+})
+
+test('istReviewAuftrag: nur wenn der Auftrag mit dem Review beginnt', () => {
+  expect(istReviewAuftrag('Start review: commits 2b3c729, Opus/high')).toBe(true)
+  expect(istReviewAuftrag('Review von abc1234 bitte, Opus high')).toBe(true)
+  expect(istReviewAuftrag('Implement stage 3.\nThen the review of abc1234.')).toBe(false)
+  expect(istReviewAuftrag('Plane die Etappe')).toBe(false)
+  // work after a review is no review (cc3456d, M-c)
+  expect(istReviewAuftrag('Review findings 0f419fb: fix M1 and M2 in your files')).toBe(false)
+  expect(istReviewAuftrag('Review-Befunde 0f419fb beheben')).toBe(false)
+  expect(istReviewAuftrag('Fix the review findings of 0f419fb')).toBe(false)
+})
+
+test('reviewStand: Hintergrund vor Hinweis vor Auftragsrunde vor Empfehlung; ohne Commit nichts', () => {
+  const hinweis = (phase: 'review' | 'review-laeuft', reviewBefehl: string | null) => ({ phase, reviewBefehl, compactBefehl: null, reviewErledigt: false })
+  const hg = { befehl: 'Start review (parallel): commits aaaaaaa', seit: 1 }
+  expect(reviewStand(hinweis('review', 'Start review: commits bbbbbbb'), hg, ['ccccccc'])).toEqual({ stand: 'laeuft', shas: ['aaaaaaa'] })
+  expect(reviewStand(hinweis('review-laeuft', 'Start review: commits bbbbbbb'), null, ['ccccccc'])).toEqual({ stand: 'laeuft', shas: ['bbbbbbb'] })
+  expect(reviewStand(null, null, ['ccccccc'])).toEqual({ stand: 'laeuft', shas: ['ccccccc'] })
+  expect(reviewStand(hinweis('review', 'Start review: commits bbbbbbb'), null, null)).toEqual({ stand: 'empfohlen', shas: ['bbbbbbb'] })
+  expect(reviewStand(hinweis('review', 'Start review'), null, null)).toBeUndefined()
+  expect(reviewStand(null, null, null)).toBeUndefined()
+  expect(reviewStand(null, null, [])).toBeUndefined()
+})
+
+test('reviewSchonDa: ein laufendes oder mit Auto empfohlenes Review sperrt den Auftrag, bei jedem Ziel', () => {
+  const text = 'Start review: commits 2b3c729, Opus/high'
+  const zwei = mitglied({ sessionId: 'a', name: '2', review: { stand: 'laeuft', shas: ['2b3c729c3'] } })
+  expect(reviewSchonDa(text, TEAM, [controller, zwei], [], JETZT)).toEqual({ name: '2', sha: '2b3c729' })
+  const empfohlen = (auto: boolean, vor = 60_000) => mitglied({ sessionId: 'a', name: '2', auto, meldungAt: JETZT - vor, review: { stand: 'empfohlen', shas: ['2b3c729'] } })
+  expect(reviewSchonDa(text, TEAM, [empfohlen(true)], [], JETZT)).toEqual({ name: '2', sha: '2b3c729' })
+  // a recommendation the auto chain did not start stops counting after a while (cc3456d, L-a)
+  expect(reviewSchonDa(text, TEAM, [empfohlen(true, AUTO_REVIEW_MS + 1000)], [], JETZT)).toBeNull()
+  // Auto aus: der Arbeiter startet nicht selbst, der Auftrag ist der Start
+  expect(reviewSchonDa(text, TEAM, [empfohlen(false)], [], JETZT)).toBeNull()
+})
+
+test('reviewSchonDa: tote Arbeiter, andere Teams, andere Commits, Aufträge ohne Review oder ohne SHA sperren nicht', () => {
+  const text = 'Start review: commits 2b3c729'
+  const laeuft = { stand: 'laeuft' as const, shas: ['2b3c729'] }
+  expect(reviewSchonDa(text, TEAM, [mitglied({ review: laeuft, lebt: JETZT - 900_000 })], [], JETZT)).toBeNull()
+  expect(reviewSchonDa(text, TEAM, [mitglied({ review: laeuft, team: teamId('C:\\Repo\\planner', 'x') })], [], JETZT)).toBeNull()
+  expect(reviewSchonDa(text, TEAM, [mitglied({ review: { stand: 'laeuft', shas: ['3f2a1b9'] } })], [], JETZT)).toBeNull()
+  expect(reviewSchonDa('Implement stage 3.\nThen the review of 2b3c729.', TEAM, [mitglied({ review: laeuft })], [], JETZT)).toBeNull()
+  expect(reviewSchonDa('Start review: commits ohne Hash', TEAM, [mitglied({ review: laeuft })], [], JETZT)).toBeNull()
+})
+
+test('reviewSchonDa: ein liegender Review-Auftrag mit gleicher SHA sperrt; kaputte Felder werfen nicht', () => {
+  const text = 'Start review: commits 2b3c729c3'
+  const w = mitglied({ sessionId: 'a', name: '7' })
+  expect(reviewSchonDa(text, TEAM, [w], [befehl({ an: 'a', text: 'Start review: commits 2b3c729' })], JETZT)).toEqual({ name: '7', sha: '2b3c729c3' })
+  expect(reviewSchonDa(text, TEAM, [], [befehl({ an: 'zz', text: 'Start review: commits 2b3c729' })], JETZT)).toEqual({ name: '?', sha: '2b3c729c3' })
+  expect(reviewSchonDa(text, TEAM, [], [befehl({ text: 'Implement it' })], JETZT)).toBeNull()
+  const kaputt = [mitglied({ review: { stand: 'laeuft', shas: 'x' as never } }), mitglied({ review: null as never, hintergrund: 'x' as never })]
+  expect(reviewSchonDa(text, TEAM, kaputt, [befehl({ text: 5 as never })], JETZT)).toBeNull()
+})
+
+test('hintergrundNach: je Task die erste Sichtung, Subagenten fallen weg, Text gekürzt, höchstens 5, Nicht-Array leer', () => {
+  const t = (id: string, mehr: Record<string, unknown> = {}) => ({ id, type: 'shell', status: 'running', description: 'wait for lock', ...mehr })
+  const erste = hintergrundNach([], [t('t1', { command: 'until  git   status; do sleep 5; done; echo this one is far too long to show' }), t('t2', { type: 'subagent' }), t('t3', { description: 'dev server', command: undefined }), t('t4', { description: undefined, type: 'monitor' })], 1000)
+  expect(erste.map(h => h.id)).toEqual(['t1', 't3', 't4'])
+  expect(erste[0].was).toHaveLength(40)
+  expect(erste[0].was.startsWith('until git status; do sleep 5')).toBe(true)
+  expect(erste[1].was).toBe('dev server')
+  expect(erste[2].was).toBe('monitor')
+  const spaeter = hintergrundNach(erste, [t('t1'), t('t9')], 5000)
+  // newest first: five old runs must not hide a new wait (cc3456d, L-e)
+  expect(spaeter.map(h => [h.id, h.seit])).toEqual([['t9', 5000], ['t1', 1000]])
+  expect(hintergrundNach(erste, Array.from({ length: 8 }, (_, i) => t(`n${i}`)), 1)).toHaveLength(5)
+  expect(hintergrundNach(erste, undefined, 1)).toEqual([])
+  expect(hintergrundNach(erste, [null, 'x', { type: 'shell' }], 1)).toEqual([])
+})
+
+test('hintergrundHaelt: unter 20 min ja, ab 20 min und ohne Liste nein', () => {
+  const h = [{ id: 't', seit: JETZT - HINTERGRUND_MAX_MS + 1000, was: 'x' }]
+  expect(hintergrundHaelt(h, JETZT)).toBe(true)
+  expect(hintergrundHaelt(h, JETZT + 1000)).toBe(false)
+  expect(hintergrundHaelt([], JETZT)).toBe(false)
+  expect(hintergrundHaelt(undefined, JETZT)).toBe(false)
+})
+
+test('zielWaehlen free: ein Arbeiter mit Subagent, haltendem Hintergrund-Befehl oder laufendem Review ist nicht frei', () => {
+  const hg = [{ id: 't', seit: JETZT - 60_000, was: 'x' }]
+  const alle = [
+    mitglied({ sessionId: 'a', name: '1', agenten: true, seit: JETZT - 9_000_000 }),
+    mitglied({ sessionId: 'b', name: '2', hintergrund: hg, seit: JETZT - 8_000_000 }),
+    mitglied({ sessionId: 'c', name: '3', review: { stand: 'laeuft', shas: ['2b3c729'] }, seit: JETZT - 7_000_000 }),
+    mitglied({ sessionId: 'd', name: '4', review: { stand: 'empfohlen', shas: ['2b3c729'] }, seit: JETZT - 100_000 }),
+  ]
+  expect(zielWaehlen('free', TEAM, alle, 'sonnet', JETZT)).toEqual({ ok: alle[3] })
+  expect(zielWaehlen('free', TEAM, alle.slice(0, 3), 'sonnet', JETZT)).toEqual({ grund: 'kein-freier' })
+  // ein Hintergrund-Befehl über 20 min hält nicht mehr
+  const alt = mitglied({ sessionId: 'e', name: '5', hintergrund: [{ id: 't', seit: JETZT - HINTERGRUND_MAX_MS - 1, was: 'x' }] })
+  expect(zielWaehlen('free', TEAM, [alt], 'sonnet', JETZT)).toEqual({ ok: alt })
+})
+
+test('teamZeile: Subagent, Hintergrund-Befehl (mit Minuten und Rest), Review in den drei Formen', () => {
+  const hg = (id: string, min: number, was: string) => ({ id, seit: JETZT - min * 60_000, was })
+  const w1 = mitglied({ sessionId: 'a', name: '1', agenten: true })
+  const w2 = mitglied({ sessionId: 'b', name: '2', hintergrund: [hg('t1', 5, 'npm run dev')] })
+  const w3 = mitglied({ sessionId: 'c', name: '3', hintergrund: [hg('t1', 4, 'sleep 300'), hg('t2', 9, 'tail -f x')] })
+  const w4 = mitglied({ sessionId: 'd', name: '4', hintergrund: [hg('t1', 30, 'alter Lauf')] })
+  const w5 = mitglied({ sessionId: 'e', name: '5', review: { stand: 'laeuft', shas: ['2b3c729c3'] } })
+  const w6 = mitglied({ sessionId: 'f', name: '6', auto: true, review: { stand: 'empfohlen', shas: ['3f2a1b9'] } })
+  const w7 = mitglied({ sessionId: 'g', name: '7', auto: false, review: { stand: 'empfohlen', shas: ['4c5d6e7'] } })
+  const z = teamZeile(controller, [controller, w1, w2, w3, w4, w5, w6, w7], [], JETZT)
+  expect(z).toContain('„1“ Sonnet high, idle, subagent working;')
+  expect(z).toContain('„2“ Sonnet high, idle, background: npm run dev 5 min;')
+  expect(z).toContain('„3“ Sonnet high, idle, background: sleep 300 9 min (+1);')
+  expect(z).toContain('„4“ Sonnet high, idle;')
+  expect(z).toContain('„5“ Sonnet high, idle · review 2b3c729 running;')
+  expect(z).toContain('„6“ Sonnet high, idle · review 3f2a1b9 pending (auto);')
+  expect(z).toContain('„7“ Sonnet high, idle · review 4c5d6e7 pending.')
+})
+
+test('teamZeile: der Auftrag steht nur, solange er läuft; die Meldung trägt die Uhrzeit', () => {
+  const auftrag = { id: 'x', text: 'Etappe 3', at: JETZT }
+  const ohne = mitglied({ sessionId: 'a', name: '1', ruht: false, auftrag })
+  const mit = mitglied({ sessionId: 'b', name: '2', ruht: false, auftrag, auftragLaeuft: true })
+  const ruhend = mitglied({ sessionId: 'c', name: '3', auftrag, meldung: 'Done: x', meldungAt: new Date(2026, 11, 15, 14, 2).getTime() })
+  const z = teamZeile(controller, [controller, ohne, mit, ruhend], [], JETZT)
+  expect(z).toContain('„1“ Sonnet high, busy 10 min;')
+  expect(z).toContain('„2“ Sonnet high, busy 10 min (order Etappe 3);')
+  expect(z).toMatch(/„3“ Sonnet high, idle — reported 14:02: Done: x\./)
+})
+
+test('teamZeile: zehn Arbeiter mit allen Feldern bleiben unter TEAMZEILE_MAX', () => {
+  const viele = Array.from({ length: 10 }, (_, i) =>
+    mitglied({
+      sessionId: `s${i}`,
+      name: String(i + 1),
+      meldung: 'Done: ' + 'a'.repeat(100),
+      meldungAt: JETZT - 60_000,
+      auto: true,
+      review: { stand: 'laeuft', shas: ['2b3c729c3'] },
+      hintergrund: [{ id: 't', seit: JETZT - 60_000, was: 'until git status; do sleep 5; done' }],
+    }),
+  )
+  const z = teamZeile(controller, [controller, ...viele], viele.map((m, i) => befehl({ id: `b${i}`, an: m.sessionId })), JETZT)
+  expect(z.length).toBeLessThanOrEqual(TEAMZEILE_MAX)
+  // the line shortens each worker's part, it does not drop workers (cc3456d, M-f)
+  for (let i = 1; i <= 10; i++) expect(z).toContain(`„${i}“`)
+  expect(z).toContain('Orders pending')
+})
+
+test('teamZeile: ein kaputter Review-Eintrag wirft nicht', () => {
+  const kaputt = mitglied({ review: { stand: 'laeuft', shas: [5 as never] } })
+  expect(() => teamZeile(controller, [controller, kaputt], [], JETZT)).not.toThrow()
 })
