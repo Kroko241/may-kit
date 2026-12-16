@@ -20,6 +20,7 @@ Alles Fertige steht auf `main` (`accfe0e`, may-kit-panel 0.16.0), PC und Laptop 
 
   Nur angehen, wenn es im Alltag stört.
 - [ ] **Alte Branches in origin löschen?** Gilt für `antwort-durchlass`, `befunde-2-5`, `befunde-2-5-bau`, `chrome-geteilt`, `chrome-teil2`, `controller-arbeiter`, `controller-befunde`, `doppelt-zustellung`, `origin-messung`, `rechnerwechsel`. Alle sind in `main` enthalten oder durch `main` überholt. Gelöscht wird nur auf Marius' Wort.
+- [ ] **Sperren: Befehl läuft ins timeout, wandert in den Hintergrund und verliert seine Sperre** (Review d2913cf, High, für Opus) und Reserve bei Berechtigungsabfrage (Entscheidung Marius): `docs/plans/2026-12-16-sperren-20-min.md`.
 
 ## Erledigt am 16.12.
 
