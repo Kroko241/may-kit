@@ -609,3 +609,51 @@ test("nehmen --min outside 1 to 20 is refused and takes nothing", OPT, () => {
   assert.equal(r.status, 1);
   assert.match(r.stdout, /ganze Zahl von 1 bis 20/);
 });
+
+// Review 2026-12-16 (d2913cf): renewals and the reading of "--min".
+
+test("a command's end renews from the end; taking again never shortens what is left", OPT, () => {
+  const d = repo();
+  nehmenMit(d, '"x"');
+  nehmenMit(d, '"x" --min 2');
+  zwischen(restMin(d, "datenbank"), 14, 15);
+  assert.equal(sperre(d, "datenbank").leerlauf, 2 * MIN);
+  // an explicit lock from before 1.3.0 has no idle time of its own: 15 minutes
+  const e = repo();
+  const zustand = join(e, ".claude", "state", "sperren");
+  mkdirSync(zustand, { recursive: true });
+  const jetzt = Date.now();
+  writeFileSync(join(zustand, "bereich-datenbank.json"), JSON.stringify({ bereich: "datenbank", sitzung: "aaaa", grund: "x", werkzeuge: [], explizit: true, seit: jetzt, bis: jetzt + MIN }));
+  hook(e, "post", "aaaa", "npx supabase db push");
+  zwischen(restMin(e, "datenbank"), 14, 15);
+});
+
+test("an explicit lock over the session's own automatic one keeps the longer time", OPT, () => {
+  const d = repo();
+  hook(d, "pre", "aaaa", "npx supabase db push");
+  nehmenMit(d, '"x" --min 1');
+  assert.equal(sperre(d, "datenbank").explizit, true);
+  assert.equal(sperre(d, "datenbank").leerlauf, MIN);
+  zwischen(restMin(d, "datenbank"), 19, 20);
+});
+
+test("a deploy of one function renews the own explicit lock on all functions before it runs", OPT, () => {
+  const d = repo();
+  hook(d, "pre", "aaaa", 'node .claude/hooks/sperren.mjs nehmen functions "x" --min 2');
+  hook(d, "pre", "aaaa", "npx supabase functions deploy foo");
+  zwischen(restMin(d, "functions"), 19, 20);
+  assert.equal(hook(d, "pre", "bbbb", "npx supabase functions deploy bar").status, 2);
+});
+
+test("--min across a line continuation, before a comment, beside quoted separators", () => {
+  const min = (rest) => cliAufruf(`node sperren.mjs nehmen dbtest ${rest}`);
+  assert.equal(min('"x" \\\n  --min 20').min, "20");
+  assert.equal(min('"x" `\r\n  --min 25').min, "25");
+  assert.equal(min('\\\n "frischer Stack" --min 5').grund, "frischer Stack");
+  assert.equal(min('"x" # --min 25').min, undefined);
+  assert.equal(min('"a;b" --min 5').min, "5");
+  assert.equal(min('"nach #12" --min 5').min, "5");
+  assert.deepEqual(min('--min "10" "Grund"'), { aktion: "nehmen", bereich: "dbtest", grund: "Grund", min: "10" });
+  assert.equal(min('"x" --min5').min, "5");
+  assert.equal(minuten(min('"x" --minutes 5').min), null);
+});

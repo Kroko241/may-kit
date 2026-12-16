@@ -24,12 +24,15 @@
  *               (git stash, checkout, switch, restore, reset --hard, pull, clean) while another
  *               session is active.
  *
- * No lock runs longer than 20 minutes from the last command that renewed it (2026-12-16; before: 30).
+ * No lock runs longer than 20 minutes from its last renewal, a command's start or end (2026-12-16;
+ * before: 30).
  * An automatic lock lives for one command, at most its "timeout" plus one minute; without a timeout
  * or with run_in_background 20 minutes (git: 5). An explicit lock ("nehmen") lapses 15 minutes after
  * it was taken, or after "--min N" (1-20); a command of the holder in its area renews it for that
  * command's duration (a run in the background reports its end at once, and must stay covered) and,
- * at its end, to the 15 or N minutes again. The areas git and release
+ * at its end, to the 15 or N minutes again. Taking it again never shortens what is left; its last
+ * "--min" (or 15) is what commands renew it to. The git lock counts from the start of its command
+ * line: a long run in front of the commit in the same line can outlast it. The areas git and release
  * only know automatic locks (2026-11-17: a git lock taken for one commit stayed for 25 minutes and
  * was set to last 37, renewed by every later "git mv" of the holder, while four sessions waited
  * to commit).
@@ -128,7 +131,7 @@ const WERT_OPTIONEN = new Set(["--project-ref", "--import-map", "--jobs", "-j", 
  * up to the end. A quoted string without whitespace (a path) stays, unquoted. The lock CLI's call stays:
  * what cliAufruf reads.
  */
-function ohneDaten(text) {
+function ohneDaten(text, daten = /\s/) {
   let t = String(text || "");
   // bash heredoc; the terminator stands alone on its line, also as `EOF)` inside $(…)
   t = t.replace(/<<-?[ \t]*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\)|\r?\n|$)/g, "<<H");
@@ -163,7 +166,7 @@ function ohneDaten(text) {
       inhalt += d;
       j++;
     }
-    aus += !zu || /\s/.test(inhalt) ? '""' : inhalt;
+    aus += !zu || daten.test(inhalt) ? '""' : inhalt;
     i = zu ? j + 1 : t.length;
   }
   return aus;
@@ -826,6 +829,12 @@ function pre(event, cfg) {
       blockieren(b, fremd, text, gewartet ? Date.now() - beginn : 0);
     }
     genommen.push(b);
+    // the session's own explicit "functions" (all) covers this deploy too: renewed here as well, or
+    // it could lapse while the deploy runs and the post hook would find nothing to renew
+    if (familie(b) === "functions" && b !== "functions") {
+      const alle = sperreLesen("functions");
+      if (alle && alle.sitzung === id && alle.explizit) schreibenWenn(sperrDatei("functions"), alle, { ...alle, bis: Math.max(alle.bis, Date.now() + dauer) });
+    }
   }
 }
 
@@ -979,14 +988,18 @@ export function cliAufruf(text) {
   if (!/sperren\.mjs/.test(roh)) return null;
   // node by a quoted path with blanks (& "C:\Program Files\nodejs\node.exe" …) is the program, not data
   const benannt = roh.replace(/(["'])[^"'\n]*[\\/]node(?:\.exe)?\1/gi, "node");
-  const m = ohneDaten(benannt).match(CLI);
+  // for the call's own arguments a quoted separator or "#" is data too: "a;b" ends no command
+  const rein = ohneDaten(benannt, /[\s;&|#]/);
+  const m = rein.match(CLI);
   if (!m) return null;
+  const verbunden = (t) => t.replace(/[\\`]\r?\n/g, " "); // line continuation of bash and PowerShell
   // the reason is data (quoted, with spaces): read from the raw text
-  const g = roh.match(/sperren\.mjs["']?\s+(?:nehmen|freigeben)\b\s*[\w-]*(?:\s+--min(?:=|\s+)\w+)?\s*["']([^"']*)["']/);
+  const g = verbunden(roh).match(/sperren\.mjs["']?\s+(?:nehmen|freigeben)\b\s*[\w-]*(?:\s+--min(?:=|\s*)(?:"\w*"|'\w*'|[^\s"']*))?\s*["']([^"']*)["']/);
   const aufruf = { aktion: m[1], bereich: m[2], grund: g?.[1] || "" };
-  // "--min" of this call only: its own segment of the data-free text, so a reason naming it is no option
-  const rest = ohneDaten(benannt).slice(m.index + m[0].length).split(/[\n;&|]/)[0];
-  const min = rest.match(/(?:^|\s)--min(?![\w-])(?:=|\s+)?([^\s=]*)/);
+  // "--min" of this call only: up to the next command or comment of the data-free text, so a reason
+  // naming it is no option. Anything else that starts with "--min" reaches the check and is refused.
+  const rest = verbunden(rein.slice(m.index + m[0].length)).split(/[\n;&|]|(?:^|\s)#/)[0];
+  const min = rest.match(/(?:^|\s)--min(?:=|\s+)?(\S*)/);
   if (min) aufruf.min = min[1];
   return aufruf;
 }
