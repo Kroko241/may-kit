@@ -52,6 +52,7 @@ import {
   antwortAuf,
   antwortGeprueft,
   gehaltenDazu,
+  BEFEHL_ALT_MS,
   teamArgs,
   controllerVon,
   lebendig,
@@ -747,21 +748,35 @@ let pauseFolge = 0
 const AUTO_START_MS = 250
 
 // Bounds for auto mode, counted from the person's last own prompt: a model that answers every order
-// with the same switch hint, or that keeps recommending, must not run on for good. A controller's orders
-// count too: controller and workers can set each other off (a report starts the controller's turn, which
-// writes an order again), and since 16.12. no click stops a repeated order (plan
-// docs/plans/2026-12-16-team-ohne-bestaetigung.md). 100, not 30: between two prompts of the person a
-// controller hands out 2–10 orders, a night run over a whole plan about 40, a worker takes 2–3 steps per
-// order; 100 never holds a working day, and still ends a loop after hours instead of never.
-export const AUTO_MAX = 100
+// with the same switch hint, or that keeps recommending, must not run on for good. In a worker the count
+// starts over with each order of the controller as well: the orders are bounded by TEAM_MAX.
+export const AUTO_MAX = 30
 let autoFolge = 0
 let autoLetzteWahl: string | null = null
 let autoLetzterReview: string | null = null
-/** The person's own prompt starts auto mode's count over. */
-export function autoNeu() {
+/**
+ * The controller's orders sent by auto mode since the person's last prompt. Controller and workers can set each
+ * other off (a report starts the controller's turn, which writes an order again), and since 16.12. no click stops
+ * a repeated order (plan docs/plans/2026-12-16-team-ohne-bestaetigung.md). 100: between two prompts of the person a
+ * controller hands out 2–10 orders, a night run over a whole plan about 40; 100 never holds a working day, and
+ * still ends a loop after hours instead of never. Kept apart from AUTO_MAX (review 2e9cabb, M5): a chat's own
+ * chain stays bounded at 30.
+ */
+export const TEAM_MAX = 100
+let teamFolge = 0
+/** The bound was said in this stretch: the toast comes once, not at every answer. */
+let teamGrenzeGemeldet = false
+/** A new stretch of auto mode's chain: the same switch or review again is no loop. */
+function ketteNeu() {
   autoFolge = 0
   autoLetzteWahl = null
   autoLetzterReview = null
+}
+/** The person's own prompt starts auto mode's counts over. */
+export function autoNeu() {
+  ketteNeu()
+  teamFolge = 0
+  teamGrenzeGemeldet = false
 }
 
 /**
@@ -905,6 +920,12 @@ let rechnerImGang: number | null = null
  * the kind). Its end never carries on, whatever kind it was turned into meanwhile (review 2026-12-15, H1).
  */
 let warRechner = false
+/**
+ * The end of the latest machine-switch pause this chat knows (wall clock, 0: none): a worker turns down every order
+ * written before it (review 2e9cabb, H1). Read from the store's pause value, which every way of lifting it writes as
+ * `{ an: false, seit: <end>, art }`, so a chat that never saw the pause on knows it too.
+ */
+let rechnerEndeBei = 0
 /** The account file's content when the account-switch pause began, and the file; null when unreadable. */
 let pauseKonto: string | null = null
 let pauseDatei: string | null = null
@@ -1013,6 +1034,8 @@ async function pauseLesen($: Dollar, amEnde = false) {
     if (!warAn) warRechner = false
     if (wert.art === 'rechner') warRechner = true
   }
+  // a machine-switch pause that is over (also one this chat saw turned into another kind): orders from before it are void
+  if (!an && wert.seit !== null && (wert.art === 'rechner' || (warAn && warRechner))) rechnerEndeBei = Math.max(rechnerEndeBei, wert.seit)
   // the transition first, before any wait: a read at the same moment then sees it done
   if (an && !warAn) await pauseBeginnt($, amEnde)
   else if (!an && warAn) pauseEndet($, amEnde)
@@ -1258,6 +1281,17 @@ function pauseEndet($: Dollar, amEnde: boolean) {
   if (warRechner) {
     pausiert = null
     weiterNachRunde = null
+    // a controller's orders held from before the switch go too (review 2e9cabb, H1); one held later still carries the
+    // time its answer wrote it, and a worker turns it down
+    if (gehalten.length > 0)
+      void inVerteilKette(async () => {
+        const ende = rechnerEndeBei || pauseEndeBei
+        const n = gehalten.filter(g => g.at < ende).length
+        if (n === 0) return
+        gehalten = gehalten.filter(g => g.at >= ende)
+        $.ui.toast(TEXTE[await read($, sprache).catch((): Sprache => 'en')].auftraegeRechner(n))
+        await gehaltenZeigen($)
+      })
     return
   }
   // only a chat the pause stopped, and only if the person has not written to it since
@@ -1584,10 +1618,15 @@ let letzterHerzschlag = 0
 /**
  * An order of the controller held for the "Send orders" button (auto mode off, or its bound reached), with what the turn
  * that wrote it knew: `rundeZeit` is what the button's press covers for an answer (questions asked before that turn
- * began: review cc1d879, M3; 0f419fb, M1), `personTippZeit` what auto mode goes by when it takes the order along later.
+ * began: review cc1d879, M3; 0f419fb, M1), `personTippZeit` what auto mode goes by when it takes the order along later,
+ * `at` when the answer wrote it: the order goes out with it, so the worker's 6-h and machine-switch checks see its real
+ * age (review 2e9cabb, M1 and H1).
  */
-type Gehalten = { auftrag: Auftrag; rundeZeit: number; personTippZeit: number }
-/** Orders held for the button, oldest first. Only the button, auto mode or a /clear take them away; a reload loses them. */
+type Gehalten = { auftrag: Auftrag; rundeZeit: number; personTippZeit: number; at: number }
+/**
+ * Orders held for the button, oldest first. The button, auto mode, a /clear, the end of a machine-switch pause and an
+ * age over 6 h take them away; a reload loses them.
+ */
 let gehalten: Gehalten[] = []
 /**
  * The `uuid` of the newest message the controller has searched for `WORKER ORDER` blocks (Befund 6): the next
@@ -1851,7 +1890,7 @@ async function befehleLesen($: Dollar): Promise<Befehl[]> {
  * an answer (wall clock): it decides only the answer's header at the worker, never whether it runs. Returns how many
  * were written.
  */
-async function auftraegeZustellen($: Dollar, liste: { auftrag: Auftrag; zeit: number }[], spr: Sprache): Promise<number> {
+async function auftraegeZustellen($: Dollar, liste: { auftrag: Auftrag; zeit: number; at: number }[], spr: Sprache): Promise<number> {
   const t = TEXTE[spr]
   let ich = await ichLesen($)
   if (!ich) {
@@ -1869,7 +1908,7 @@ async function auftraegeZustellen($: Dollar, liste: { auftrag: Auftrag; zeit: nu
     return 0
   }
   let geschrieben = 0
-  for (const { auftrag: a, zeit } of liste) {
+  for (const { auftrag: a, zeit, at } of liste) {
     // an answer is for the one worker that asked: `free` never picks one that asks (review cc1d879, H1)
     if (a.antwort && a.ziel === 'free') {
       $.ui.toast(t.antwortFrei)
@@ -1901,7 +1940,8 @@ async function auftraegeZustellen($: Dollar, liste: { auftrag: Auftrag; zeit: nu
       effort: a.effort,
       compact: a.compact,
       text: a.text,
-      at: jetzt,
+      // when the answer wrote it, not when it went out (review 2e9cabb, M1, H1)
+      at,
       ...(antwort !== null ? { antwort } : {}),
     }
     try {
@@ -1918,9 +1958,10 @@ async function auftraegeZustellen($: Dollar, liste: { auftrag: Auftrag; zeit: nu
 
 /**
  * The end of the controller's answer: with auto mode on, its `WORKER ORDER` blocks go out at once, together with
- * any held before, up to AUTO_MAX since the person's last prompt; with auto mode off they wait for the button.
+ * any held before, up to TEAM_MAX since the person's last prompt; with auto mode off they wait for the button.
  * Nothing else holds them (Marius, 16.12.): not the person writing into the turn, not a pause (the worker runs
- * nothing during one), not an open question in the same answer (it is the person's, the order another chat's).
+ * nothing during one, and nothing written before a machine switch after it), not an open question in the same
+ * answer (it is the person's, the order another chat's).
  */
 function auftraegeVerteilen($: Dollar, schluss: string, antwort: boolean, lage: RundenLage): Promise<void> {
   return inVerteilKette(() => auftraegeVerteilenJetzt($, schluss, antwort, lage))
@@ -1948,28 +1989,45 @@ async function auftraegeVerteilenJetzt($: Dollar, schluss: string, antwort: bool
   if (!antwort) return
   const { auftraege: liste, verworfen } = auftraegeLesen(text)
   const spr = await read($, sprache).catch((): Sprache => 'en')
-  if (verworfen > 0) $.ui.toast(TEXTE[spr].kopfVerworfen(verworfen))
-  // an answer without orders takes nothing back (16.12.); a newer order for a named worker replaces the held one
-  if (liste.length > 0) gehalten = gehaltenDazu(gehalten, liste.map(a => ({ auftrag: a, rundeZeit: lage.rundeZeit, personTippZeit: lage.personTippZeit })))
-  if (gehalten.length === 0) return
-  if (await read($, auto).catch(() => false)) await gehalteneMitAuto($, spr, liste.length > 0)
+  const t = TEXTE[spr]
+  if (verworfen > 0) $.ui.toast(t.kopfVerworfen(verworfen))
+  gehaltenFrisch($, spr)
+  // an answer without orders takes nothing back (16.12.); a newer order for a named worker replaces the held one, said in a toast
+  if (liste.length > 0) {
+    const jetzt = Date.now()
+    const neu = gehaltenDazu(gehalten, liste.map(a => ({ auftrag: a, rundeZeit: lage.rundeZeit, personTippZeit: lage.personTippZeit, at: jetzt })))
+    gehalten = neu.liste
+    for (const ziel of new Set(neu.ersetzt.map(g => g.auftrag.ziel))) $.ui.toast(t.auftragErsetzt(ziel))
+  }
+  if (gehalten.length === 0) return gehaltenZeigen($)
+  if (await read($, auto).catch(() => false)) await gehalteneMitAuto($, spr)
   else await gehaltenZeigen($)
 }
 
+/** Held orders older than 6 h go, with a toast (review 2e9cabb, M1): the worker would turn them down as `alt` anyway. */
+function gehaltenFrisch($: Dollar, spr: Sprache) {
+  const grenze = Date.now() - BEFEHL_ALT_MS
+  const n = gehalten.filter(g => g.at < grenze).length
+  if (n === 0) return
+  gehalten = gehalten.filter(g => g.at >= grenze)
+  $.ui.toast(TEXTE[spr].auftraegeAlt(n))
+}
+
 /**
- * Auto mode sends what is held, all or nothing: while that would go past AUTO_MAX they stay held, and the person's
- * next prompt (it starts the count over) lets the next answer's end take them along. `melden`: say the bound once.
- * An answer goes by the person's last typed prompt as its turn knew it, as if sent at that turn's end.
+ * Auto mode sends what is held, all or nothing: while that would go past TEAM_MAX they stay held (the toast once in
+ * the stretch, the chip counts them), and the person's next prompt (it starts the count over) lets the next answer's
+ * end take them along. An answer goes by the person's last typed prompt as its turn knew it.
  */
-async function gehalteneMitAuto($: Dollar, spr: Sprache, melden: boolean) {
-  if (autoFolge + gehalten.length > AUTO_MAX) {
-    if (melden) $.ui.toast(TEXTE[spr].autoPause.grenze(AUTO_MAX))
+async function gehalteneMitAuto($: Dollar, spr: Sprache) {
+  if (teamFolge + gehalten.length > TEAM_MAX) {
+    if (!teamGrenzeGemeldet) $.ui.toast(TEXTE[spr].autoPause.grenze(TEAM_MAX))
+    teamGrenzeGemeldet = true
     return gehaltenZeigen($)
   }
   const raus = gehalten
   gehalten = []
-  autoFolge += raus.length
-  await auftraegeZustellen($, raus.map(g => ({ auftrag: g.auftrag, zeit: g.personTippZeit })), spr)
+  teamFolge += raus.length
+  await auftraegeZustellen($, raus.map(g => ({ auftrag: g.auftrag, zeit: g.personTippZeit, at: g.at })), spr)
   await gehaltenZeigen($)
 }
 
@@ -2030,18 +2088,21 @@ async function verteiltBisSetzen($: Dollar) {
 /** The "Send orders" button (auto mode off): the held orders go out now (the person's press is the release). */
 function gehalteneSenden($: Dollar, spr: Sprache): Promise<void> {
   return inVerteilKette(async () => {
+    gehaltenFrisch($, spr)
     const liste = gehalten
     gehalten = []
     // the press is the person's word, but not on a question a worker asked after the turn that wrote the order began
-    await auftraegeZustellen($, liste.map(g => ({ auftrag: g.auftrag, zeit: g.rundeZeit })), spr)
+    await auftraegeZustellen($, liste.map(g => ({ auftrag: g.auftrag, zeit: g.rundeZeit, at: g.at })), spr)
     await gehaltenZeigen($)
   })
 }
 
-/** Auto mode switched on in a controller: what waited for the button goes out now, within AUTO_MAX. */
+/** Auto mode switched on in a controller: what waited for the button goes out now, within TEAM_MAX. */
 function gehalteneNachAutoAn($: Dollar, spr: Sprache): Promise<void> {
   return inVerteilKette(async () => {
-    if (gehalten.length > 0) await gehalteneMitAuto($, spr, true)
+    gehaltenFrisch($, spr)
+    if (gehalten.length > 0) await gehalteneMitAuto($, spr)
+    else await gehaltenZeigen($)
   })
 }
 
@@ -2097,7 +2158,8 @@ async function befehlHolen($: Dollar): Promise<{ roh: unknown; nehmen: () => Pro
 
 /** Whether this chat is at rest: no turn, no step of the panel, no button handing over, no pause, no compaction, no background command, no subagent but a review in the background. */
 async function ruhtGanz($: Dollar): Promise<boolean> {
-  if (laufend !== null || schrittLaeuft() || sperre() !== null || pauseAn) return false
+  // the turn's end is still being handled: its chain has not taken its step yet (review 2e9cabb, M4)
+  if (laufend !== null || rundeEndet || schrittLaeuft() || sperre() !== null || pauseAn) return false
   if (await read($, komprimiert).catch(() => false)) return false
   // a background command of the last turn (a wait for a lock, a long run) holds the next order, 20 min at most (Befund 5)
   if (hintergrundHaelt(hintergrundListe, Date.now())) return false
@@ -2134,7 +2196,7 @@ async function befehlAbholen($: Dollar) {
       return
     }
     const alle = await mitgliederLesen($)
-    const urteil = annehmen(b, ich, alle, Date.now())
+    const urteil = annehmen(b, ich, alle, Date.now(), rechnerEndeBei)
     // no living controller right now (it is waking up, or its beat is late): the order waits, it is not turned down
     if (urteil === 'controller' && controllerVon(ich.team, alle, Date.now()) === 'keiner') return
     // run twice: dropped without a word (plan, edge case "already has the order")
@@ -2186,9 +2248,12 @@ async function auftragAusfuehren($: Dollar, b: Befehl, nehmen: () => Promise<boo
     // it: it is laid back into the store and runs after the pause, or at the end of the turn the person started.
     const personVorher = personBei
     const halt: Halt = async auftrag => (pauseAn && auftrag !== false) || personBei > personVorher
+    // a newer order may lie there meanwhile (the key was empty since the claim): then this one is lost, and says so (review 2e9cabb, L1)
     const zurueckLegen = async (grund: 'pause' | 'person') => {
-      await $.store.set(BEFEHL_PRAEFIX + (await $.session.id()), b, { ifVersion: 0 }).catch(() => undefined)
-      $.ui.toast(t.auftragZurueck[grund])
+      const r = await $.store.set(BEFEHL_PRAEFIX + (await $.session.id()), b, { ifVersion: 0 }).catch(() => null)
+      if (r && r.isSet !== false) return $.ui.toast(t.auftragZurueck[grund])
+      await mitgliedSchreiben($, { quittung: quittung('fehler', grund) })
+      $.ui.toast(t.auftragNichtAusgefuehrt(grund))
     }
     const stopGrund = () => (pauseAn ? 'pause' : 'person')
     if (!(await modellSetzen($, wahl, undefined, spr, halt))) {
@@ -2201,6 +2266,8 @@ async function auftragAusfuehren($: Dollar, b: Befehl, nehmen: () => Promise<boo
     // before submit returns) writes the new one behind it.
     eintrag = { id: b.id, text: b.text.slice(0, 120), at: Date.now() }
     auftragAktiv = true
+    // the order starts a new stretch of auto mode's chain here; the orders themselves are bounded by the controller's TEAM_MAX (review 2e9cabb, M5)
+    ketteNeu()
     await mitgliedSchreiben($, { auftrag: eintrag })
     gelaufen = false
     const r = await $.prompt.submit({ text: auftragText(b, spr, geprueft) })
@@ -2663,7 +2730,7 @@ export const register: Register = on => {
     const teamJetzt = await read($, team)
     const teamStandJetzt = teamJetzt?.rolle === 'controller' ? await read($, teamStand) : null
     const teamChip = teamJetzt
-      ? `${teamStandJetzt?.konflikt ? '⚠ ' : ''}${teamJetzt.rolle === 'controller' ? t.controllerWort : `${t.arbeiterWort}${teamJetzt.name ? ` „${teamJetzt.name}“` : ''}`} · ${teamAnzeige(teamId(await wurzelLesen($), teamJetzt.teamName))}${teamStandJetzt ? ` (${teamStandJetzt.mitglieder})` : ''}`
+      ? `${teamStandJetzt?.konflikt ? '⚠ ' : ''}${teamJetzt.rolle === 'controller' ? t.controllerWort : `${t.arbeiterWort}${teamJetzt.name ? ` „${teamJetzt.name}“` : ''}`} · ${teamAnzeige(teamId(await wurzelLesen($), teamJetzt.teamName))}${teamStandJetzt ? ` (${teamStandJetzt.mitglieder})` : ''}${teamStandJetzt?.gehalten && autoJetzt ? ` · ${t.gehaltenChip(teamStandJetzt.gehalten)}` : ''}`
       : null
     const els = $.ui.resolve(e)
     const { Box, Text, Button } = els

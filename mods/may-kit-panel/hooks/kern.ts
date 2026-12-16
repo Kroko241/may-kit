@@ -207,7 +207,12 @@ export const DE = {
     alt: 'älter als 6 Stunden',
     doppelt: 'schon ausgeführt',
     ungueltig: 'ungültiger Auftrag',
+    rechner: 'vor dem Rechnerwechsel geschrieben',
   } as Record<string, string>,
+  auftragErsetzt: (name: string) => `Gehaltener Auftrag an „${name}“ durch den neueren ersetzt`,
+  auftraegeAlt: (n: number) => `${n === 1 ? 'Ein gehaltener Auftrag' : `${n} gehaltene Aufträge`} älter als 6 Stunden verworfen`,
+  auftraegeRechner: (n: number) => `${n === 1 ? 'Ein gehaltener Auftrag' : `${n} gehaltene Aufträge`} von vor dem Rechnerwechsel verworfen`,
+  gehaltenChip: (n: number) => `${n} gehalten`,
   zweiController: 'Zwei Controller im Team: /team controller <teamname> trennt sie',
   zielUnbekannt: (name: string) => `Kein Arbeiter „${name}“ im Team`,
   zielMehrdeutig: (name: string) => `„${name}“ gibt es mehrfach im Team`,
@@ -218,7 +223,7 @@ export const DE = {
   auftraegeVerloren: 'Gehaltene Aufträge gingen beim Neuladen des Panels verloren',
   auftragZurueck: {
     pause: 'Auftrag zurückgelegt: Er läuft nach der Pause',
-    person: 'Auftrag zurückgelegt: Er läuft am Ende deiner Runde',
+    person: 'Auftrag zurückgelegt: Er läuft, sobald der Chat wieder ruht',
   },
   auftragNichtAusgefuehrt: (g: string) => `Auftrag nicht ausgeführt: ${g}`,
   reviewSchon: (name: string, sha: string) => `Review von ${sha} läuft schon bei „${name}“ oder startet dort selbst: Auftrag nicht gesendet`,
@@ -419,7 +424,12 @@ export const EN: typeof DE = {
     alt: 'older than 6 hours',
     doppelt: 'already run',
     ungueltig: 'invalid order',
+    rechner: 'written before the machine switch',
   } as Record<string, string>,
+  auftragErsetzt: (name: string) => `Held order for "${name}" replaced by the newer one`,
+  auftraegeAlt: (n: number) => `${n === 1 ? 'One held order' : `${n} held orders`} older than 6 hours dropped`,
+  auftraegeRechner: (n: number) => `${n === 1 ? 'One held order' : `${n} held orders`} from before the machine switch dropped`,
+  gehaltenChip: (n: number) => `${n} held`,
   zweiController: 'Two controllers in the team: /team controller <teamname> separates them',
   zielUnbekannt: (name: string) => `No worker "${name}" in the team`,
   zielMehrdeutig: (name: string) => `"${name}" exists more than once in the team`,
@@ -430,7 +440,7 @@ export const EN: typeof DE = {
   auftraegeVerloren: 'Held orders were lost when the panel reloaded',
   auftragZurueck: {
     pause: 'Order laid back: it runs after the pause',
-    person: 'Order laid back: it runs at the end of your turn',
+    person: 'Order laid back: it runs once the chat rests again',
   },
   auftragNichtAusgefuehrt: (g: string) => `Order not run: ${g}`,
   reviewSchon: (name: string, sha: string) => `The review of ${sha} already runs at "${name}" or starts there by itself: order not sent`,
@@ -1060,9 +1070,11 @@ const EFFORTS = ['low', 'medium', 'high', 'xhigh']
 /**
  * Whether a worker's panel runs an order: true, or the reason as a key (`ablehnGrund` in the texts):
  * 'ungueltig' (model, effort or text out of range), 'team' (another team), 'controller' (the sender is not
- * the team's one living controller), 'alt' (over 6 h), 'doppelt' (this order ran here already).
+ * the team's one living controller), 'alt' (over 6 h), 'doppelt' (this order ran here already), 'rechner' (written
+ * before `rechnerEnde`, the end of the last machine-switch pause: the work went on on the other machine, and nothing
+ * from before a machine switch carries on; review 2e9cabb, H1).
  */
-export function annehmen(b: Befehl, ich: Mitglied, alle: Mitglied[], jetzt: number): true | string {
+export function annehmen(b: Befehl, ich: Mitglied, alle: Mitglied[], jetzt: number, rechnerEnde = 0): true | string {
   if (!MODELLE.includes(b.modell) || !EFFORTS.includes(b.effort) || typeof b.text !== 'string' || !b.text.trim() || b.text.length > AUFTRAG_MAX) return 'ungueltig'
   if (b.team !== ich.team) return 'team'
   const c = controllerVon(ich.team, alle, jetzt)
@@ -1070,6 +1082,7 @@ export function annehmen(b: Befehl, ich: Mitglied, alle: Mitglied[], jetzt: numb
   if (typeof c === 'string' || (c.sessionId !== b.von && !(Array.isArray(c.frueher) && c.frueher.includes(b.von)))) return 'controller'
   if (jetzt - b.at > BEFEHL_ALT_MS) return 'alt'
   if (ich.auftrag?.id === b.id) return 'doppelt'
+  if (b.at < rechnerEnde) return 'rechner'
   return true
 }
 
@@ -1111,12 +1124,14 @@ export function antwortGeprueft(b: Pick<Befehl, 'antwort'>, s: { frageOffen: boo
 
 /**
  * The orders a controller holds for the "Send orders" button, with the newest answer's added (Marius, 16.12.: an
- * answer without orders takes none back). A newer order for a named worker replaces the one held for it: the newer
- * word counts, and two for one worker would meet "still has an open order" when sent. `free` orders are added.
+ * answer without orders takes none back). A newer order for a named worker replaces the one held for it, an answer
+ * or not: the newer word counts, and two for one worker would meet "still has an open order" when sent. `ersetzt`
+ * names what went, so the panel says it (review 2e9cabb, M2: never silently). `free` orders are added.
  */
-export function gehaltenDazu<T extends { auftrag: Pick<Auftrag, 'ziel'> }>(alt: T[], neu: T[]): T[] {
+export function gehaltenDazu<T extends { auftrag: Pick<Auftrag, 'ziel'> }>(alt: T[], neu: T[]): { liste: T[]; ersetzt: T[] } {
   const benannt = new Set(neu.map(g => nameNorm(g.auftrag.ziel)).filter(z => z !== 'free'))
-  return [...alt.filter(g => !benannt.has(nameNorm(g.auftrag.ziel))), ...neu]
+  const weg = (g: T) => benannt.has(nameNorm(g.auftrag.ziel))
+  return { liste: [...alt.filter(g => !weg(g)), ...neu], ersetzt: alt.filter(weg) }
 }
 
 /** How many prompts the origin measurement writes in all (M2): then it stops for good, until the file is deleted. */

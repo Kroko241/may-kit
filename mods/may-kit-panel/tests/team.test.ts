@@ -173,13 +173,15 @@ test('antwortGeprueft: nur eine Antwort genau auf die offene Frage gilt als Wort
   expect(antwortGeprueft({ antwort: ANTWORT_UNGEPRUEFT }, { frageOffen: true, frageSeit: ANTWORT_UNGEPRUEFT })).toBe(false)
 })
 
-test('gehaltenDazu: eine Antwort ohne Auftrag nimmt nichts zurück; ein neuerer Auftrag an denselben Arbeiter ersetzt, `free` kommt dazu', () => {
-  const g = (ziel: string, text: string) => ({ auftrag: { ziel, modell: 'sonnet' as const, effort: 'high' as const, compact: false, antwort: false, text }, rundeZeit: 0, personTippZeit: 0 })
-  const alt = [g('1', 'a'), g('free', 'b'), g('„2“', 'c')]
-  expect(gehaltenDazu(alt, [])).toEqual(alt)
-  expect(gehaltenDazu(alt, [g('2', 'd')]).map(x => x.auftrag.text)).toEqual(['a', 'b', 'd'])
-  expect(gehaltenDazu(alt, [g('free', 'e')]).map(x => x.auftrag.text)).toEqual(['a', 'b', 'c', 'e'])
-  expect(gehaltenDazu(alt, [g(' 1 ', 'f'), g('1', 'g')]).map(x => x.auftrag.text)).toEqual(['b', 'c', 'f', 'g'])
+test('gehaltenDazu: eine Antwort ohne Auftrag nimmt nichts zurück; ein neuerer Auftrag an denselben Arbeiter ersetzt und wird genannt, `free` kommt dazu', () => {
+  const g = (ziel: string, text: string, antwort = false) => ({ auftrag: { ziel, modell: 'sonnet' as const, effort: 'high' as const, compact: false, antwort, text }, rundeZeit: 0, personTippZeit: 0 })
+  const alt = [g('1', 'a', true), g('free', 'b'), g('„2“', 'c')]
+  const texte = (r: { liste: typeof alt; ersetzt: typeof alt }) => [r.liste.map(x => x.auftrag.text), r.ersetzt.map(x => x.auftrag.text)]
+  expect(gehaltenDazu(alt, [])).toEqual({ liste: alt, ersetzt: [] })
+  expect(texte(gehaltenDazu(alt, [g('2', 'd')]))).toEqual([['a', 'b', 'd'], ['c']])
+  expect(texte(gehaltenDazu(alt, [g('free', 'e')]))).toEqual([['a', 'b', 'c', 'e'], []])
+  // review 2e9cabb, M2: an order replaces a held answer for the same worker too, never silently
+  expect(texte(gehaltenDazu(alt, [g(' 1 ', 'f'), g('1', 'g')]))).toEqual([['b', 'c', 'f', 'g'], ['a']])
 })
 
 test('befehlAus: antwort ist eine Zahl oder fehlt', () => {
@@ -295,6 +297,14 @@ test('annehmen: zwei lebende Controller → controller', () => {
 test('annehmen: älter als 6 Stunden', () => {
   expect(annehmen(befehl({ at: JETZT - 7 * 3_600_000 }), ich, alle, JETZT)).toBe('alt')
   expect(annehmen(befehl({ at: JETZT - 5 * 3_600_000 }), ich, alle, JETZT)).toBe(true)
+})
+
+test('annehmen: vor dem Ende des letzten Rechnerwechsels geschrieben (Review 2e9cabb, H1)', () => {
+  expect(annehmen(befehl({ at: JETZT - 60_000 }), ich, alle, JETZT, JETZT - 1000)).toBe('rechner')
+  expect(annehmen(befehl({ at: JETZT - 500 }), ich, alle, JETZT, JETZT - 1000)).toBe(true)
+  expect(annehmen(befehl({ at: JETZT - 60_000 }), ich, alle, JETZT, 0)).toBe(true)
+  // too old stays `alt`, run before stays silent
+  expect(annehmen(befehl({ at: JETZT - 7 * 3_600_000 }), ich, alle, JETZT, JETZT)).toBe('alt')
 })
 
 test('annehmen: derselbe Auftrag lief schon', () => {

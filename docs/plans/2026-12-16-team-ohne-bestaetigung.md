@@ -48,7 +48,7 @@ Neuer Wert **100** (bisher 30), gezählt wie bisher seit dem letzten eigenen Pro
 - **Escape und danach tippen:** Bricht die Person eine Runde des Arbeiters ab, um etwas zu korrigieren, kann ein wartender Auftrag einlaufen, bevor sie fertig getippt hat (Takt 2 s). Ihr Prompt landet dann in der Runde des Auftrags. Abhilfe: ⏸ Pause, oder erneut Escape.
 - **Antwort ohne Prüfung:** Eine `· answer`-Antwort läuft auch ohne Nachweis, dass die Person beim Controller geschrieben hat (in VS Code bis zur M2-Messung immer). Der Kopf sagt das dem Arbeiter; Sperren hebt keine Antwort auf. Das ist keine Sicherheitsgrenze mehr, nur eine ehrliche Rahmung.
 - **Gleicher Auftrag doppelt:** Kommt Befund 6 zurück (ein Antwortende liest alte Blöcke erneut), läuft der Auftrag ein zweites Mal statt zu warten. Die Ursache ist mit `verteiltBis` behoben; AUTO_MAX begrenzt den Rest.
-- **Rechnerwechsel:** Ein Auftrag, der während oder vor einer ⏏-Pause in den Speicher kam, läuft nach der Rückkehr an diesen Rechner, wenn er jünger als 6 h ist. Das galt für Aufträge von vor der Pause schon bisher.
+- **Rechnerwechsel:** ~~Ein Auftrag, der während oder vor einer ⏏-Pause in den Speicher kam, läuft nach der Rückkehr an diesen Rechner.~~ Falsch eingeschätzt, siehe Review H1: Seit dem Fix lehnt der Arbeiter jeden Auftrag ab, der vor dem Ende der letzten ⏏-Pause geschrieben wurde.
 
 ## Dateien
 
@@ -81,5 +81,25 @@ Prüfung: `claude plugin validate mods/may-kit-panel`, `claude plugin test mods/
 1. Arbeiter fragt die Person etwas, Controller schickt einen Auftrag: Er läuft ohne Klick, die Frage steht im Verlauf.
 2. Controller mit Auto an, Person tippt in die laufende Runde: Aufträge gehen am Antwortende raus.
 3. Controller mit Auto aus: Knopf „Aufträge senden (n)“, eine Antwort ohne Auftrag lässt ihn stehen; Auto an schickt sie los.
+
+## Review findings 6456665 2e9cabb (Opus/high, 2026-12-16)
+
+**H1 (High, entschieden auf Opus): Ein Rechnerwechsel hält Aufträge nicht mehr auf.** Mit Auto an schreibt der Controller Aufträge auch während einer ⏏-Pause in den Speicher. Der Arbeiter führt sie 5 s nach dem Pausenende aus, also nach der Rückkehr an diesen Rechner, obwohl die Arbeit inzwischen auf dem anderen Rechner weiterlief. Das bricht die Regel in `pauseEndet` („a machine-switch pause never carries on … two machines at one task would be harm“). Der Satz unter „Risiken“ („galt schon bisher“) war falsch: Aufträge, die während der Pause entstanden, hielt der Controller bisher zurück.
+
+Entscheidung: Nach einem Rechnerwechsel läuft nichts, was davor geschrieben wurde. Es kommt kein Klick dazu, die Pause gehört zu dem, was bleiben darf.
+- Arbeiter: `annehmen` lehnt einen Auftrag ab, dessen `at` vor dem Ende der letzten ⏏-Pause liegt (Grund `rechner`, Quittung und Toast). Das Ende liest jeder Chat aus dem Pausenwert im Speicher (`an: false`, `art: 'rechner'`, `seit` = Ende; so schreiben ihn alle Wege, die die Pause aufheben) und behält das späteste. Das deckt auch Aufträge von vor der Pause, die ein beschäftigter Arbeiter noch nicht genommen hatte.
+- Controller: Gehaltene Aufträge fallen am Ende einer ⏏-Pause weg, mit Toast.
+- `at` eines gehaltenen Auftrags ist die Zeit, zu der die Antwort ihn schrieb, nicht die des Sendens (zugleich M1).
+
+Übrige Befunde (in den eigenen Dateien behoben oder verworfen, Stand im Bericht):
+- M1 gehaltene Aufträge verfallen nie: Sie tragen jetzt das `at` ihrer Antwort. Älter als 6 h fallen sie beim nächsten Senden weg (Toast), sonst lehnt der Arbeiter sie als `alt` ab.
+- M2 ein Auftrag ersetzt still eine gehaltene Antwort: Das Ersetzen bleibt (das neuere Wort gilt), aber ein Toast nennt jedes ersetzte Ziel.
+- M3 mit Auto an gewinnt das neuere Wort nicht: verworfen. Ein zweiter Auftrag an einen beschäftigten Arbeiter ist so oft ein Folgeauftrag wie eine Korrektur; Überschreiben verlöre den ersten. Toast „hat noch einen offenen Auftrag“ und „Orders pending“ in der Teamzeile zeigen den Stau.
+- M4 `ruhtGanz` übersieht das Rundenende: `rundeEndet` hält jetzt.
+- M5 AUTO_MAX 100 lockert auch die Kette eines einzelnen Chats: zwei Grenzen. `AUTO_MAX` bleibt 30 für die Kette eines Chats und beginnt beim Arbeiter mit jedem Auftrag neu; `TEAM_MAX` 100 zählt die Aufträge des Controllers seit dem letzten Prompt der Person. Begründung für 100 wie unter „AUTO_MAX“ oben.
+- L1 Zurücklegen meldet Erfolg, auch wenn es scheitert: `isSet` wird geprüft; sonst Quittung `fehler`. Text „läuft, sobald der Chat wieder ruht“.
+- L2 an der Grenze sieht man nichts: Der Toast kommt einmal je Strecke, der Chip zeigt „n gehalten“. Kein Knopf bei Auto an (Weisung).
+- L3 README nannte noch 30: berichtigt.
+- L4 Tests beweisen weniger als ihr Name: Der leere Test ist ersetzt, neu sind Tests für Grenze, Rechnerwechsel und ersetzte Antwort. Nicht im Test-Kit prüfbar (echte Uhr): die 15-s-Grenze und die 5 s nach Pausenende; Zurücklegen mitten im Wechsel.
 
 **Model:** Opus xhigh setzt um. Die Zustellung über die Rundengrenzen zweier Chats ändert sich (Nebenläufigkeit, Zustand über Komponenten), und der Controller hat die Etappe so vergeben. Danach Opus-Review.
