@@ -40,6 +40,8 @@ import {
   teamZeile,
   kernzeile,
   hintergrundNach,
+  ursprungZeile,
+  ursprungOffen,
   hintergrundHaelt,
   reviewStand,
   reviewSchonDa,
@@ -1553,6 +1555,11 @@ let frageSeit: number | null = null
  * what an answer block needs to pass (0: none since the load or the last /clear).
  */
 let personTippZeit = 0
+/** Where this process's session began and whether a person is at its prompt (session.start): for the origin measurement (M2). */
+let startFlaeche: string | null = null
+let startInteraktiv: boolean | null = null
+/** The origin measurement has written its lines or found the file full: nothing more is read or written (M2). */
+let ursprungFertig = false
 /** Wall clock at the start of this chat's last main turn: the controller's orders are written in it (M3). */
 let rundeZeit = 0
 /** Background work (not subagents) the last turn of the main loop left running, from `classic.Stop` (Befund 5). */
@@ -1761,6 +1768,36 @@ async function parallelReviewMerken($: Dollar, text: string) {
     const vorher = await laufendeAgenten($)
     await update($, reviewHintergrund, (): ReviewHintergrund => ({ befehl: text, seit: Date.now(), vorher })).catch(() => undefined)
   }
+}
+
+/**
+ * Measurement for review 0f419fb, M2: what the engine stamps (`origin`) on a prompt typed in VS Code. The first
+ * prompts that may be the person's (`vonPerson`) of any chat go as one line each, without their text, to
+ * `~/.claude/may-kit-origin-messung.log`, URSPRUNG_MAX lines in all; then it stops for good (delete the file to
+ * measure again). One toast says it was written. To be taken out again once the answer is in.
+ */
+async function ursprungMessen($: Dollar, e: { origin?: unknown; command?: { name: string } }) {
+  const lesen = (p: Promise<string | undefined>) => p.then(w => (w && w.trim() ? w.trim() : null), () => null)
+  const heim = (await lesen($.env.get('USERPROFILE'))) ?? (await lesen($.env.get('HOME')))
+  if (!heim) return void (ursprungFertig = true)
+  const pfad = `${heim.replace(/[\\/]+$/, '')}/.claude/may-kit-origin-messung.log`
+  const alt = await $.fs.read(pfad).then(t => String(t), () => '')
+  if (!ursprungOffen(alt)) return void (ursprungFertig = true)
+  const rolle = await read($, team).catch(() => null)
+  const zeile = ursprungZeile({
+    at: Date.now(),
+    sitzung: (await $.session.id().catch(() => '')).slice(0, 8),
+    version: await version($),
+    rolle: rolle ? `${rolle.rolle}${rolle.name ? ` ${rolle.name}` : ''}` : null,
+    flaecheStart: startFlaeche,
+    interaktiv: startInteraktiv,
+    flaechen: [...(await $.session.surfaces().catch(() => []))],
+    origin: e.origin,
+    command: e.command?.name,
+  })
+  await $.fs.write(pfad, `${alt.replace(/\s+$/, '')}${alt.trim() ? '\n' : ''}${zeile}\n`)
+  const art = (e.origin as { kind?: unknown } | undefined)?.kind
+  $.ui.toast(TEXTE[await read($, sprache).catch((): Sprache => 'en')].ursprungGemessen(typeof art === 'string' ? art : 'none'))
 }
 
 /** Where the person's own typing comes from (L6): the composer, a phone (bridge), Slack. */
@@ -2280,6 +2317,8 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const r = await next(e)
     endet = false
+    startFlaeche = e.surface ?? null
+    startInteraktiv = e.isInteractive ?? null
     // before the clock polls: a reload of the panel must not forget the open question (review cc1d879, H2)
     await frageZurueckholen($).catch(() => undefined)
     await verteiltBisSetzen($).catch(() => undefined)
@@ -2402,6 +2441,8 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
 
   on('prompt.submit', async ($, e, next) => {
+    // the origin measurement (M2): the first prompts that may be the person's, once, not awaited
+    if (!ursprungFertig && vonPerson(e) && !(e.command && LOKALE_BEFEHLE.has(e.command.name))) void ursprungMessen($, e).catch(() => undefined)
     const wer = eingriff(e)
     if (wer === 'person') {
       personBei = ++folge
