@@ -2021,12 +2021,13 @@ async function fragend($: Parameters<TestBody>[0], on: Parameters<TestBody>[1]) 
 
 test('worker that asks: the answer to exactly that question runs with the header of the person\'s answer', async ($, on) => {
   const { b, frageSeit } = await fragend($, on)
-  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { antwort: frageSeit }))
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { antwort: frageSeit, wortlaut: [{ at: Date.now(), text: 'Yes, go.' }] }))
   await b.pollen()
   expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
   const text = b.eingang.at(-1)?.text ?? ''
   expect(text.startsWith('Answer from the controller to your open question (now Sonnet high). ')).toBe(true)
-  expect(text).toContain("counts as the person's own word for exactly this question")
+  expect(text).toContain('Only those words are their word, and only for exactly this question')
+  expect(text).toMatch(/> \[\d\d:\d\d\] Yes, go\./)
   expect(text).not.toContain('lifts no gate')
   expect(text.endsWith(':\n\nSay hello.')).toBe(true)
   expect(b.eingang.at(-1)?.asUser).toBeFalsy()
@@ -2061,7 +2062,7 @@ test('controller: after the person wrote, an answer block carries the question i
   await b.beginn('t1')
   await b.ende('t1')
   await b.warten()
-  expect(b.speicher.get('befehl:w1')).toMatchObject({ an: 'w1', antwort: frageSeit })
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ an: 'w1', antwort: frageSeit, wortlaut: [{ text: 'Tell 1: yes.' }] })
 })
 
 test('controller: without a word of the person since the question, the answer goes out unchecked, without a toast', async ($, on) => {
@@ -2078,7 +2079,7 @@ test('controller: without a word of the person since the question, the answer go
   expect(b.toasts.join()).not.toContain('\\"1\\"')
 })
 
-test('controller, auto off: the press on "Send orders" is the person\'s word for the answer', async ($, on) => {
+test('controller, auto off: the press on "Send orders" is no word of the person; what they wrote after the question is (review a88b6e6, H2)', async ($, on) => {
   const b = teamBuehne($, on, 'c-1')
   const frageSeit = Date.now() - 60_000
   fragenderArbeiter(b, frageSeit)
@@ -2090,8 +2091,19 @@ test('controller, auto off: the press on "Send orders" is the person\'s word for
   const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
   await ui.press({ key: 'auftraege' })
   await b.warten()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ antwort: -1 })
+  expect((b.speicher.get('befehl:w1') as { wortlaut?: unknown }).wortlaut).toBeUndefined()
+  // the next answer, after the person wrote: held, then pressed, it carries their words
+  b.speicher.delete('befehl:w1')
+  await b.person('Tell 1: yes.')
+  b.antwortSetzen(ANTWORT_BLOCK)
+  await b.beginn('t2')
+  await b.ende('t2')
+  await b.warten()
+  await ui.press({ key: 'auftraege' })
+  await b.warten()
   await ui.unmount()
-  expect(b.speicher.get('befehl:w1')).toMatchObject({ antwort: frageSeit })
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ antwort: frageSeit, wortlaut: [{ text: 'Tell 1: yes.' }] })
 })
 
 test('controller, auto off: a question asked after the answer was held is not answered by the press', async ($, on) => {
@@ -2154,7 +2166,7 @@ test('worker reload: the open question comes back from the own entry, the answer
   b.speicher.set('mitglied:c-1', CONTROLLER(Date.now()))
   expect(b.speicher.get('mitglied:w-1')).toMatchObject({ frage: true, frageSeit })
   b.befehle.length = 0
-  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { id: 'b-2', antwort: frageSeit }))
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { id: 'b-2', antwort: frageSeit, wortlaut: [{ at: Date.now(), text: 'Yes.' }] }))
   await b.pollen()
   expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
   expect(b.eingang.at(-1)?.text.startsWith('Answer from the controller to your open question (now Sonnet high). ')).toBe(true)
@@ -2209,7 +2221,7 @@ test('controller: a prompt from the SDK is no word of the person for an answer (
 })
 
 // 0f419fb, M1 (PROBE-A): the person types into the running turn after the question came during it
-test('controller, auto off: what the person typed into the running turn does not answer a question asked during it (M1)', async ($, on) => {
+test('controller, auto off: of what the person typed, only the words after the question go with the answer (M1; review a88b6e6, H1)', async ($, on) => {
   const b = teamBuehne($, on, 'c-1')
   arbeiterSetzen(b, ['1'])
   await alsController(b, $)
@@ -2229,7 +2241,10 @@ test('controller, auto off: what the person typed into the running turn does not
   await ui.press({ key: 'auftraege' })
   await b.warten()
   await ui.unmount()
-  expect(b.speicher.get('befehl:w1')).toMatchObject({ antwort: -1 })
+  // the words decide at the worker: "Status?" came before the question and is not carried
+  const b1 = b.speicher.get('befehl:w1') as { antwort: number; wortlaut?: { text: string }[] }
+  expect(b1.antwort).toBeGreaterThan(0)
+  expect(b1.wortlaut?.map(w => w.text)).toEqual(['And one more thing'])
 })
 
 test('controller: a header the panel cannot read is counted in a toast, not dropped silently (L5)', async ($, on) => {

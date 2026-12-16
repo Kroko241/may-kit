@@ -5,8 +5,11 @@ import {
   AUTO_REVIEW_MS,
   HINTERGRUND_MAX_MS,
   TEAMZEILE_MAX,
+  WORTLAUT_MAX,
+  WORTLAUT_ZEICHEN,
   annehmen,
   antwortAuf,
+  antwortFelder,
   antwortGeprueft,
   auftraegeAus,
   auftraegeLesen,
@@ -20,6 +23,7 @@ import {
   istReviewAuftrag,
   kernzeile,
   mitgliedAus,
+  personWortDazu,
   nameNorm,
   reviewSchonDa,
   reviewStand,
@@ -29,6 +33,7 @@ import {
   teamName,
   teamZeile,
   titelAus,
+  wortlautFuer,
   zielWaehlen,
 } from '../hooks/kern.ts'
 import type { Befehl, Mitglied } from '../types'
@@ -159,13 +164,17 @@ test('antwortAuf: geprüft trägt die Antwort die Zeit ihrer Frage; ohne Frage o
   expect(antwortAuf(auftrag, fragt, 0)).toBe(ANTWORT_UNGEPRUEFT)
 })
 
-test('antwortGeprueft: nur eine Antwort genau auf die offene Frage gilt als Wort der Person; nichts davon hält etwas an', () => {
+test('antwortGeprueft: geprüft ist nur eine Antwort genau auf die offene Frage, mit dem Wortlaut der Person; nichts davon hält etwas an', () => {
   const ruhig = { frageOffen: false, frageSeit: null }
   const fragt = { frageOffen: true, frageSeit: JETZT }
+  const wortlaut = [{ at: JETZT + 1, text: 'Ja.' }]
   expect(antwortGeprueft({}, fragt)).toBe(false)
-  expect(antwortGeprueft({ antwort: JETZT }, fragt)).toBe(true)
-  expect(antwortGeprueft({ antwort: JETZT - 1 }, fragt)).toBe(false)
-  expect(antwortGeprueft({ antwort: JETZT }, ruhig)).toBe(false)
+  expect(antwortGeprueft({ antwort: JETZT, wortlaut }, fragt)).toBe(true)
+  // without the person's words no answer counts as checked (review a88b6e6, H1)
+  expect(antwortGeprueft({ antwort: JETZT }, fragt)).toBe(false)
+  expect(antwortGeprueft({ antwort: JETZT, wortlaut: [] }, fragt)).toBe(false)
+  expect(antwortGeprueft({ antwort: JETZT - 1, wortlaut }, fragt)).toBe(false)
+  expect(antwortGeprueft({ antwort: JETZT, wortlaut }, ruhig)).toBe(false)
   expect(antwortGeprueft({ antwort: ANTWORT_UNGEPRUEFT }, ruhig)).toBe(false)
   expect(antwortGeprueft({ antwort: ANTWORT_UNGEPRUEFT }, { frageOffen: true, frageSeit: ANTWORT_UNGEPRUEFT })).toBe(false)
 })
@@ -331,20 +340,28 @@ test('auftragText: der Absender ist nie der Tab-Titel des Controllers, mit Teamn
   expect(de.startsWith('Auftrag vom Controller „api“ (jetzt Sonnet high):')).toBe(true)
   expect(de).not.toContain('Rechnerwechsel')
   expect(auftragText(benannt, 'en').startsWith('Order from the controller "api" (now Sonnet high):')).toBe(true)
-  expect(auftragText({ ...benannt, antwort: JETZT }, 'en', true).startsWith('Answer from the controller "api" to your open question (now Sonnet high). ')).toBe(true)
+  expect(auftragText({ ...benannt, antwort: JETZT, wortlaut: [{ at: JETZT, text: 'Ja.' }] }, 'en', true).startsWith('Answer from the controller "api" to your open question (now Sonnet high). ')).toBe(true)
 })
 
-test('auftragText: eine geprüfte Antwort trägt ihren eigenen Kopf mit „(now …)“ und gilt als Wort der Person für genau diese Frage', () => {
-  const en = auftragText(befehl({ antwort: JETZT }), 'en', true)
+test('auftragText: eine geprüfte Antwort zeigt unter ihrem Kopf den Wortlaut der Person; nur er gilt als ihr Wort', () => {
+  const wortlaut = [{ at: new Date(2026, 11, 16, 20, 41).getTime(), text: 'Ja, A.\nUnd los.' }]
+  const en = auftragText(befehl({ antwort: JETZT, wortlaut }), 'en', true)
   expect(en.startsWith('Answer from the controller to your open question (now Sonnet high). ')).toBe(true)
-  expect(en).toContain("counts as the person's own word for exactly this question")
-  expect(en).toContain('a destructive step with data loss')
+  expect(en).toContain('Only those words are their word, and only for exactly this question')
+  expect(en).toContain('"you decide"')
+  expect(en).toContain('a merge or release word only while at most 30 min old')
   expect(en).not.toContain('lifts no gate')
+  expect(en).toContain("The person's words in the controller chat (taken over by the panel):\n> [20:41] Ja, A.\n> Und los.\n\nThe controller adds:")
   expect(en.endsWith(':\n\nSag Hallo.')).toBe(true)
-  const de = auftragText(befehl({ antwort: JETZT }), 'de', true)
+  const de = auftragText(befehl({ antwort: JETZT, wortlaut }), 'de', true)
   expect(de.startsWith('Antwort vom Controller auf deine offene Frage (jetzt Sonnet high). ')).toBe(true)
-  expect(de).toContain('gilt als Wort der Person für genau diese Frage')
+  expect(de).toContain('Nur dieser Wortlaut ist ihr Wort, und nur für genau diese Frage')
+  expect(de).toContain('> [20:41] Ja, A.')
   expect(de).not.toContain('hebt aber keine Sperre')
+  // checked by the worker, but without words: the header of an unchecked answer, nothing quoted
+  const ohne = auftragText(befehl({ antwort: JETZT }), 'en', true)
+  expect(ohne.startsWith('Answer from the controller (now Sonnet high). ')).toBe(true)
+  expect(ohne).toContain('it lifts no gate of your rules')
 })
 
 test('auftragText: eine ungeprüfte Antwort sagt das, ohne sich als Wort der Person auszugeben; ohne Angabe gilt ungeprüft', () => {
@@ -354,11 +371,12 @@ test('auftragText: eine ungeprüfte Antwort sagt das, ohne sich als Wort der Per
     expect(en).toContain('the panel could not check that the person wrote in the controller after you asked')
     expect(en).toContain('it lifts no gate of your rules')
     expect(en).not.toContain("It passes on the person's answer")
-    expect(en).not.toContain('counts as the person')
+    expect(en).not.toContain('Only those words')
     const de = auftragText(b, 'de')
     expect(de.startsWith('Antwort vom Controller (jetzt Sonnet high). ')).toBe(true)
     expect(de).toContain('das Panel konnte nicht prüfen')
     expect(de).toContain('hebt aber keine Sperre deiner Regeln auf')
+    expect(de).not.toContain('Nur dieser Wortlaut')
   }
   // an order is no answer, whatever the flag says
   expect(auftragText(befehl(), 'en', true)).toBe('Order from the controller (now Sonnet high):\n\nSag Hallo.')
@@ -608,4 +626,48 @@ test('teamZeile: zehn Arbeiter mit allen Feldern bleiben unter TEAMZEILE_MAX', (
 test('teamZeile: ein kaputter Review-Eintrag wirft nicht', () => {
   const kaputt = mitglied({ review: { stand: 'laeuft', shas: [5 as never] } })
   expect(() => teamZeile(controller, [controller, kaputt], [], JETZT)).not.toThrow()
+})
+
+// ── Review a88b6e6, H1: a checked answer carries the person's words ───────────────────────────────
+
+test('personWortDazu: die letzten 8 getippten Prompts, keiner älter als 6 h, keiner ohne Text', () => {
+  let worte = personWortDazu([], { at: JETZT - 7 * 3_600_000, text: 'alt' }, JETZT - 7 * 3_600_000)
+  expect(worte).toHaveLength(1)
+  worte = personWortDazu(worte, { at: JETZT, text: '   ' }, JETZT)
+  expect(worte).toEqual([])
+  for (let i = 1; i <= 10; i++) worte = personWortDazu(worte, { at: JETZT + i, text: `p${i}` }, JETZT + i)
+  expect(worte.map(w => w.text)).toEqual(['p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9', 'p10'])
+})
+
+test('wortlautFuer: nur was nach der Frage und bis zum Stand der Runde kam, die neuesten, gekürzt', () => {
+  const worte = [1, 2, 3, 4, 5, 6].map(i => ({ at: JETZT + i, text: `w${i}` }))
+  expect(wortlautFuer(worte, JETZT + 1, JETZT + 3).map(w => w.text)).toEqual(['w2', 'w3'])
+  expect(wortlautFuer(worte, JETZT, JETZT + 6).map(w => w.text)).toEqual(['w4', 'w5', 'w6'])
+  expect(wortlautFuer(worte, JETZT + 6, JETZT + 9)).toEqual([])
+  const lang = wortlautFuer([{ at: JETZT + 1, text: 'x'.repeat(5000) }], JETZT, JETZT + 1)[0]!.text
+  expect(lang.length).toBe(WORTLAUT_ZEICHEN)
+  expect(lang.endsWith('…')).toBe(true)
+  expect(WORTLAUT_MAX).toBe(3)
+})
+
+test('antwortFelder: geprüft nur mit Wortlaut nach der Frage; sonst ungeprüft, ein Auftrag ohne answer trägt nichts', () => {
+  const auftrag = { ziel: '1', modell: 'sonnet' as const, effort: 'high' as const, compact: false, antwort: true, text: 'Ja.' }
+  const fragt = mitglied({ frage: true, frageSeit: JETZT })
+  const worte = [{ at: JETZT - 5, text: 'vorher' }, { at: JETZT + 5, text: 'A' }]
+  expect(antwortFelder(auftrag, fragt, JETZT + 5, worte)).toEqual({ antwort: JETZT, wortlaut: [{ at: JETZT + 5, text: 'A' }] })
+  // the time says the person wrote, but no words were kept (a reload): unchecked
+  expect(antwortFelder(auftrag, fragt, JETZT + 5, [])).toEqual({ antwort: ANTWORT_UNGEPRUEFT })
+  expect(antwortFelder(auftrag, fragt, JETZT - 1, worte)).toEqual({ antwort: ANTWORT_UNGEPRUEFT })
+  expect(antwortFelder({ ...auftrag, antwort: false }, fragt, JETZT + 5, worte)).toEqual({})
+})
+
+test('befehlAus: ein ungültiger Wortlaut fällt weg, die Antwort bleibt und liest sich dann ungeprüft', () => {
+  const roh = { ...befehl({ antwort: JETZT }) }
+  expect(befehlAus({ ...roh, wortlaut: [{ at: JETZT, text: 'Ja.' }] })?.wortlaut).toEqual([{ at: JETZT, text: 'Ja.' }])
+  for (const kaputt of ['Ja', [], [{ at: 'x', text: 'Ja' }], [{ at: JETZT, text: 'x'.repeat(WORTLAUT_ZEICHEN + 1) }], [1, 2, 3, 4].map(i => ({ at: i, text: 'a' }))]) {
+    const b = befehlAus({ ...roh, wortlaut: kaputt })
+    expect(b).not.toBeNull()
+    expect(b?.wortlaut).toBeUndefined()
+    expect(b?.antwort).toBe(JETZT)
+  }
 })

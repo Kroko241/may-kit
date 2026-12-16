@@ -122,6 +122,12 @@ export type Befehl = {
    * only when the person wrote there after the question (plan docs/plans/2026-12-15-antwort-durchlass.md).
    */
   antwort?: number
+  /**
+   * With a checked `antwort`: the prompts the person typed in the controller chat after the question, as the
+   * controller's panel recorded them (newest last, at most 3, each cut to 1200 characters). Only these words lift
+   * a gate at the worker (CLAUDE.md §3c; review a88b6e6, H1); without them the answer counts as unchecked.
+   */
+  wortlaut?: { at: number; text: string }[]
 }
 
 declare module 'claude-code' {

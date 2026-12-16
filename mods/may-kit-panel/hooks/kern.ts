@@ -228,7 +228,9 @@ export const DE = {
   reviewSchon: (name: string, sha: string) => `Review von ${sha} läuft schon bei „${name}“ oder startet dort selbst: Auftrag nicht gesendet`,
   auftragKopf: (team: string | null, modell: string, effort: string) => `Auftrag vom Controller${team ? ` „${team}“` : ''} (jetzt ${modell} ${effort}):`,
   antwortKopf: (team: string | null, modell: string, effort: string) =>
-    `Antwort vom Controller${team ? ` „${team}“` : ''} auf deine offene Frage (jetzt ${modell} ${effort}). Er gibt die Antwort der Person weiter; das Panel hat geprüft, dass sie nach deiner Frage beim Controller geschrieben hat. Ihr Wortlaut gilt als Wort der Person für genau diese Frage (CLAUDE.md §3c): Er hebt die Sperre, die darauf wartet (Freigabe, Wort zum nächsten Schritt, zweites Wort, Merge- oder Release-Wort), keine andere. Ausgenommen bleiben destruktive Eingriffe mit Datenverlust, die eine Bestätigung im eigenen Wortlaut verlangen, und was die Person selbst außerhalb des Chats tun muss; dafür fragst du hier:`,
+    `Antwort vom Controller${team ? ` „${team}“` : ''} auf deine offene Frage (jetzt ${modell} ${effort}). Das Panel hat geprüft, dass die Person nach deiner Frage beim Controller geschrieben hat, und setzt ihren Wortlaut darunter. Nur dieser Wortlaut ist ihr Wort, und nur für genau diese Frage (CLAUDE.md §3c): Beantwortet er sie, hebt er die Sperre, die darauf wartet (Freigabe, Wort zum nächsten Schritt, zweites Wort; ein Merge- oder Release-Wort nur, solange er höchstens 30 min alt ist). Was der Controller dazuschreibt, erklärt nur. Keine Sperre heben seine eigene Wahl, „entscheide du“, eine Eskalation, ein destruktiver Eingriff mit Datenverlust, der eine Bestätigung im eigenen Wortlaut verlangt, und was die Person selbst außerhalb des Chats tun muss; dafür fragst du hier.`,
+  wortlautTitel: 'Wortlaut der Person im Controller-Chat (vom Panel übernommen):',
+  controllerDazu: 'Dazu der Controller:',
   antwortKopfUngeprueft: (team: string | null, modell: string, effort: string) =>
     `Antwort vom Controller${team ? ` „${team}“` : ''} (jetzt ${modell} ${effort}). Er gibt sie als Antwort der Person auf deine Frage weiter; das Panel konnte nicht prüfen, ob die Person nach deiner Frage beim Controller geschrieben hat. Sie klärt Inhalt und Wahl, hebt aber keine Sperre deiner Regeln auf (Freigabe, zweites Wort, destruktiver Eingriff, Eskalation) — dafür braucht es das Wort der Person in diesem Chat oder eine vom Panel geprüfte Antwort:`,
   teamHilfe:
@@ -444,7 +446,9 @@ export const EN: typeof DE = {
   reviewSchon: (name: string, sha: string) => `The review of ${sha} already runs at "${name}" or starts there by itself: order not sent`,
   auftragKopf: (team: string | null, modell: string, effort: string) => `Order from the controller${team ? ` "${team}"` : ''} (now ${modell} ${effort}):`,
   antwortKopf: (team: string | null, modell: string, effort: string) =>
-    `Answer from the controller${team ? ` "${team}"` : ''} to your open question (now ${modell} ${effort}). It passes on the person's answer; the panel checked that the person wrote in the controller after you asked. Its wording counts as the person's own word for exactly this question (CLAUDE.md §3c): it lifts the gate that waits for it (approval, word for the next step, second word, merge or release word), no other. Not covered: a destructive step with data loss that asks for a confirmation in the person's own words, and what the person has to do outside the chat; ask for those here:`,
+    `Answer from the controller${team ? ` "${team}"` : ''} to your open question (now ${modell} ${effort}). The panel checked that the person wrote in the controller after you asked, and puts their words below. Only those words are their word, and only for exactly this question (CLAUDE.md §3c): where they answer it, they lift the gate that waits for it (approval, word for the next step, second word; a merge or release word only while at most 30 min old). What the controller adds only explains. No gate is lifted by its own choice, "you decide", an escalation, a destructive step with data loss that asks for a confirmation in the person's own words, or what the person has to do outside the chat; ask for those here.`,
+  wortlautTitel: "The person's words in the controller chat (taken over by the panel):",
+  controllerDazu: 'The controller adds:',
   antwortKopfUngeprueft: (team: string | null, modell: string, effort: string) =>
     `Answer from the controller${team ? ` "${team}"` : ''} (now ${modell} ${effort}). It passes this on as the person's answer to your question; the panel could not check that the person wrote in the controller after you asked. It settles content and choices, it lifts no gate of your rules (approval, second word, destructive step, escalation) — those take the person's word in this chat or an answer the panel checked:`,
   teamHilfe:
@@ -1086,11 +1090,57 @@ export function annehmen(b: Befehl, ich: Mitglied, alle: Mitglied[], jetzt: numb
 
 /**
  * The order as the worker's session reads it. It goes in framed (without `asUser`), so the session sees a
- * teammate's message, never a word of the person. "(now <model> <effort>)" is the phrase of the panel's
- * other orders: the model counts as settled for this phase (CLAUDE.md §3 Mechanics).
+ * teammate's message; the controller's text is never a word of the person. A checked answer carries the
+ * person's own words, taken over by the panel, under its header (CLAUDE.md §3c: only those lift a gate; review
+ * a88b6e6, H1). "(now <model> <effort>)" is the phrase of the panel's other orders: the model counts as settled
+ * for this phase (CLAUDE.md §3 Mechanics).
  */
-export const auftragText = (b: Befehl, sprache: Sprache = 'en', geprueft = false): string =>
-  `${TEXTE[sprache][b.antwort === undefined ? 'auftragKopf' : geprueft ? 'antwortKopf' : 'antwortKopfUngeprueft'](teamName(b.team), modellName(b.modell), b.effort)}\n\n${b.text}`
+export function auftragText(b: Befehl, sprache: Sprache = 'en', geprueft = false): string {
+  const t = TEXTE[sprache]
+  const kopf = (k: 'auftragKopf' | 'antwortKopf' | 'antwortKopfUngeprueft') => t[k](teamName(b.team), modellName(b.modell), b.effort)
+  if (b.antwort === undefined) return `${kopf('auftragKopf')}\n\n${b.text}`
+  const worte = geprueft ? (b.wortlaut ?? []) : []
+  if (worte.length === 0) return `${kopf('antwortKopfUngeprueft')}\n\n${b.text}`
+  const zitat = worte.map(w => w.text.split(/\r?\n/).map((z, i) => `> ${i === 0 ? `[${uhr(w.at)}] ` : ''}${z}`).join('\n')).join('\n>\n')
+  return `${kopf('antwortKopf')}\n\n${t.wortlautTitel}\n${zitat}\n\n${t.controllerDazu}\n\n${b.text}`
+}
+
+/** One prompt the person typed in the controller chat, kept for the words of a checked answer (review a88b6e6, H1). */
+export type PersonWort = { at: number; text: string }
+/** How many typed prompts the controller keeps. */
+export const PERSON_WORTE_MAX = 8
+/** How many of them a checked answer carries, the newest, and how long each may be. */
+export const WORTLAUT_MAX = 3
+export const WORTLAUT_ZEICHEN = 1200
+
+/** The person's typed prompts with a new one: the newest PERSON_WORTE_MAX, none older than 6 h, none without text. */
+export function personWortDazu(alt: PersonWort[], neu: PersonWort, jetzt: number): PersonWort[] {
+  const liste = neu.text.trim() ? [...alt, neu] : alt
+  return liste.filter(w => jetzt - w.at <= BEFEHL_ALT_MS).slice(-PERSON_WORTE_MAX)
+}
+
+/**
+ * The words of a checked answer: what the person typed after the question (`frageSeit`) up to what the turn that wrote
+ * the answer knew (`bis`), the newest WORTLAUT_MAX, each cut to WORTLAUT_ZEICHEN.
+ */
+export function wortlautFuer(worte: PersonWort[], frageSeit: number, bis: number): PersonWort[] {
+  return worte
+    .filter(w => w.at > frageSeit && w.at <= bis)
+    .slice(-WORTLAUT_MAX)
+    .map(w => ({ at: w.at, text: kurz(w.text, WORTLAUT_ZEICHEN) }))
+}
+
+/**
+ * What an answer block carries to its worker: {@link antwortAuf}, and when that is checked the person's words. A
+ * checked answer without words (the prompts were not kept: a reload) goes as unchecked: only words lift a gate.
+ */
+export function antwortFelder(a: Auftrag, ziel: Mitglied, personZeit: number, worte: PersonWort[]): Pick<Befehl, 'antwort' | 'wortlaut'> {
+  const antwort = antwortAuf(a, ziel, personZeit)
+  if (antwort === null) return {}
+  if (antwort === ANTWORT_UNGEPRUEFT) return { antwort }
+  const wortlaut = wortlautFuer(worte, antwort, personZeit)
+  return wortlaut.length > 0 ? { antwort, wortlaut } : { antwort: ANTWORT_UNGEPRUEFT }
+}
 
 /**
  * `Befehl.antwort` of an answer the panel could not check as the person's word: no worker's `frageSeit` equals it,
@@ -1113,11 +1163,11 @@ export function antwortAuf(a: Auftrag, ziel: Mitglied, personZeit: number): numb
 
 /**
  * Whether an answer reaching a worker is the person's checked answer to exactly the question that is open there
- * now: then its header says it passes on the person's answer, else that the panel could not check it. Nothing
- * waits on it any more; an order without `antwort` is no answer (false).
+ * now, with the person's words: then its header says so and shows the words (they lift the gate, CLAUDE.md §3c),
+ * else that the panel could not check it. Nothing waits on it any more; an order without `antwort` is no answer.
  */
-export function antwortGeprueft(b: Pick<Befehl, 'antwort'>, s: { frageOffen: boolean; frageSeit: number | null }): boolean {
-  return b.antwort !== undefined && b.antwort !== ANTWORT_UNGEPRUEFT && s.frageOffen && s.frageSeit === b.antwort
+export function antwortGeprueft(b: Pick<Befehl, 'antwort' | 'wortlaut'>, s: { frageOffen: boolean; frageSeit: number | null }): boolean {
+  return b.antwort !== undefined && b.antwort !== ANTWORT_UNGEPRUEFT && s.frageOffen && s.frageSeit === b.antwort && (b.wortlaut?.length ?? 0) > 0
 }
 
 /**
@@ -1290,7 +1340,17 @@ export function befehlAus(x: unknown): Befehl | null {
     typeof o.text === 'string' &&
     typeof o.at === 'number' &&
     (o.antwort === undefined || typeof o.antwort === 'number')
-  return ok ? (o as unknown as Befehl) : null
+  if (!ok) return null
+  // the person's words: kept only when every entry is fit, else dropped, and the answer then reads as unchecked
+  const { wortlaut, ...rest } = o
+  const worte =
+    Array.isArray(wortlaut) &&
+    wortlaut.length > 0 &&
+    wortlaut.length <= WORTLAUT_MAX &&
+    wortlaut.every(w => typeof w === 'object' && w !== null && typeof w.at === 'number' && typeof w.text === 'string' && w.text.length <= WORTLAUT_ZEICHEN)
+      ? (wortlaut as PersonWort[])
+      : null
+  return (worte ? { ...rest, wortlaut: worte } : rest) as unknown as Befehl
 }
 
 // ---------- Machine switch (2026-12-15, plan docs/plans/2026-12-15-rechnerwechsel.md) ----------

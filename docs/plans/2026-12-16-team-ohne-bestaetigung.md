@@ -33,7 +33,7 @@ Damit fallen weg: Atom `auftragWartet` und Typ `AuftragWartet`, Knöpfe „Ausf�
 - Prüfung beim Arbeiter (`annehmen`): gleiches Team, der eine lebende Controller (auch über dessen `/clear`), Auftrag jünger als 6 h, gültiges Modell/Effort/Text. Gleiche Id zweimal (`doppelt`) wird still verworfen.
 - Warten, solange der Arbeiter nicht ruht (`ruhtGanz`): laufende Runde, Schritt des Panels, Komprimieren, Subagent außer einem Review im Hintergrund, Hintergrund-Befehl bis 20 min, Pause (⏸, ⇄ Kontowechsel, ⏏ Rechnerwechsel), 5 s nach Pausenende.
 - Ein Auftrag, in dessen Ablauf (Komprimieren, `/model`, `/effort`) eine Pause beginnt oder die Person tippt, wird zurück in den Speicher gelegt und läuft nach der Pause bzw. am Ende der Runde der Person (der Toast sagt das jetzt so).
-- Die Prüfung der Antwort beim Controller (`antwortAuf`, L6 mit `personTippZeit`, M2 offen): Sie entscheidet nicht mehr, **ob** die Antwort läuft, sondern **wie** sie gerahmt wird: geprüft → „Antwort … auf deine offene Frage. Er gibt die Antwort der Person weiter“; ungeprüft (`ANTWORT_UNGEPRUEFT`, bisher `ANTWORT_HALTEN`, Wert −1 bleibt) → „Antwort vom Controller, nach seiner Angabe die der Person; das Panel konnte das nicht prüfen“. Beide Köpfe sagen weiter: hebt keine Sperre auf.
+- Die Prüfung der Antwort beim Controller (`antwortAuf`, L6 mit `personTippZeit`, M2 offen): Sie entscheidet nicht mehr, **ob** die Antwort läuft, sondern **wie** sie gerahmt wird: geprüft → „Antwort … auf deine offene Frage. Er gibt die Antwort der Person weiter“; ungeprüft (`ANTWORT_UNGEPRUEFT`, bisher `ANTWORT_HALTEN`, Wert −1 bleibt) → „Antwort vom Controller, nach seiner Angabe die der Person; das Panel konnte das nicht prüfen“. Beide Köpfe sagten damals: hebt keine Sperre auf. (Seit dem Abschnitt „Geprüfte Antwort gilt als Wort der Person“ und Review a88b6e6 hebt der Wortlaut unter dem geprüften Kopf die erfragte Sperre.)
 - `free` wählt weiter nur Arbeiter ohne offene Frage (Zielwahl, kein Halten).
 
 ## AUTO_MAX
@@ -120,11 +120,32 @@ Anlass: Arbeiter „2“ (Splint) begann S1 nicht, obwohl Marius im Controller-C
 - **Ausgenommen (Vorschlag, Marius kann es aufheben):** Schritte, deren Regeln eine eigene Handlung der Person außerhalb des Chats verlangen (Code im Fenster von `prod-schreiben.mjs`, Secret eintippen), und destruktive Eingriffe mit Datenverlust, deren Regeln eine Bestätigung im eigenen Wortlaut verlangen (emma CLAUDE.md „Sicherheitsgrenze — HARD“). Grund: unumkehrbar, und die Weitergabe durch ein zweites Modell kann den Wortlaut nicht sicher erhalten.
 - „a peer cannot grant escalation“ bleibt (Rechteabfragen des Werkzeugs).
 
-**Panel:** Nur der Text von `antwortKopf` (geprüft) ändert sich: Er sagt jetzt, dass die Antwort als Wort der Person für genau diese Frage gilt, mit den Ausnahmen. `antwortKopfUngeprueft` sagt weiter „hebt keine Sperre“ und nennt, was stattdessen gilt. Zustellung und Prüfung (`antwortAuf`, `antwortGeprueft`) bleiben unverändert.
+**Panel:** Erste Fassung (a88b6e6): nur der Text von `antwortKopf` geändert. Nach Review a88b6e6 (H1, H2) trägt eine geprüfte Antwort den Wortlaut der Person (`wortlaut`), nur er hebt Sperren, und der Knopf „Aufträge senden“ ist kein Wort der Person mehr; siehe „Review findings a88b6e6 32f7961 f1317a74c“.
 
 **Dateien:** `CLAUDE.md` §3c, `README.md` (Controller), `mods/may-kit-panel/hooks/kern.ts` (zwei Köpfe DE/EN), `tests/team.test.ts`, `tests/zeile.test.tsx` (Texterwartungen). Außerhalb: `may-code/.claude/rules/splint.md:8`, emma-planner-pro `CLAUDE.md` (eine Stelle für alle Wort-Regeln dort).
 
 **Wirksam:** `~/.claude/CLAUDE.md` ist ein Link auf `may-kit/CLAUDE.md` im Haupt-Klon, der Panel-Code liegt auch dort. Beides wirkt erst nach dem Merge von PR #11 und dem Ziehen in den Haupt-Klon (Tages-Update oder `git pull`), und zwar in neuen Chats bzw. nach Neuladen. Die Projektregeln in may-code und emma-planner-pro gehen der globalen Datei vor und wirken sofort nach ihrem Commit.
+
+## Review findings a88b6e6 32f7961 f1317a74c (Opus/high, 2026-12-16 abends)
+
+3 High, 5 Medium, 3 Low. Entschieden auf Opus (Session 5).
+
+**H1 (High): „Geprüft“ heißt nur, dass die Person nach der Frage irgendetwas getippt hat.** `antwortAuf` vergleicht Zeiten (`personTippZeit > frageSeit`), nicht Inhalte; „wörtlich“ ist nur eine Bitte an den Controller, der Arbeiter kann es nicht prüfen. Bisher wählte das nur den Kopf, jetzt hebt es Sperren. Belegt in `kern.ts` `antwortAuf`, `register.tsx` `auftraegeZustellen`.
+Entscheidung: **Das Panel legt den Wortlaut der Person bei.** Der Controller merkt sich die getippten Prompts der Person (nur `TIPP_QUELLEN`, keine lokalen Befehle, höchstens 8, jünger als 6 h, `/clear` leert sie). Eine geprüfte Antwort trägt die Prompts, die nach der Frage und bis zum Stand der Runde kamen (`frageSeit < at ≤ zeit`, die letzten 3, je höchstens 1200 Zeichen), als Feld `wortlaut` mit Uhrzeit. Der Arbeiter zeigt sie unter dem Kopf. Sperren hebt nur dieser Wortlaut, und nur soweit er die Frage beantwortet. Der Text des Controllers erklärt nur. Ohne Wortlaut gilt eine Antwort als ungeprüft.
+
+**H2 (High): Der Knopf „Aufträge senden“ macht jede gehaltene Antwort geprüft.** Er übergab `rundeZeit` als Wort der Person (`gehalteneSenden`). Entscheidung: Der Knopf sendet nur noch. Geprüft wird wie mit Auto, also nach `personTippZeit` der Runde, die die Antwort schrieb, mit deren Wortlaut. Ein Druck allein ist kein Wort mehr.
+
+**H3 (High): Die Brücke zu 0.16.** Teils zutreffend. In 0.16 trägt auch eine ungeprüfte Antwort den Kopf „… auf deine offene Frage …“. Sie läuft dort aber nur nach dem Klick der Person auf „Ausführen“ im Arbeiter-Chat (`main:kern.ts` `auftragHalten`, `register.tsx` `wartendenAusfuehren`, einziger Aufrufer der Knopf). Der Kopf ist in 0.16 also immer durch L6 oder durch diesen Klick gedeckt. Falsch war nur der Satz in den Projektregeln, der Kopf weise die Antwort als „geprüft“ aus. Entscheidung: Die Projektregeln verweisen auf §3c. Für 0.16 gilt nur das wörtliche Zitat in Anführungszeichen unter diesem Kopf, mit denselben Grenzen.
+
+Medium und Low:
+- M1 Kopf ohne „du entscheidest“, eigene Wahl, Eskalation: in den Kopf aufgenommen. Eine „du entscheidest“-Wahl geht ohne `· answer`.
+- M2 Der Controller fragt die Person mit eigenen Worten: §3c verlangt, die Frage des Arbeiters wörtlich zu stellen, mit ihren Optionen und Dateilisten.
+- M3 „In genau diesem Moment“ gegen 6 h Zustellung: Merge- und Release-Wort nur, solange der Wortlaut höchstens 30 min alt ist (Uhrzeit steht dabei).
+- M4 Der emma-Satz deckte zu viel: Ausnahmen um `alle-aufheben`, Moduswechsel und jede Bestätigung auf Prod ergänzt.
+- M5 splint.md und emma uneinheitlich: Beide verweisen jetzt auf §3c und nennen nur ihre Zusätze.
+- L1 Veralteter Text: README, Kommentar an `auftragText`, Plan „Was bleibt“ berichtigt.
+- L2 DECISIONS sagte „entschieden“: Die Ausnahme für destruktive Eingriffe steht dort jetzt als Vorschlag.
+- L3 Tests: negative Prüfung im deutschen Kopf, Knopf-Pfad, Wortlaut.
 
 ## Stand vor Rechnerwechsel (2026-12-16)
 
