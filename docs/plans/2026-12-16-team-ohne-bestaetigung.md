@@ -1,0 +1,85 @@
+# Team ohne Bestätigung: Aufträge laufen von selbst (may-kit-panel 0.17.0)
+
+## Anlass
+
+Weisung Marius 16.12., wörtlich: „ich wollte mit dem /team worker/controller ding nur erreichen dass das etwas besser strukturiert ist. jetzt muss ich ständig irgendwas manuell bestätigen indem ich auf ausführen klicke. das ist super nervig und ein Rückschritt. schmeiß das alles raus!!“
+
+Die Weisung ist die Freigabe. Die Struktur Controller/Arbeiter bleibt. Kein `WORKER ORDER` braucht mehr einen Klick, außer bei ausgeschaltetem Auto-Modus beim Controller.
+
+## Was rausgeht
+
+**Arbeiter** (`befehlAbholen`, `auftragHalten`): Bisher hielten diese Fälle einen gültigen Auftrag hinter „Ausführen“/„Verwerfen“ an. Künftig läuft der Auftrag in jedem dieser Fälle von selbst, sobald der Arbeiter ruht:
+
+| Bisher gehalten, weil … | Neu |
+|---|---|
+| die letzte Antwort die Person etwas fragt (`frageOffen`) | läuft; die Frage bleibt im Verlauf stehen |
+| die Person seit Rundenbeginn getippt hat (`personTippBei > rundeBei`) | ihr Prompt startet eine Runde, der Auftrag läuft an deren Ende |
+| die letzte Runde abgebrochen wurde (`abgebrochen`) | läuft |
+| derselbe Text binnen 6 h schon lief (`wiederholt`, Befund 6) | läuft noch einmal |
+| eine Antwort (`· answer`) nicht genau auf die offene Frage passt | läuft; der Kopf sagt dann, dass das Panel die Antwort nicht als Wort der Person prüfen konnte |
+| nach `/clear` (der mitgenommene Auftrag wartete auf die Person) | läuft, sobald der Chat ruht |
+
+Damit fallen weg: Atom `auftragWartet` und Typ `AuftragWartet`, Knöpfe „Ausführen“/„Verwerfen“ (`wartendenAusfuehren`, `wartendenVerwerfen`, `wartendLaeuft`), Erklärung `tippAuftrag`, die Modulvariablen `personTippBei` und `abgebrochen`, `auftragHalten`, `wiederholt`, `textHash` und das Feld `auftrag.hash`, die Texte `auftragWartet`, `auftragWiederholtWartet`, `antwortWartet`, `auftragAusfuehren`, `auftragVerwerfen`, `auftragGeloescht`, `ablehnGrund.person`.
+
+**Controller** (`auftraegeVerteilenJetzt`):
+- Kein Halten mehr, weil die Person in die laufende Runde geschrieben hat (`lage.personBei > lage.rundeBei`). `RundenLage` verliert `personBei` und `rundeBei`.
+- Kein Halten mehr während einer Pause: Mit Auto an gehen die Aufträge in den Speicher; der Arbeiter führt während der Pause ohnehin nichts aus (`ruhtGanz`) und startet 5 s nach ihrem Ende.
+- Kein stilles Verwerfen gehaltener Aufträge durch eine Antwort ohne Auftrag. Gehaltene Aufträge bleiben, bis der Knopf sie sendet oder Auto sie mitnimmt. Ein neuerer Auftrag an **denselben benannten** Arbeiter ersetzt den gehaltenen (das neuere Wort gilt; sonst scheiterte der zweite beim Senden an „hat noch einen offenen Auftrag“). `free`-Aufträge werden angehängt.
+- Knopf „Aufträge senden (n)“ nur noch bei Auto aus. Wird Auto eingeschaltet, während Aufträge gehalten sind, gehen sie sofort raus. Mit Auto an nimmt jedes Antwortende gehaltene Aufträge mit.
+- Die Toasts `antwortOhnePerson`, `antwortNachAuftrag`, `antwortOhneFrage` („wartet dort auf Ausführen“) entfallen: Es wartet nichts mehr, und der Auftragskopf beim Arbeiter trägt die Auskunft.
+
+## Was bleibt
+
+- Prüfung beim Arbeiter (`annehmen`): gleiches Team, der eine lebende Controller (auch über dessen `/clear`), Auftrag jünger als 6 h, gültiges Modell/Effort/Text. Gleiche Id zweimal (`doppelt`) wird still verworfen.
+- Warten, solange der Arbeiter nicht ruht (`ruhtGanz`): laufende Runde, Schritt des Panels, Komprimieren, Subagent außer einem Review im Hintergrund, Hintergrund-Befehl bis 20 min, Pause (⏸, ⇄ Kontowechsel, ⏏ Rechnerwechsel), 5 s nach Pausenende.
+- Ein Auftrag, in dessen Ablauf (Komprimieren, `/model`, `/effort`) eine Pause beginnt oder die Person tippt, wird zurück in den Speicher gelegt und läuft nach der Pause bzw. am Ende der Runde der Person (der Toast sagt das jetzt so).
+- Die Prüfung der Antwort beim Controller (`antwortAuf`, L6 mit `personTippZeit`, M2 offen): Sie entscheidet nicht mehr, **ob** die Antwort läuft, sondern **wie** sie gerahmt wird: geprüft → „Antwort … auf deine offene Frage. Er gibt die Antwort der Person weiter“; ungeprüft (`ANTWORT_UNGEPRUEFT`, bisher `ANTWORT_HALTEN`, Wert −1 bleibt) → „Antwort vom Controller, nach seiner Angabe die der Person; das Panel konnte das nicht prüfen“. Beide Köpfe sagen weiter: hebt keine Sperre auf.
+- `free` wählt weiter nur Arbeiter ohne offene Frage (Zielwahl, kein Halten).
+
+## AUTO_MAX
+
+Bleibt, weil sie eine Endlosschleife verhindert, die ohne Klick sonst nichts mehr stoppt: Controller und Arbeiter können sich gegenseitig anstoßen (Bericht per `SendMessage` startet eine Controller-Runde, die wieder einen Auftrag schreibt). Bisher fing der Halt bei „gleicher Text binnen 6 h“ die Schleife mit gleichem Text; der entfällt. Gleiche aufeinanderfolgende Kettenschritte fangen weiter `autoLetzteWahl` und `autoLetzterReview`.
+
+Neuer Wert **100** (bisher 30), gezählt wie bisher seit dem letzten eigenen Prompt der Person im jeweiligen Chat. Begründung: Zwischen zwei Prompts von Marius verteilt ein Controller erfahrungsgemäß 2–10 Aufträge, ein Nachtlauf über ein ganzes Etappenpaket rund 40 (Umsetzung, Review, Fix je Etappe). Ein Arbeiter macht je Auftrag höchstens 2–3 Kettenschritte (Review, Komprimieren, Wechsel). 100 greift also im Alltag nicht, begrenzt eine Schleife aber auf einige Stunden statt endlos. Beim Erreichen: Toast „Auto pausiert nach 100 Schritten ohne dich. Dein nächster Prompt setzt fort.“, gehaltene Aufträge gehen am Ende der nächsten Antwort raus. Kein Knopf (Auto ist an).
+
+## Risiken
+
+- **Auftrag unterbricht eine offene Frage des Arbeiters.** Der Auftrag wird erst nach Rundenende zugestellt und läuft dann sofort; die Frage bleibt im Verlauf des Arbeiters stehen, unbeantwortet. Gegenmittel in §3c: Der Controller sieht „asks the person“ in der Teamzeile und schickt einem fragenden Arbeiter eine Antwort (`· answer`) oder wartet; `free` wählt fragende Arbeiter nie.
+- **Escape und danach tippen:** Bricht die Person eine Runde des Arbeiters ab, um etwas zu korrigieren, kann ein wartender Auftrag einlaufen, bevor sie fertig getippt hat (Takt 2 s). Ihr Prompt landet dann in der Runde des Auftrags. Abhilfe: ⏸ Pause, oder erneut Escape.
+- **Antwort ohne Prüfung:** Eine `· answer`-Antwort läuft auch ohne Nachweis, dass die Person beim Controller geschrieben hat (in VS Code bis zur M2-Messung immer). Der Kopf sagt das dem Arbeiter; Sperren hebt keine Antwort auf. Das ist keine Sicherheitsgrenze mehr, nur eine ehrliche Rahmung.
+- **Gleicher Auftrag doppelt:** Kommt Befund 6 zurück (ein Antwortende liest alte Blöcke erneut), läuft der Auftrag ein zweites Mal statt zu warten. Die Ursache ist mit `verteiltBis` behoben; AUTO_MAX begrenzt den Rest.
+- **Rechnerwechsel:** Ein Auftrag, der während oder vor einer ⏏-Pause in den Speicher kam, läuft nach der Rückkehr an diesen Rechner, wenn er jünger als 6 h ist. Das galt für Aufträge von vor der Pause schon bisher.
+
+## Dateien
+
+| Datei | Änderung |
+|---|---|
+| `mods/may-kit-panel/hooks/kern.ts` | `auftragHalten` → `antwortGeprueft`; `wiederholt`, `textHash` raus; `antwortAuf` gibt nur die Zahl; `ANTWORT_UNGEPRUEFT`; `auftragText` mit dem dritten Kopf; Texte DE/EN; `teamHilfe` |
+| `mods/may-kit-panel/hooks/register.tsx` | Abholen ohne Halten, Knöpfe und Atom raus, Controller-Verteilung neu (Liste mit Zeiten je Auftrag, Ersetzen je Ziel), Auto-Einschalten sendet Gehaltene, AUTO_MAX 100 |
+| `mods/may-kit-panel/types/index.d.ts` | `AuftragWartet`, Atom `auftragWartet`, `auftrag.hash` raus |
+| `mods/may-kit-panel/tests/team.test.ts`, `zeile.test.tsx` | Halte-Tests auf „läuft von selbst“ umgeschrieben, neue Tests unten |
+| `mods/may-kit-panel/.claude-plugin/plugin.json` | 0.17.0 |
+| `CLAUDE.md` §3c | „The panel carries it out“ und „Answers“ neu, Hinweis zur offenen Frage |
+| `output-styles/marius.md` | keine Stelle beschreibt das Halten: unverändert |
+| `README.md` | Abschnitt Controller und Arbeiter |
+| `TODO.md` | M2 neu einordnen: Es klemmt nichts mehr, offen bleibt nur die Rahmung |
+
+## Tests
+
+- Arbeiter mit offener Frage: Auftrag läuft am Rundenende ohne Knopf; kein Knopf `auftrag-ausfuehren` im Band.
+- Arbeiter, Person hat in die Runde getippt: Auftrag wartet bis zum Ende dieser Runde, läuft dann.
+- Arbeiter nach abgebrochener Runde, nach `/clear`, mit gleichem Text wie zuletzt: läuft.
+- Antwort genau auf die offene Frage: geprüfter Kopf. Antwort auf eine andere Frage, ohne Frage, mit −1: läuft mit ungeprüftem Kopf.
+- Controller, Auto an: Person schreibt in die Runde → Aufträge gehen trotzdem raus. Pause an → Aufträge im Speicher, Arbeiter wartet bis Pausenende.
+- Controller, Auto aus: Antwort ohne Auftrag behält die gehaltenen; neuerer Auftrag an denselben Arbeiter ersetzt; Auto einschalten sendet sie; Knopf nur bei Auto aus.
+- AUTO_MAX: bestehender Test in `hinweis.test.ts` läuft mit dem neuen Wert.
+
+Prüfung: `claude plugin validate mods/may-kit-panel`, `claude plugin test mods/may-kit-panel` mit Claude Code ≥ 2.1.337 (auf diesem Rechner `…\anthropic.claude-code-2.1.347-win32-x64\resources\native-binary\claude.exe`; das `claude` auf dem PATH ist 2.1.304).
+
+## Verifikation am Gerät (nach dem Merge, Panel neu laden)
+
+1. Arbeiter fragt die Person etwas, Controller schickt einen Auftrag: Er läuft ohne Klick, die Frage steht im Verlauf.
+2. Controller mit Auto an, Person tippt in die laufende Runde: Aufträge gehen am Antwortende raus.
+3. Controller mit Auto aus: Knopf „Aufträge senden (n)“, eine Antwort ohne Auftrag lässt ihn stehen; Auto an schickt sie los.
+
+**Model:** Opus xhigh setzt um. Die Zustellung über die Rundengrenzen zweier Chats ändert sich (Nebenläufigkeit, Zustand über Komponenten), und der Controller hat die Etappe so vergeben. Danach Opus-Review.
