@@ -147,7 +147,70 @@ Medium und Low:
 - L2 DECISIONS sagte „entschieden“: Die Ausnahme für destruktive Eingriffe steht dort jetzt als Vorschlag.
 - L3 Tests: negative Prüfung im deutschen Kopf, Knopf-Pfad, Wortlaut.
 
-## Stand vor Rechnerwechsel (2026-12-16)
+## Bedingtes Wort und Entscheidung ohne Frage (Weisung Marius 16.12. abends, nur geplant)
+
+Marius antwortete auf die Frage des Controllers, ob beides geändert werden soll (Merge- oder Release-Wort mit Bedingung ohne 30-Minuten-Grenze; seine Entscheidungen im Controller gelten auch ohne vorherige Frage des Arbeiters; Ausnahmen bleiben), wörtlich: „ja, beides, aber nur planen. nicht umsetzen. das müssen wir morgen machen.“ Umsetzung am 17.12. am Laptop, **vor** dem Merge von PR #11.
+
+### 1. Wort mit Bedingung
+
+- **Regel:** Ein Wort mit Bedingung („merge, sobald 1, 3 und 4 ruhen“) gilt ohne Zeitgrenze, solange die Bedingung nicht eingetreten ist. Ab dem Eintritt gilt die 30-Minuten-Grenze für Merge- und Release-Worte (Review a88b6e6, M3), gezählt ab dem Eintritt.
+- **Eintritt:** Der Arbeiter stellt ihn selbst fest, oder der Controller meldet ihn mit einem gewöhnlichen Auftrag („1, 3 und 4 ruhen jetzt“). Dieser Auftrag braucht keinen Wortlaut der Person, denn die Sperre hob das frühere Wort. Die 30 min zählen ab dem `at` dieses Auftrags bzw. ab der eigenen Feststellung.
+- **Zustellung:** Der Controller schickt das bedingte Wort sofort, als Auftrag mit `· answer`, der die Bedingung nennt, und nicht erst beim Eintritt. So liegt es noch im Fenster des Panels (Punkt 2).
+- **Festhalten:** Der Arbeiter schreibt das Wort mit Wortlaut, Uhrzeit und Bedingung in seine Plandatei (Abschnitt „Offene Worte der Person“), damit es `/compact`, `/clear` und einen Rechnerwechsel übersteht. Ein bedingtes Wort aus Plan- oder Übergabedatei gilt weiter, wenn es dort wörtlich mit Uhrzeit steht.
+- **Erlischt:** wenn die Person es zurücknimmt, wenn die Bedingung nicht mehr eintreten kann, oder 30 min nach dem Eintritt ohne Ausführung. Dann neu fragen.
+- **Panel:** keine eigene Logik. Nur der Kopf nennt die Regel.
+
+### 2. Entscheidung ohne offene Frage
+
+- **Regel:** Was die Person im Controller-Chat für einen Arbeiter entscheidet, ist ihr Wort, auch wenn der Arbeiter nichts gefragt hat. Der Controller gibt es mit `· answer` weiter. Es kommt kein neues Kennzeichen; der Kopf heißt künftig „Wort der Person vom Controller“.
+- **Prüfung beim Controller:** Unter jeden `· answer`-Auftrag setzt das Panel die getippten Prompts der Person, die der schreibende Zug kannte. Das sind die neuesten `WORTLAUT_MAX` (3) aus `personWorte` mit `at ≤ personTippZeit` der Runde, also aus dem Zug oder davor, höchstens 6 h alt (`personWortDazu`). Eine offene Frage des Arbeiters ist dafür keine Bedingung mehr.
+  - `wortlautFuer(worte, bis)` verliert `frageSeit`: die neuesten 3 mit `at ≤ bis`, gekürzt wie bisher.
+  - `antwortFelder` setzt `wortlaut`, sobald welcher da ist. `antwort` bleibt `frageSeit` bei offener Frage, sonst `ANTWORT_UNGEPRUEFT` (−1). Der Wert sagt nur noch, ob beim Controller eine Frage offen war; über die Sperre entscheidet er nicht.
+  - Ohne Wortlaut (Person hat seit 6 h nicht getippt, Neuladen, `/clear`): ungeprüft wie heute.
+- **Arbeiter:** `antwortGeprueft` wird zu „hat Wortlaut“ (`wortlaut` nicht leer); Frage und `frageSeit` sind keine Bedingung mehr. `auftragText` markiert jede Zeile: „nach deiner Frage“, wenn beim Arbeiter eine Frage offen ist und `w.at > frageSeit`; „vor deiner Frage“, wenn eine offen ist und das Wort älter ist; ohne offene Frage ohne Marke.
+- **Knopf „Aufträge senden“:** bleibt kein Wort. Der Wortlaut ist der des schreibenden Zugs (`g.personWorte`, `g.personTippZeit`), wie mit Auto.
+- **Risiko:** Unter den drei Prompts steht oft Fremdes („wie ist der Stand?“). Gegenmittel: Nur der Wortlaut zählt, und nur soweit er genau diesen Auftrag deckt; der Text des Controllers erklärt nur. Das sagt der Kopf. Eine ältere Entscheidung, die aus dem Fenster gefallen ist (mehr als 3 Prompts oder älter als 6 h), hebt keine Sperre. Dann wird neu gefragt; ein bedingtes Wort liegt nach Punkt 1 dann schon beim Arbeiter.
+- **Risiko aus cc1d879, H1** (Antwort auf eine Frage, die der Arbeiter in seinem Chat schon geklärt hat): Der Arbeiter sieht Wortlaut und Uhrzeit und entscheidet selbst.
+
+### 3. Ausnahmen bleiben
+
+Keine Sperre heben weiterhin: destruktive Eingriffe mit Datenverlust, jede Bestätigung für Prod-Daten (auch die schriftliche vor dem Fenster von `prod-schreiben.mjs` und der Code darin), Secret-Werte, `sperren.mjs alle-aufheben`, der Moduswechsel, eine Eskalation, die eigene Wahl des Controllers und „du entscheidest“.
+
+### Texte
+
+- **may-kit `CLAUDE.md` §3c:** „Answers“ wird zu „Answers and decisions“, „A checked answer is the person's word“ zu „The person's words are their word“. Kernsätze: „When the person decides something for a worker here, with or without a question of the worker, pass it on with `· answer`.“ und „A word with a condition holds without a time limit until the condition is met; from then on the 30 min for a merge or release word count. The controller passes such a word on at once; the onset may come as an ordinary order. The worker records the word with its wording, time and condition in its plan file.“ Die Ausnahmen bleiben wörtlich.
+- **Kopf `antwortKopf` DE/EN:** „Wort der Person vom Controller …“ bzw. „The person's word from the controller …“. Er sagt: Wortlaut übernommen vom Panel, ob eine Frage offen war, Marken vor/nach, Bedingung ohne Zeitgrenze bis zum Eintritt und 30 min ab Eintritt, die Ausnahmen. `antwortKopfUngeprueft` bleibt.
+- **may-code `.claude/rules/splint.md:8`, emma `CLAUDE.md` „Autonome Arbeitsregeln“:** „Antwort“ wird zu „Wort (Antwort oder Entscheidung)“, die 30-Minuten-Regel um die Bedingung ergänzt. Sonst verweisen beide auf §3c wie bisher. Dazu der emma-Eintrag in `DECISIONS.md` und `README.md` (Controller).
+
+### Tests
+
+- `team.test.ts`: `wortlautFuer` ohne Frage (die neuesten 3 bis `bis`); `antwortFelder` ohne offene Frage trägt Wortlaut mit `antwort: −1`; `antwortGeprueft` hängt nur am Wortlaut; `auftragText` markiert vor/nach der Frage und ohne Frage gar nicht; ohne Wortlaut ungeprüfter Kopf; der Kopf nennt die Bedingung und die 30 min ab Eintritt.
+- `zeile.test.tsx`: „controller: an answer to a worker without an open question goes out unchecked (H1)“ trägt jetzt den Wortlaut „Tell 1: yes.“; „worker without an open question …“ zeigt den Kopf „The person's word …“ mit Wortlaut ohne Marke; der M1-Test trägt „Status?“ mit der Marke „vor deiner Frage“ und „And one more thing“ mit „nach deiner Frage“; der Knopf-Test bleibt.
+- Prüfung: `claude plugin test` und `claude plugin validate` mit der Claude-Binary ab 2.1.347 (am Laptop die der VS-Code-Erweiterung).
+
+### Verifikation am Gerät (zusätzlich zu oben)
+
+4. Entscheidung ohne Frage: Marius schreibt im Controller „5: merge PR #… sobald …“. Der Arbeiter bekommt den Kopf „Wort der Person …“ mit diesem Wortlaut und hält das Wort in seiner Plandatei fest.
+
+### Reihenfolge und Modell
+
+1. Panel (`kern.ts`, `register.tsx` nur falls nötig, `types/index.d.ts`) und Tests.
+2. Regeltexte: may-kit §3c und README, may-code `splint.md:8`, emma `CLAUDE.md` und `DECISIONS.md`.
+3. Opus-Review zusammen mit `f5d9025`, `a929377` und `1fa4d6e26`, die noch ungeprüft sind.
+4. Danach erst Merge von PR #11, nach dem Signal des Controllers.
+
+Modell: Opus high setzt um, denn es ist neue Sicherheitslogik (globale CLAUDE.md §3).
+
+## Stand vor Rechnerwechsel (2026-12-16 abends, Session 5)
+
+- **Erledigt auf dem Branch** (alles gepusht): M2 geschlossen (`0ea6c8c`), „geprüfte Antwort = Wort der Person“ (`a88b6e6`), Review-Fixes mit Wortlaut der Person und Knopf ohne Wort (`f5d9025`). Tests 271/271, `validate` grün (Claude Code 2.1.348). Außerhalb: may-code `32f7961`, `a929377` (splint.md:8); emma `f1317a74c`, `1fa4d6e26` (CLAUDE.md „Autonome Arbeitsregeln“, DECISIONS.md).
+- **PR #11** (`team-ohne-bestaetigung` → `main`) ist offen und **ungemergt**. Merge erst, wenn der Abschnitt oben umgesetzt und geprüft ist **und** der Controller meldet, dass die Arbeiter „1“, „3“ und „4“ ruhen. Das ist Marius' bedingtes Wort über den Controller. Nie `--admin`.
+- **Ungeprüft:** `f5d9025`, `a929377`, `1fa4d6e26`. Die REVIEW RECOMMENDATION dazu wird mit der Umsetzung des Abschnitts oben gebündelt.
+- **Offen bei Marius:** Ob die Ausnahmen so bleiben, ist mit „Ausnahmen bleiben“ beantwortet. Die Liste steht oben in Punkt 3.
+- **Nächster Schritt:** Am Laptop den Abschnitt „Bedingtes Wort und Entscheidung ohne Frage“ umsetzen, in einem Worktree des Branches (nie im Haupt-Klon von may-kit, dort lädt das Panel). Ein alter Worktree `C:\Users\avatis\Documents\GitHub\may-kit-ohne-klick` liegt dort vielleicht noch auf einem älteren Stand: erst `git fetch` und `git status -sb`, dann `git pull --ff-only` im Worktree.
+- **Fallen:** Tests nur mit Claude-Binary ab 2.1.347. In may-code pusht der db-guard-Hook nur mit `git -C <pfad> push origin main`, ohne `cd`. In emma-planner-pro nur `git commit --only`.
+
+## Stand vor Rechnerwechsel (2026-12-16, Session 3, überholt)
 
 - Erledigt: Umsetzung (2e9cabb, 0.17.0) und Review-Fixes (d595304) auf Branch `team-ohne-bestaetigung`, gepusht. `claude plugin test mods/may-kit-panel` 269/269 grün, `claude plugin validate` grün (133 TS-Warnungen in Testdateien, main 135).
 - Kein PR, kein Merge: beides nur auf ausdrückliches Wort von Marius. Erst nach dem Merge laden die Chats 0.17.0, danach die drei Punkte unter „Verifikation am Gerät“.
