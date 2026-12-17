@@ -188,6 +188,19 @@ test('after the review ran, a compact hint makes compact due with review ticked'
   }
 })
 
+// 2026-12-17: the review's own turn ended with a new recommendation for its fixes; it kept review due and held the Compact button back.
+test('a recommendation at the end of a running review is ignored, the row goes on to compact', async () => {
+  const laeuft = { phase: 'review-laeuft' as const, reviewBefehl: 'Start review: commits 3f2a1b9', compactBefehl: null, reviewErledigt: false }
+  for (const [review, compact] of [[REVIEW, COMPACT], [REVIEW_DE, COMPACT_DE]]) {
+    const h = nachAntwort(laeuft, `${compact}\n\n${review}`)
+    expect(h?.phase).toBe('compact')
+    expect(h?.reviewErledigt).toBe(true)
+    expect(h?.compactBefehl).toBe(compactAus(compact))
+  }
+  // without a running review the same recommendation still counts
+  expect(nachAntwort(null, REVIEW)?.phase).toBe('review')
+})
+
 test('the result table of a running review ticks it off, even without a compact hint', async () => {
   const laeuft = { phase: 'review-laeuft' as const, reviewBefehl: 'Start review: commits 3f2a1b9', compactBefehl: null, reviewErledigt: false }
   for (const tabelle of ['| Finding | Result |\n|---|---|\n| 1 | fixed |', '| Befund | Ergebnis |\n|---|---|\n| 1 | behoben |']) {

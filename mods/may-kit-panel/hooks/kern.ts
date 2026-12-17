@@ -627,14 +627,18 @@ export const meldetReview = (antwort: string) => /\|\s*(?:Finding|Befund)\s*\|\s
  * own answer does.
  */
 export function nachAntwort(alt: Hinweis | null, antwort: string, agentenLaufen = false, sprache: Sprache = 'en'): Hinweis | null {
-  const review = reviewAus(antwort, sprache)
+  const laeuft = alt?.phase === 'review-laeuft'
+  // 2026-12-17: a recommendation at the end of a review's own turn (for the fixes it just made) is
+  // ignored: no review button, no review by auto mode, the row goes on to the compaction. It would
+  // keep review due, and that holds the Compact button back; a second look at the fixes is the
+  // person's call, by their own "Start review".
+  const review = laeuft ? null : reviewAus(antwort, sprache)
   const compact = compactAus(antwort)
   // A review recommendation always comes first, even if the same answer also offers /compact.
   if (review) {
     const h: Hinweis = { phase: 'review', reviewBefehl: review, compactBefehl: compact, reviewErledigt: false }
     return reviewInfo(antwort)?.parallel ? { ...h, parallel: true } : h
   }
-  const laeuft = alt?.phase === 'review-laeuft'
   if (compact || (laeuft && meldetReview(antwort))) {
     if (alt?.phase === 'review') return { ...alt, compactBefehl: compact ?? alt.compactBefehl }
     const erledigt = laeuft || alt?.reviewErledigt === true
