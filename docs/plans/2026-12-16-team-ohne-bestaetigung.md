@@ -278,6 +278,16 @@ Befundliste des Reviews:
 - **L3:** Texte: „ohne Davor selbst nennen“ nur im Zweig `keine`; DECISIONS.md ohne „oder eine Zeile vor der Frage“; §3c „exactly one turn … ended with an answer“ mehrdeutig.
 - **L4:** Tests fehlen für Tippen in eine laufende Runde, Verdichtungsausschluss, `/rewind`, Über-Kennzeichnung von Code.
 
+## Review findings f4e135b ecf721ff2 (Opus/high, 2026-12-17, viertes Review)
+
+1 High, 4 Medium, 5 Low. Entschieden auf Opus (Arbeiter „2“). **Abweichung vom Plan:** Die Kennzeichnung per Liste (Reviews 6d9e68d M1, e6c8479 M3, abd57cf M3/L1) ist ersetzt.
+
+- **H1 (High): `MARKEN` backtrackt katastrophal** (`[unsichtbar]*` nach jedem Zeichen plus `LUECKE+`, gemessen n=15 → 76 s). **M1: Die Liste bleibt umgehbar** (`>>`, Vollbreite, Kyrillisch, Folgezeilen, U+2011 …). Entscheidung: **Kennung statt Liste.** Das Panel des Arbeiters zieht beim Einreichen eine Kennung (`wortKennung`, 48 Bit aus `crypto`); der Wortlaut steht nur zwischen `⟦W-…⟧ Wortlaut …` und `⟦W-…⟧ Ende …`, der Kopf nennt sie. Der Controller schrieb seinen Text, bevor es die Kennung gab, und kann sie nicht kennen. Sein Text kommt unverändert an; `entschaerft`, `MARKEN`, `ZITAT` und `vomController` sind entfernt. Das „Davor“ bleibt eine Zeile ohne Anführungszeichen und Klammern (`vorherZeile`).
+- **M2: Ein Host, der einen in der Runde getippten Prompt erst nach `turn.complete` übergibt,** umgeht den H1-Fix aus abd57cf. Entscheidung: Innerhalb von `VORHER_RUHE_MS` (1,5 s) nach dem Rundenende kein Kontext (`vorherFuerPrompt`). Gerätetest: Prompt in eine laufende Runde tippen.
+- **M3: Rewind per Doppel-Esc feuert keinen Prompt.** Entscheidung: Das Panel merkt sich die Länge des Gesprächs nach jedem Rundenende und nach der eigenen Verdichtung; ist es beim Prompt kürzer oder die Länge unbekannt, kein Kontext. `/rewind` und `/resume` setzen weiter `[null]`.
+- **M4: Kein Test für `verdichtung`.** Verworfen: schließt in beiden Reihenfolgen (Review bestätigt), der Prüfstand bildet die Verdichtungsrunde nicht ab.
+- **L1** (NEL am Anfang) und **L5** (zwei Listen-Schichten): mit der Kennung entfallen. **L2:** `vorherZeile` ersetzt weitere Anführungszeichen und Klammern (＂ 〝〞〟 ‚‘’‛ 「」『』﹁–﹄ ［］【】〔〕〖〗 ⟦⟧). **L3:** §3c, README und DECISIONS.md nennen Rewind allgemein, „gleich nach dem Rundenende“, den Grund „Auftrag lag beim Arbeiter“ und die Kennung. **L4:** Tests für Kennung, Ruhefenster, Rewind durch Kürzen, unveränderten Text; die Verdrahtungstests warten 1,6 s echte Zeit, bevor die Person tippt.
+
 ## Stand vor Rechnerwechsel (2026-12-16 abends, Session 5)
 
 - **Erledigt auf dem Branch** (alles gepusht): M2 geschlossen (`0ea6c8c`), „geprüfte Antwort = Wort der Person“ (`a88b6e6`), Review-Fixes mit Wortlaut der Person und Knopf ohne Wort (`f5d9025`). Tests 271/271, `validate` grün (Claude Code 2.1.348). Außerhalb: may-code `32f7961`, `a929377` (splint.md:8); emma `f1317a74c`, `1fa4d6e26` (CLAUDE.md „Autonome Arbeitsregeln“, DECISIONS.md).

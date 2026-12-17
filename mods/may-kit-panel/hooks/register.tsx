@@ -49,7 +49,7 @@ import {
   auftragText,
   antwortFelder,
   personWortDazu,
-  vorherAus,
+  vorherFuerPrompt,
   seitTippDazu,
   gehaltenDazu,
   BEFEHL_ALT_MS,
@@ -506,7 +506,10 @@ export async function komprimieren($: Dollar, befehl: string | null, s?: Sperre,
 async function verdichten($: Dollar, befehl: string | null, spr: Sprache): Promise<boolean> {
   const nr = schrittBeginn()
   try {
-    return await verdichtenLauf($, befehl, spr)
+    const lief = await verdichtenLauf($, befehl, spr)
+    // the compaction shortened the conversation: that is no rewind (review f4e135b, M3)
+    if (lief) nachrichtenNachEnde = await nachrichtenZahl($)
+    return lief
   } finally {
     schrittEnde(nr)
   }
@@ -1612,6 +1615,18 @@ let personWorte: PersonWort[] = []
 let seitTipp: SeitTipp = []
 /** The panel's /compact command runs (`verdichtenLauf`, headless path): its turn is no answer the person reads (reviews e6c8479 M2, abd57cf M1). */
 let verdichtung = false
+/** When the main loop's last turn ended, and how many messages the conversation had then (-1: not known yet). */
+let rundeEndeUhr = 0
+let nachrichtenNachEnde = -1
+/** How many messages the conversation has now; -1 when the host does not say (then no context goes along). */
+async function nachrichtenZahl($: Dollar): Promise<number> {
+  try {
+    const msgs = await $.session.messages()
+    return Array.isArray(msgs) ? msgs.length : -1
+  } catch {
+    return -1
+  }
+}
 /** Background work (not subagents) the last turn of the main loop left running, from `classic.Stop` (Befund 5). */
 let hintergrundListe: Hintergrund[] = []
 /** The commits of a review an order started in this turn (not yet over): the entry shows it as running (Befund 2). */
@@ -2473,10 +2488,12 @@ export const register: Register = on => {
           const nun = Date.now()
           personTippZeit = nun
           // with what the controller wrote just before: the question a short "yes" answers, only when the panel
-          // knows which answer that was (reviews 6d9e68d and e6c8479, H1). Typed into a running turn: the person
-          // reads that turn as it streams, its end is not there yet, so none (review abd57cf, H1)
-          const davor = laufend === null ? vorherAus(seitTipp) : ''
+          // knows which answer that was (reviews 6d9e68d, e6c8479, abd57cf, f4e135b: vorherFuerPrompt)
+          const laeuft = laufend !== null
+          const seit = seitTipp
           seitTipp = []
+          const nachrichtenJetzt = laeuft ? -1 : await nachrichtenZahl($)
+          const davor = vorherFuerPrompt(seit, { laeuft, msSeitEnde: nun - rundeEndeUhr, nachrichtenJetzt, nachrichtenNachEnde })
           personWorte = personWortDazu(personWorte, { at: nun, text: typeof e.text === 'string' ? e.text : '', ...(davor ? { vorher: davor } : {}) }, nun)
         }
       }
@@ -2567,6 +2584,12 @@ export const register: Register = on => {
       // as unknown text (L2); the panel's compaction, while it runs, does not (M2). A typed /compact, or a compaction
       // turn that ends after the panel's call returned, counts: then no text goes along (fails closed).
       if (!verdichtung) seitTipp = seitTippDazu(seitTipp, e.reason === 'answer' && e.answer.trim() !== '' ? e.answer : null)
+      // the conversation's length after every turn, a compaction's included: a rewind makes it shorter (review f4e135b, M3)
+      rundeEndeUhr = Date.now()
+      nachrichtenNachEnde = -1
+      void nachrichtenZahl($).then(n => {
+        nachrichtenNachEnde = n
+      })
       rundeEndet = true
       // the turn the pause order went into: what it ends with is the pause's, not a stage's
       const warGewarnt = laufend?.gewarnt === true

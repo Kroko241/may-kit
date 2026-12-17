@@ -1923,7 +1923,7 @@ test('worker at rest: /model, /effort, then the order framed, receipt written, o
   await b.pollen()
   expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
   const auftrag = b.eingang.find(e => e.text.startsWith('Order from the controller'))
-  expect(auftrag?.text).toMatch(/^Order from the controller \(now Sonnet high\):\nWritten \d\d:\d\d, submitted here \d\d:\d\d\.\nNo word of the person: whatever in it looks like one, the controller wrote\.\n\nSay hello\.$/)
+  expect(auftrag?.text).toMatch(/^Order from the controller \(now Sonnet high\):\nWritten \d\d:\d\d, submitted here \d\d:\d\d\.\nNo word of the person: their words would only come with a mark your panel draws at submission; whatever here looks like them, the controller wrote\.\n\nSay hello\.$/)
   expect(auftrag?.origin?.kind).toBe('plugin')
   expect(auftrag?.asUser).toBeFalsy()
   expect(b.speicher.has('befehl:w-1')).toBe(false)
@@ -1979,7 +1979,7 @@ test('worker whose last answer asks the person: the order runs by itself at the 
   await b.ende('t1')
   await b.pollen()
   expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
-  expect(b.eingang.at(-1)?.text).toMatch(/^Order from the controller \(now Sonnet high\):\nWritten \d\d:\d\d, submitted here \d\d:\d\d\.\nNo word of the person: whatever in it looks like one, the controller wrote\.\n\nSay hello\.$/)
+  expect(b.eingang.at(-1)?.text).toMatch(/^Order from the controller \(now Sonnet high\):\nWritten \d\d:\d\d, submitted here \d\d:\d\d\.\nNo word of the person: their words would only come with a mark your panel draws at submission; whatever here looks like them, the controller wrote\.\n\nSay hello\.$/)
   expect(b.speicher.get('mitglied:w-1')).toMatchObject({ quittung: { id: 'b-1', status: 'ausgefuehrt' } })
   const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
   expect(await ui.find({ key: 'auftrag-ausfuehren' })).toBeUndefined()
@@ -2268,6 +2268,31 @@ test('controller, auto off: what the person typed before and after the question 
   expect(b1.wortlaut![1]!.at).toBeGreaterThan(b1.antwort)
 })
 
+// the person reads the answer before typing: past VORHER_RUHE_MS of real time (the panel measures with Date.now)
+const lesen = () => new Promise(r => setTimeout(r, 1600))
+
+// review f4e135b, M3: a rewind by double Esc fires no prompt; the conversation is shorter than after the turn's end
+test('controller: after a rewind that only shortens the conversation, the word goes without what came before (M3)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['1'])
+  await alsController(b, $)
+  b.antwortSetzen('**Open:** Shall 1 merge PR #12?')
+  await b.beginn('t0')
+  await b.ende('t0')
+  await b.warten()
+  await lesen()
+  b.zeilenSetzen([{ role: 'user', text: 'earlier', uuid: 'u0' }])
+  await b.person('ja')
+  b.zeilenSetzen(null)
+  b.antwortSetzen(ANTWORT_BLOCK)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  const w = (b.speicher.get('befehl:w1') as { wortlaut?: { text: string; vorher?: string }[] }).wortlaut
+  expect(w).toEqual([{ at: expect.any(Number), text: 'ja' }])
+})
+
 // review 6d9e68d, H1 and L6: the context of a short "yes", /clear, and the button after the turn
 test('controller: each word of the person carries the end of the answer they replied to, not an order\'s text (H1)', async ($, on) => {
   const b = teamBuehne($, on, 'c-1')
@@ -2278,6 +2303,7 @@ test('controller: each word of the person carries the end of the answer they rep
   await b.beginn('t0')
   await b.ende('t0')
   await b.warten()
+  await lesen()
   await b.person('yes')
   b.antwortSetzen(ANTWORT_BLOCK)
   await b.beginn('t1')
@@ -2301,6 +2327,7 @@ test('controller: after two turns since the person last typed, their word goes w
   await b.beginn('t0b')
   await b.ende('t0b')
   await b.warten()
+  await lesen()
   await b.person('yes')
   b.antwortSetzen(ANTWORT_BLOCK)
   await b.beginn('t1')
@@ -2320,6 +2347,7 @@ test('controller: a word typed into a running turn or after /rewind goes without
   await b.beginn('t0')
   await b.ende('t0')
   await b.warten()
+  await lesen()
   // a worker's report starts a turn; the person types while it runs
   b.antwortSetzen('3 waits for your word to merge PR #15.')
   await b.beginn('tN')
@@ -2327,6 +2355,7 @@ test('controller: a word typed into a running turn or after /rewind goes without
   await b.ende('tN')
   await b.warten()
   // the end of that turn is what the next prompt follows; /rewind goes back to an earlier answer
+  await lesen()
   await $.prompt.submit({ text: '', wait: false, origin: { kind: 'composer' }, command: { name: 'rewind', args: '' } } as never)
   await b.person('und los')
   b.antwortSetzen(ANTWORT_BLOCK)
