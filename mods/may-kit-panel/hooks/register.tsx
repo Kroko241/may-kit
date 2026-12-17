@@ -1948,11 +1948,14 @@ async function auftraegeVerteilenJetzt($: Dollar, schluss: string, antwort: bool
     }
     return
   }
-  const sofort = (await read($, auto).catch(() => false)) && !pauseAn && !(lage.personBei > lage.rundeBei)
+  // what the person typed into the running turn does not hold the orders back (hotfix 0.16.1); the only word of theirs an
+  // answer order may then count is the turn's start, as with the button (review 0f419fb, M1)
+  const sofort = (await read($, auto).catch(() => false)) && !pauseAn
+  const eingespeist = lage.personBei > lage.rundeBei
   if (sofort && autoFolge + liste.length <= AUTO_MAX) {
     autoFolge += liste.length
     gehalten = []
-    await auftraegeZustellen($, liste, spr, { zeit: lage.personTippZeit, knopf: false })
+    await auftraegeZustellen($, liste, spr, { zeit: eingespeist ? lage.rundeZeit : lage.personTippZeit, knopf: false })
     return
   }
   if (sofort) $.ui.toast(t.autoPause.grenze(AUTO_MAX))
