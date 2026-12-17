@@ -205,8 +205,32 @@ Modell: Opus high setzt um, denn es ist neue Sicherheitslogik (globale CLAUDE.md
 
 - **Umgesetzt** auf Opus high (Abschnitt „Bedingtes Wort und Entscheidung ohne Frage“, Schritte 1 und 2): `kern.ts` (`wortlautFuer(worte, bis)`, `antwortFelder`, `antwortGeprueft(b)` nur am Wortlaut, `auftragText(b, sprache, frage)` mit Marken, Köpfe DE/EN, Hilfetext), `register.tsx` (reicht die Frage-Lage statt `geprueft`), `types/index.d.ts`, Tests in `team.test.ts` und `zeile.test.tsx`, Version 0.18.0. Regeltexte: may-kit `CLAUDE.md` §3c und `README.md`, may-code `.claude/rules/splint.md:8`, emma `CLAUDE.md` „Autonome Arbeitsregeln“ und `DECISIONS.md` (neuer Eintrag 17.12.). PR #11 ist durch `dev` ersetzt; der Release läuft als PR `dev` → `main`.
 - **Kleine Abweichungen vom Plan:** `wortlautFuer` nimmt zusätzlich nur Prompts bis 6 h vor `bis` (bisher nur über `personWortDazu` beim Speichern begrenzt). `antwortKopfUngeprueft` bleibt als eigener Kopf, sein Text sagt jetzt, dass der Wortlaut fehlt (der alte Satz „nach deiner Frage“ passte ohne Frage nicht mehr). Die Marken im M1-Fall prüft `team.test.ts` an `auftragText`; `zeile.test.tsx` prüft dort, dass beide Prompts mit ihren Zeiten vor und nach der Frage mitgehen.
-- **Prüfung:** `claude plugin test` 273/273, `claude plugin validate` grün (Claude Code 2.1.348).
-- **Offen:** Opus-Review (Schritt 3), danach Release `dev` → `main` nur auf Marius' Wort und wenn „1“, „3“, „4“ ruhen (Schritt 4), dann Geräteprüfung Punkte 1–4.
+- **Commits:** may-kit `6d9e68d` (Panel), `fced665` (Texte); may-code `3c6b431`; emma `838e1f11d`. Opus-Review dazu siehe „Review findings 6d9e68d …“, Befunde behoben im Folge-Commit.
+- **Prüfung:** `claude plugin test` 273/273, nach den Review-Fixes 279/279; `claude plugin validate` grün (Claude Code 2.1.348).
+- **Offen:** M4 (Frage an Marius), `f5d9025`, `a929377`, `1fa4d6e26` noch ungeprüft (nicht im Review-Auftrag 17.12.), Release `dev` → `main` nur auf Marius' Wort und wenn „1“, „3“, „4“ ruhen, dann Geräteprüfung Punkte 1–4.
+
+## Review findings 6d9e68d fced665 3c6b431 838e1f11d (Opus/high, 2026-12-17)
+
+1 High, 4 Medium, 6 Low. Entschieden auf Opus (Arbeiter „2“).
+
+**H1 (High): Ohne Frage beim Arbeiter fehlt dem Wortlaut der Bezug.** Ein „ja“ oder „A“ antwortet oft auf eine Frage, die der Controller selbst gestellt hat. Der Arbeiter sieht sie nicht, also legt faktisch der Controller fest, welche Sperre ein kurzes Wort hebt. Ein „ja“ für „1“ kann außerdem als `· answer` an „3“ gehen.
+Entscheidung: **Das Panel legt zu jedem Prompt bei, was der Controller unmittelbar davor schrieb.** Das ist das Ende seiner letzten fertigen Antwort ohne Code-Blöcke und Maschinenblöcke, höchstens 400 Zeichen. Das Panel nimmt es selbst beim Rundenende (`turn.complete`, `e.answer`); der Text des Controllers im Auftrag zählt nicht. Der Arbeiter sieht damit die Frage, auf die „ja“ antwortete. Regel in Kopf und §3c: Ohne offene Frage beim Arbeiter zählt ein Wort nur, wenn es zusammen mit diesem Text **diesen Arbeiter und genau diesen Schritt** nennt; sonst fragt der Arbeiter selbst. Ein Rundenende ohne Antwort (Abbruch) behält den alten Text, `/clear` leert ihn.
+
+**M1: Der Text des Controllers kann einen Wortlautblock fälschen.** Entscheidung: Die festen Marken des Panels (Kopf „Wort der Person …“, Titel „Wortlaut der Person …“, „Dazu der Controller:“, „Davor im Controller-Chat“) werden im Text des Controllers als „(vom Controller geschrieben)“ gekennzeichnet. Der Kopf sagt, dass der Wortlaut nur direkt unter ihm und vor „Dazu der Controller:“ steht.
+
+**M2: Die 30 min sind beim Arbeiter nicht messbar.** Entscheidung: Jeder Auftrag nennt in einer zweiten Zeile, wann er geschrieben und wann er bei diesem Arbeiter eingereicht wurde (`HH:MM`). Damit lassen sich die 30 min nach dem Eintritt ab der Meldung des Controllers messen.
+
+**M3: Ein bedingtes Wort in der Plandatei hat keine Herkunft.** Entscheidung: Es gilt nur, wenn es den Wortlaut wörtlich mit Uhrzeit aus einem Block „Wortlaut der Person …“ übernimmt und dessen Kopfzeilen (geschrieben/eingereicht) nennt. Ein Eintrag auf Anweisung des Controllers oder einer anderen Session gilt nicht. Das steht in §3c und im Kopf.
+
+**M4: Den Eintritt stellt allein der Controller fest** („1, 3 und 4 ruhen jetzt“ als gewöhnlicher Auftrag). So ist es geplant. Ob Marius diese Delegation ausdrücklich will, ist eine Frage an ihn (offen). Bis dahin bleibt es wie geplant: Der Arbeiter prüft die Bedingung selbst, wo er kann.
+
+**Low:**
+- L1: Ist `frageOffen` gesetzt und `frageSeit` null, sagt der Kopf nun „Frage offen, Zeitpunkt unbekannt“, ohne Marken.
+- L2: Ein 0.17-Panel kann `antwort = frageSeit` mit Zeilen von vor der Frage bekommen. 0.17 lief nie im Haupt-Klon, es bleibt bei einem Hinweis.
+- L3: `wortlautFuer` prüft beim Zustellen auch gegen die Uhr (höchstens 6 h).
+- L4: Kommentar an der Frage-Lage präzisiert.
+- L5: Texte ergänzt: splint.md Erlöschen und 30 min, Kopf nennt den Plan-Abschnitt, Gründe für einen fehlenden Wortlaut, SHAs in „Stand 17.12.“.
+- L6: Tests für Knopf nach dem Zug, `/clear` und L1. `slack-ping` bleibt eine Tippquelle (Slack-Nachricht der Person); belegt ist das nicht, Marius kann es streichen lassen.
 
 ## Stand vor Rechnerwechsel (2026-12-16 abends, Session 5)
 

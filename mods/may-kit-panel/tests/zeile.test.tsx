@@ -1923,7 +1923,7 @@ test('worker at rest: /model, /effort, then the order framed, receipt written, o
   await b.pollen()
   expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
   const auftrag = b.eingang.find(e => e.text.startsWith('Order from the controller'))
-  expect(auftrag?.text).toBe('Order from the controller (now Sonnet high):\n\nSay hello.')
+  expect(auftrag?.text).toMatch(/^Order from the controller \(now Sonnet high\):\nWritten \d\d:\d\d, submitted here \d\d:\d\d\.\n\nSay hello\.$/)
   expect(auftrag?.origin?.kind).toBe('plugin')
   expect(auftrag?.asUser).toBeFalsy()
   expect(b.speicher.has('befehl:w-1')).toBe(false)
@@ -1979,7 +1979,7 @@ test('worker whose last answer asks the person: the order runs by itself at the 
   await b.ende('t1')
   await b.pollen()
   expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
-  expect(b.eingang.at(-1)?.text).toBe('Order from the controller (now Sonnet high):\n\nSay hello.')
+  expect(b.eingang.at(-1)?.text).toMatch(/^Order from the controller \(now Sonnet high\):\nWritten \d\d:\d\d, submitted here \d\d:\d\d\.\n\nSay hello\.$/)
   expect(b.speicher.get('mitglied:w-1')).toMatchObject({ quittung: { id: 'b-1', status: 'ausgefuehrt' } })
   const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
   expect(await ui.find({ key: 'auftrag-ausfuehren' })).toBeUndefined()
@@ -2266,6 +2266,65 @@ test('controller, auto off: what the person typed before and after the question 
   expect(b1.wortlaut?.map(w => w.text)).toEqual(['Status?', 'And one more thing'])
   expect(b1.wortlaut![0]!.at).toBeLessThan(b1.antwort)
   expect(b1.wortlaut![1]!.at).toBeGreaterThan(b1.antwort)
+})
+
+// review 6d9e68d, H1 and L6: the context of a short "yes", /clear, and the button after the turn
+test('controller: each word of the person carries the end of the answer they replied to, not an order\'s text (H1)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['1'])
+  await alsController(b, $)
+  b.antwortSetzen(['**Done:** part one.', '**Open:** Shall 1 start part two?', '', '**Compact now:** done.', '```', '/compact x', '```'].join('\n'))
+  await b.beginn('t0')
+  await b.ende('t0')
+  await b.warten()
+  await b.person('yes')
+  b.antwortSetzen(ANTWORT_BLOCK)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  const w = (b.speicher.get('befehl:w1') as { wortlaut?: { text: string; vorher?: string }[] }).wortlaut
+  expect(w).toEqual([{ at: expect.any(Number), text: 'yes', vorher: '**Done:** part one.\n**Open:** Shall 1 start part two?' }])
+})
+
+test('controller /clear: the person\'s words before it go with no answer after it (L6)', async ($, on) => {
+  let sid = 'c-1'
+  const b = teamBuehne($, on, () => sid)
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }) as never)
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['1'])
+  await alsController(b, $)
+  await b.person('Tell 1: yes.')
+  await $.session.end({ reason: 'clear', sessionId: 'c-1', resume: {} } as never)
+  sid = 'c-2'
+  await b.pollen()
+  b.antwortSetzen(ANTWORT_BLOCK)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  const b1 = b.speicher.get('befehl:w1') as { antwort?: number; wortlaut?: unknown }
+  expect(b1.antwort).toBe(-1)
+  expect(b1.wortlaut).toBeUndefined()
+})
+
+test('controller, auto off: what the person types after the turn that wrote the answer does not go with it at the press (L6)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  arbeiterSetzen(b, ['1'])
+  await alsController(b, $)
+  await b.person('Tell 1: yes.')
+  wartenMs(3)
+  b.antwortSetzen(ANTWORT_BLOCK)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  wartenMs(3)
+  await b.person('And merge everything.')
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await ui.press({ key: 'auftraege' })
+  await b.warten()
+  await ui.unmount()
+  const w = (b.speicher.get('befehl:w1') as { wortlaut?: { text: string }[] }).wortlaut
+  expect(w?.map(x => x.text)).toEqual(['Tell 1: yes.'])
 })
 
 test('controller: a header the panel cannot read is counted in a toast, not dropped silently (L5)', async ($, on) => {

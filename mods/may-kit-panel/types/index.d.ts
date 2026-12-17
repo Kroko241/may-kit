@@ -126,10 +126,11 @@ export type Befehl = {
   /**
    * With `antwort`: the prompts the person typed in the controller chat up to the turn that wrote the order, at
    * most 6 h before it, as the controller's panel recorded them (newest last, at most 3, each cut to 1200
-   * characters). Only these words lift a gate at the worker, as far as they cover the order (CLAUDE.md §3c;
-   * review a88b6e6, H1); without them the answer counts as unchecked.
+   * characters), each with the end of what the controller wrote just before it (`vorher`, at most 400 characters,
+   * taken by the panel at the turn's end; review 6d9e68d, H1). Only these words lift a gate at the worker, as far
+   * as they cover the order (CLAUDE.md §3c; review a88b6e6, H1); without them the answer counts as unchecked.
    */
-  wortlaut?: { at: number; text: string }[]
+  wortlaut?: { at: number; text: string; vorher?: string }[]
 }
 
 declare module 'claude-code' {

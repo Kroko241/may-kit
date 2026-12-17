@@ -49,6 +49,7 @@ import {
   auftragText,
   antwortFelder,
   personWortDazu,
+  controllerVorher,
   gehaltenDazu,
   BEFEHL_ALT_MS,
   teamArgs,
@@ -1597,6 +1598,11 @@ let frageSeit: number | null = null
 let personTippZeit = 0
 /** The person's typed prompts here with their text (TIPP_QUELLEN, no local command): the words of a checked answer (review a88b6e6, H1). */
 let personWorte: PersonWort[] = []
+/**
+ * The last finished answer of this chat (`turn.complete`, never an order's text): its end goes with the person's next
+ * prompt as what they answered (`controllerVorher`, review 6d9e68d, H1). '' after a load or /clear.
+ */
+let zuletztGeantwortet = ''
 /** Background work (not subagents) the last turn of the main loop left running, from `classic.Stop` (Befund 5). */
 let hintergrundListe: Hintergrund[] = []
 /** The commits of a review an order started in this turn (not yet over): the entry shows it as running (Befund 2). */
@@ -1892,7 +1898,7 @@ async function auftraegeZustellen($: Dollar, liste: { auftrag: Auftrag; zeit: nu
       $.ui.toast(z.grund === 'unbekannt' ? t.zielUnbekannt(a.ziel) : z.grund === 'mehrdeutig' ? t.zielMehrdeutig(a.ziel) : z.grund === 'tot' ? t.zielTot(a.ziel) : t.keinFreier)
       continue
     }
-    const felder = antwortFelder(a, z.ok, zeit, worte)
+    const felder = antwortFelder(a, z.ok, zeit, worte, Date.now())
     const b: Befehl = {
       id: `${jetzt}-${Math.random().toString(36).slice(2, 8)}`,
       team: ich.team,
@@ -2197,7 +2203,8 @@ async function auftragAusfuehren($: Dollar, b: Befehl, nehmen: () => Promise<boo
   let gelaufen: boolean | null = null
   try {
     if (!(await nehmen())) return
-    // the question open here as the order goes in: it marks the person's words before or after it (only the header differs)
+    // the question open here when the order is taken, before a /compact it may ask for: the person answered the chat as
+    // it stood then; it marks their words before or after it (review 6d9e68d, L4)
     const frage = { frageOffen, frageSeit }
     // an order for a review is the team's review from here on, not only once the compaction before it is done (M-b);
     // the framed text that goes in later is no `Start review …` to prompt.submit
@@ -2235,7 +2242,7 @@ async function auftragAusfuehren($: Dollar, b: Befehl, nehmen: () => Promise<boo
     ketteNeu()
     await mitgliedSchreiben($, { auftrag: eintrag })
     gelaufen = false
-    const r = await $.prompt.submit({ text: auftragText(b, spr, frage) })
+    const r = await $.prompt.submit({ text: auftragText(b, spr, frage, Date.now()) })
     if (r.drop !== undefined) {
       auftragAktiv = false
       rundeReview = null
@@ -2397,6 +2404,7 @@ export const register: Register = on => {
       frageSeit = null
       personTippZeit = 0
       personWorte = []
+      zuletztGeantwortet = ''
       verteiltBis = null
       hintergrundListe = []
       rundeReview = null
@@ -2455,7 +2463,9 @@ export const register: Register = on => {
         if (e.origin && TIPP_QUELLEN.has(e.origin.kind)) {
           const nun = Date.now()
           personTippZeit = nun
-          personWorte = personWortDazu(personWorte, { at: nun, text: typeof e.text === 'string' ? e.text : '' }, nun)
+          // with what the controller wrote just before: the question a short "yes" answers (review 6d9e68d, H1)
+          const davor = controllerVorher(zuletztGeantwortet)
+          personWorte = personWortDazu(personWorte, { at: nun, text: typeof e.text === 'string' ? e.text : '', ...(davor ? { vorher: davor } : {}) }, nun)
         }
       }
     }
@@ -2539,6 +2549,8 @@ export const register: Register = on => {
     if (e.agentId === undefined) {
       // taken first: what the controller's orders are judged by (M-d), and the order's end is not decided while this runs (M-a)
       const lage: RundenLage = { personTippZeit, personWorte }
+      // what the person reads before their next prompt; an interrupted turn keeps the one before (review 6d9e68d, H1)
+      if (e.reason === 'answer') zuletztGeantwortet = e.answer
       rundeEndet = true
       // the turn the pause order went into: what it ends with is the pause's, not a stage's
       const warGewarnt = laufend?.gewarnt === true
