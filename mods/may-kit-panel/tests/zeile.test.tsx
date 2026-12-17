@@ -2310,6 +2310,36 @@ test('controller: after two turns since the person last typed, their word goes w
   expect(w).toEqual([{ at: expect.any(Number), text: 'yes' }])
 })
 
+// review abd57cf, H1 and M2: typed into a running turn, and after /rewind, the word goes without what came before
+test('controller: a word typed into a running turn or after /rewind goes without what came before (H1, M2)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['1'])
+  await alsController(b, $)
+  b.antwortSetzen('**Open:** Shall 1 merge PR #12?')
+  await b.beginn('t0')
+  await b.ende('t0')
+  await b.warten()
+  // a worker's report starts a turn; the person types while it runs
+  b.antwortSetzen('3 waits for your word to merge PR #15.')
+  await b.beginn('tN')
+  await b.person('ja')
+  await b.ende('tN')
+  await b.warten()
+  // the end of that turn is what the next prompt follows; /rewind goes back to an earlier answer
+  await $.prompt.submit({ text: '', wait: false, origin: { kind: 'composer' }, command: { name: 'rewind', args: '' } } as never)
+  await b.person('und los')
+  b.antwortSetzen(ANTWORT_BLOCK)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  const w = (b.speicher.get('befehl:w1') as { wortlaut?: { text: string; vorher?: string }[] }).wortlaut
+  expect(w).toEqual([
+    { at: expect.any(Number), text: 'ja' },
+    { at: expect.any(Number), text: 'und los' },
+  ])
+})
+
 test('controller /clear: the person\'s words before it go with no answer after it (L6)', async ($, on) => {
   let sid = 'c-1'
   const b = teamBuehne($, on, () => sid)

@@ -255,9 +255,19 @@ Entscheidung: **schließt im Zweifel.** Das Panel zählt die Runden seit dem let
 - L5: splint.md nennt die 30 min ab Eintritt; emma-CLAUDE.md nennt die Herkunftsregel (wörtlich aus dem Panel-Block, nicht auf Anweisung).
 - L6: Tests ergänzt (Meldungsrunde zwischen Antwort und Prompt, Abbruch, `befehlAus` mit falschem `vorher`, Zitatausbruch, NBSP/Nullbreite/Umbruch/`’`, verschachtelte und offene Zäune, 6 h beim Einreichen). Dass Aufträge, die Marken zitieren (Arbeit am Panel selbst), gekennzeichnet ankommen, ist gewollt und harmlos.
 
-## Review findings abd57cf 7f96e77 18d40f006 (Opus/high, 2026-12-17, drittes Review) — offen, Pause
+## Review findings abd57cf 7f96e77 18d40f006 (Opus/high, 2026-12-17, drittes Review)
 
-Ergebnis da, noch nicht behoben (Pause kam während des Reviews). Entscheidung auf Opus steht aus.
+1 High, 3 Medium, 4 Low. Entschieden auf Opus (Arbeiter „2“), alle behoben wie vorgeschlagen:
+- H1: In eine laufende Runde getippt (`laufend !== null`): kein `vorher`; `seitTipp = []` bleibt, das Ende dieser Runde gilt für den nächsten Prompt. Test.
+- M1: `verdichtung` nur um `$.command.run('compact')` (Headless-Pfad), nicht über den Wiederholungsschlaf. Ohne Test (die Verdrahtung des Kompaktierens im Prüfstand deckt den Rundenablauf nicht ab).
+- M2: `/rewind` und `/resume` setzen `seitTipp = [null]`. Test für `/rewind`. Doppel-Esc am Host ungeprüft (Gerätetest).
+- M3: Der Text bleibt unverändert, nur Kennzeichen kommen hinein. Gekennzeichnet werden nur Zeilen in Form des Panel-Zitats (`> [Ziffer`, `> (Davor|Before`); Marken dürfen unsichtbare Zeichen und beliebige Lücken enthalten (Muster statt Normalisieren). Test: Code, `»Zitat«`, NBSP, Emoji kommen unverändert an.
+- L1: Zeilenstart nach jedem Zeilenumbruch (`\r`, `\v`, `\f`, U+0085, U+2028/2029); weitere unsichtbare Zeichen (U+034F, U+061C, U+115F/1160, U+17B4/B5, U+2800, U+3164, U+FE0x, U+FFA0, Tag-Zeichen). Test.
+- L2: Kopf „ungeprüft“ nennt auch „der Auftrag lag hier, bis ihre Worte älter als 6 h waren“.
+- L3: „ohne Davor selbst nennen“ in allen drei Zweigen; DECISIONS.md „oder für eine Zeile vor seiner Frage“; §3c/README: genau eine Runde, die mit einer ganz lesbaren Antwort endete.
+- L4: Tests wie oben.
+
+Befundliste des Reviews:
 
 - **H1:** Ein Prompt, den die Person in eine laufende Runde tippt, bekommt das alte „Davor“ (`register.tsx` prompt.submit nimmt `vorherAus(seitTipp)` vor dem Ende der Runde). Startete eine Meldung die Runde, zeigt das Davor eine andere Frage. Vorschlag: bei `laufend !== null` kein `vorher`, `seitTipp = []` bleibt; Test dazu.
 - **M1:** `verdichtung` ist ein Zeitfenster, auch über den 1,5-s-Wiederholungsschlaf in `verdichtenLauf`; eine Meldungsrunde, die dort endet, wird übersprungen (falscher Kontext). Vorschlag: Flag nur um den `$.command.run('compact')`-Pfad oder nur die `/compact`-Runde überspringen; Test.

@@ -505,11 +505,9 @@ export async function komprimieren($: Dollar, befehl: string | null, s?: Sperre,
 /** Compacts; true when the compaction ran (a skip or a failure is toasted). */
 async function verdichten($: Dollar, befehl: string | null, spr: Sprache): Promise<boolean> {
   const nr = schrittBeginn()
-  verdichtung = true
   try {
     return await verdichtenLauf($, befehl, spr)
   } finally {
-    verdichtung = false
     schrittEnde(nr)
   }
 }
@@ -534,12 +532,17 @@ async function verdichtenLauf($: Dollar, befehl: string | null, spr: Sprache, zw
     // Matched on "headless" alone: "SDK" also stands in API errors (@anthropic-ai/sdk), which a
     // second attempt would only hide.
     if (/headless/i.test(grund)) {
+      // only the /compact turn itself, not the wait before it: a report turn ending meanwhile counts (review abd57cf, M1)
+      verdichtung = true
       return $.command
         .run({ command: 'compact', args: compactAnweisung(befehl) ?? '' })
         .then(
           () => true,
           (e2: unknown) => ($.ui.toast(t.nichtKomprimiert(e2 instanceof Error ? e2.message : String(e2))), false),
         )
+        .finally(() => {
+          verdichtung = false
+        })
     }
     $.ui.toast(t.nichtKomprimiert(grund))
     return false
@@ -1607,7 +1610,7 @@ let personWorte: PersonWort[] = []
  * Empty after a load or /clear.
  */
 let seitTipp: SeitTipp = []
-/** The panel's compaction runs (`verdichten`): its turn is no answer the person reads (review e6c8479, M2). */
+/** The panel's /compact command runs (`verdichtenLauf`, headless path): its turn is no answer the person reads (reviews e6c8479 M2, abd57cf M1). */
 let verdichtung = false
 /** Background work (not subagents) the last turn of the main loop left running, from `classic.Stop` (Befund 5). */
 let hintergrundListe: Hintergrund[] = []
@@ -2470,14 +2473,17 @@ export const register: Register = on => {
           const nun = Date.now()
           personTippZeit = nun
           // with what the controller wrote just before: the question a short "yes" answers, only when the panel
-          // knows which answer that was (reviews 6d9e68d and e6c8479, H1)
-          const davor = vorherAus(seitTipp)
+          // knows which answer that was (reviews 6d9e68d and e6c8479, H1). Typed into a running turn: the person
+          // reads that turn as it streams, its end is not there yet, so none (review abd57cf, H1)
+          const davor = laufend === null ? vorherAus(seitTipp) : ''
           seitTipp = []
           personWorte = personWortDazu(personWorte, { at: nun, text: typeof e.text === 'string' ? e.text : '', ...(davor ? { vorher: davor } : {}) }, nun)
         }
       }
     }
     else if (wer === 'andere') andereBei = ++folge
+    // the conversation went back or elsewhere: what the person reads next is no answer the panel saw end (review abd57cf, M2)
+    if (e.command?.name === 'rewind' || e.command?.name === 'resume') seitTipp = [null]
     // after the count: a pause lifted at this very moment does not send its order to go on beside the
     // person's own prompt
     await pauseLesen($).catch(() => undefined)
