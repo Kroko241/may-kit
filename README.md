@@ -186,6 +186,8 @@ tools/verbrauch-analyse.cjs  where a project's token budget goes: cost per model
 
 ## Development
 
+**Branches:** only `main` (production, what the panel's auto-update pulls) and `dev` (working branch). No feature branches: work on `dev`, release by pull request `dev` → `main`. Keep the clone you run the mods from on `main`.
+
 ```sh
 claude plugin validate mods/may-kit-panel
 claude plugin test mods/may-kit-panel

@@ -248,3 +248,14 @@ Applies where the MCP server `chrome-devtools` (user scope) runs `chrome-geteilt
 - Measuring (`performance_start_trace`, `screencast_start`, `lighthouse_audit`, `resize_page`) needs the whole browser: while another session measures, the call is answered with "Browser belegt" and not run. Try again later or go on without the measurement. A trace with `autoStop: false` and a screencast hold the lock until `performance_stop_trace` / `screencast_stop`; always end them.
 - Don't log out or switch accounts; the login belongs to all sessions.
 - If Chrome doesn't answer, usually another Chrome with the same profile but no debug port is still running — ask the user to close it, don't kill it.
+
+---
+
+## 8. Branches of the may-kit repo itself
+
+Applies only when the working directory is the `may-kit` repo (or one of its worktrees); other projects follow their own branch rules.
+
+- **Two branches only:** `main` is production, `dev` is the working branch. **No feature branches.**
+- **Work happens on `dev`** (worktree `may-kit-ohne-klick`). The clone `may-kit` stays on `main`: the mods run live from it, and the panel's auto-update only fast-forwards `main`.
+- **Release** is a pull request `dev` → `main`, only on the person's word. Nothing is pushed to `main` directly.
+- Branch protection on GitHub is not set up without the person's word.
