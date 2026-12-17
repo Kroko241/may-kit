@@ -1632,12 +1632,13 @@ let endeFolge = 0
 const VERLAUF_FRIST_MS = 1000
 /** The host's answer within VERLAUF_FRIST_MS, else null: a slow transcript never holds the person's prompt. */
 async function mitFrist<T>($: Dollar, f: () => Promise<T>): Promise<T | null> {
+  let uhr: { cancel?: () => void } | undefined
   try {
     return await Promise.race([
       f().catch(() => null),
       new Promise<null>(r => {
         try {
-          $.clock.after(VERLAUF_FRIST_MS, () => r(null))
+          uhr = $.clock.after(VERLAUF_FRIST_MS, () => r(null)) as { cancel?: () => void } | undefined
         } catch {
           r(null)
         }
@@ -1645,6 +1646,9 @@ async function mitFrist<T>($: Dollar, f: () => Promise<T>): Promise<T | null> {
     ])
   } catch {
     return null
+  } finally {
+    // no timer left behind once the host answered (review 35d85e6, L1)
+    uhr?.cancel?.()
   }
 }
 /** The uuid of the conversation's newest message, or null. */
@@ -2526,7 +2530,8 @@ export const register: Register = on => {
           // with what the controller wrote just before: the question a short "yes" answers, only when the panel
           // knows which answer that was (reviews 6d9e68d, e6c8479, abd57cf, f4e135b, 0b02fb6: vorherFuerPrompt). Only a
           // controller reads the transcript for it (its words are the only ones that go anywhere).
-          const laeuft = laufend !== null
+          // the turn's end handler still running counts as the turn (review 35d85e6, M3)
+          const laeuft = laufend !== null || rundeEndet
           const msSeitEnde = nun - rundeEndeUhr
           const seit = seitTipp
           seitTipp = []

@@ -2299,6 +2299,34 @@ test('controller: after a rewind that only shortens the conversation, the word g
   expect(w).toEqual([{ at: expect.any(Number), text: 'ja' }])
 })
 
+// review 35d85e6, M4: after a rewind, local commands bring the conversation back to its old length: still no context
+test('controller: a rewind stays one when the conversation grows back to its old length (M4)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['1'])
+  await alsController(b, $)
+  b.antwortSetzen('**Open:** Shall 1 merge PR #12?')
+  b.zeilenSetzen(MIT_UUID)
+  await b.beginn('t0')
+  await b.ende('t0')
+  await b.warten()
+  await lesen()
+  b.zeilenSetzen([
+    { role: 'user', text: 'go', uuid: 'u0' },
+    { role: 'assistant', text: 'an earlier answer', uuid: 'a-1' },
+    { role: 'user', text: '/cost', uuid: 'c1' },
+    { role: 'user', text: '/status', uuid: 'c2' },
+  ])
+  await b.person('ja')
+  b.zeilenSetzen(null)
+  b.antwortSetzen(ANTWORT_BLOCK)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  const w = (b.speicher.get('befehl:w1') as { wortlaut?: { text: string; vorher?: string }[] }).wortlaut
+  expect(w).toEqual([{ at: expect.any(Number), text: 'ja' }])
+})
+
 // review 6d9e68d, H1 and L6: the context of a short "yes", /clear, and the button after the turn
 test('controller: each word of the person carries the end of the answer they replied to, not an order\'s text (H1)', async ($, on) => {
   const b = teamBuehne($, on, 'c-1')

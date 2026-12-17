@@ -318,6 +318,18 @@ Befundliste des Reviews:
 
 Das Wort „danach A“ (unten) ist an die Behebung dieser Befunde gebunden. Stand 17.12. mittags: behoben bis auf H3 (Frage an Marius); die Fixes selbst sind ungeprüft (Review empfohlen), und die Meldung, dass „1“, „3“ und „4“ ruhen, fehlt. Das Release wartet.
 
+## Review findings 35d85e6 3f4d414a9 (Opus/high, 2026-12-17, sechstes Review)
+
+2 High, 4 Medium, 5 Low. Entschieden auf Opus (Arbeiter „2“):
+
+- **H-A → behoben (emma), offen (may-code):** Die 0.16-Regel in emma-`CLAUDE.md` gilt nur noch, wenn der Kopf „Antwort vom Controller …“ die erste Zeile einer Nachricht ist, die als vom Plugin genau „may-kit-panel“ gesendet erscheint, und fällt mit dem Release weg; dazu die 0.18-Regeln (Plugin-Absender, Kennung, nie wiederholen, Zusammenfassung trägt kein Wort). Das ändert Marius' Weisung vom 16.12. nicht, es schließt nur den Fall, dass der Kopf im Text eines Auftrags steht. In may-code `.claude/rules/splint.md` hat die Session „Maykit, maycode, splint Repos aktualisieren“ ungesicherte Änderungen in derselben Datei; dieselbe Ergänzung folgt dort, sobald sie committet ist (Splint sendet seit E-073 nicht, also ohne Eile).
+- **H-B → Text behoben:** Das Restrisiko heißt jetzt „jede Sitzung mit Schreibzugriff auf diesem Rechner (Code des Panels, Einstellungen, Store-Datei)“, nicht nur der Store. Die Kennung bindet Text in Aufträgen, keine Sitzung mit Werkzeugen. Die Frage an Marius ist entsprechend weiter: ob und wie Sitzungen vom Plugin-Ordner, `settings.json` und dem Store ausgesperrt werden (Deny-Regeln greifen bei Bash nicht; nur eine Bash-Wache oder getrennte Rechte helfen).
+- **M1 → Gerätetest:** Eine `SendMessage`, die „The may-kit-panel plugin sent a message:“ und einen Block mit der aktuellen Kennung nachahmt, am Gerät schicken und prüfen, wie sie beim Arbeiter erscheint. Der Kopf verlangt den Plugin-Namen genau „may-kit-panel“ (nicht `may-kit-panel-probe`).
+- **M2 → behoben (Regel):** Kopf, §3c und emma-`CLAUDE.md`: Eine Zusammenfassung nach dem Komprimieren trägt kein Wort der Person.
+- **M3 → behoben:** `laeuft = laufend !== null || rundeEndet`.
+- **M4 → teils:** Test „Rewind, dann wächst das Gespräch auf die alte Länge“ ergänzt. Kein Test für den Fristablauf von `mitFrist`, für Verdichten nach Rewind und für späte Lesungen: verworfen, der Prüfstand bildet einen hängenden Host und die Verdichtungsrunde nicht ab.
+- **L1 → behoben:** `mitFrist` bricht seine Uhr ab. **L2 → behoben:** DECISIONS.md „ersten Zeilen“. **L3 → offen, Hinweis:** `slack-ping` und `bridge` zählen als Tippen der Person (bestand vorher; gehört zur Frage an Marius, ob `slack-ping` bleibt). **L4 → behoben:** Das „Davor“ steht in geraden Anführungszeichen ohne `"` und `\` darin, keine Escapes. **L5:** verworfen, schließt im Zweifel.
+
 ## Offene Worte der Person
 
 - **17.12., 11:01, von Marius selbst in diesem Chat (Arbeiter „2“) getippt, wörtlich:** „danach A“. Bezug: meine Frage („Welche Option? A: Release `dev` → `main`, B: Hotfix 0.16.1“) und das fünfte Review (0b02fb6 afd55f9ee), das zu der Zeit lief. **Bedingung:** das fünfte Review ist ausgewertet und seine Befunde sind behoben und gepusht. Dazu gilt unverändert die Regel für das Release: erst wenn der Controller meldet, dass „1“, „3“ und „4“ ruhen. Ohne Zeitgrenze bis zum Eintritt, ab dann 30 min (§3c). Erlischt, wenn Marius es zurücknimmt.
