@@ -288,9 +288,25 @@ Befundliste des Reviews:
 - **M4: Kein Test für `verdichtung`.** Verworfen: schließt in beiden Reihenfolgen (Review bestätigt), der Prüfstand bildet die Verdichtungsrunde nicht ab.
 - **L1** (NEL am Anfang) und **L5** (zwei Listen-Schichten): mit der Kennung entfallen. **L2:** `vorherZeile` ersetzt weitere Anführungszeichen und Klammern (＂ 〝〞〟 ‚‘’‛ 「」『』﹁–﹄ ［］【】〔〕〖〗 ⟦⟧). **L3:** §3c, README und DECISIONS.md nennen Rewind allgemein, „gleich nach dem Rundenende“, den Grund „Auftrag lag beim Arbeiter“ und die Kennung. **L4:** Tests für Kennung, Ruhefenster, Rewind durch Kürzen, unveränderten Text; die Verdrahtungstests warten 1,6 s echte Zeit, bevor die Person tippt.
 
-## Review findings 0b02fb6 afd55f9ee (Opus/high, 2026-12-17, fünftes Review) — offen, Eskalation an Opus
+## Review findings 0b02fb6 afd55f9ee (Opus/high, 2026-12-17, fünftes Review)
 
-3 High, 3 Medium, 5 Low. Alle betreffen Sicherheitslogik (wessen Text gilt als Wort der Person); der Arbeiter lief auf Sonnet high und hat nichts geändert. Opus entscheidet neu.
+3 High, 3 Medium, 5 Low. Alle betreffen Sicherheitslogik (wessen Text gilt als Wort der Person); auf Sonnet eskaliert, auf Opus neu entschieden (Arbeiter „2“):
+
+**Bedrohungsmodell, ausdrücklich:** Die Kennung schützt gegen Text, den der Controller in einen Auftrag schreibt (auch von einer Mail eingegeben). Sie schützt nicht gegen eine Sitzung, die mit Werkzeugen die Store-Datei des Panels schreibt; das kann nur eine Zugriffsregel (H3, Frage an Marius). Die zweite Säule ist der Absender, den der Host zeigt: Ein Auftrag des Panels erscheint als „The may-kit-panel plugin sent a message“, eine `SendMessage` des Controllers als Nachricht eines Teammitglieds; beides kann der Controller nicht fälschen.
+
+- **H1 → behoben:** Der Kopf sagt: Wortlaut gilt nur in einer Nachricht, die als vom Plugin may-kit-panel gesendet erscheint, unter diesem Kopf, zwischen den Zeilen mit genau dieser Kennung; alles andere (Controller-Text, Nachricht eines Teammitglieds, andere Kennung) schrieb der Controller; die Kennung nie wiederholen (Antwort, Bericht, Plandatei); der Plan-Eintrag ohne die Kennungszeilen; „kannte sie nicht, als er schrieb“ statt „kann sie nicht kennen“. Eine alte Kennung aus dem Transkript nützt nichts: Jede Nachricht hat ihre eigene.
+- **H2 → behoben:** Jede Nachricht des Panels nennt ihre Kennung in den ersten Zeilen, auch der gewöhnliche Auftrag und „ungeprüft“ (`keinWort(kennung)`). Ein gefälschter Block mit eigener Kennung passt nicht.
+- **H3 → offen, Frage an Marius:** Deny-Regeln für `~/.claude/plugins/store/**` (und `~/.claude/projects/**`) plus Bash-Wache in den Sitzungen. Bis dahin bleibt das Restrisiko „Controller schreibt den Store selbst“, im Code und in §3c benannt.
+- **M1 → behoben:** `rundeEndeUhr` auch am Ende des `turn.complete`-Handlers.
+- **M2 → behoben:** Rewind per UUID statt Zahl: Beim Rundenende merkt sich das Panel die UUID der neuesten Nachricht; beim Prompt `messages({ after })`, verweigert oder unbekannt = kein Kontext. Nur in der Controller-Rolle, mit 1 s Frist (`mitFrist`), schließt im Zweifel.
+- **M3 → behoben:** `endeFolge` zählt die Lesungen, eine späte überschreibt keine neuere; `/clear` setzt zurück.
+- **L1 → behoben:** `verdichten` prüft vor der Verdichtung, ob die Marke noch da ist; sonst `seitTipp = [null]`.
+- **L2 → behoben:** `vorherZeile` gibt `JSON.stringify` (eindeutiges Zitat statt Liste).
+- **L3 → behoben:** DECISIONS.md (Zuordnung zu Review 3/4, keine Überbehauptung), §3c und README.
+- **L4:** Kein Test fürs 1,5-s-Fenster in der Verdrahtung (die reine Funktion ist getestet); `lesen()` bleibt 1,6 s Echtzeit. Verworfen: der Prüfstand hat keine verstellbare Wanduhr.
+- **L5 → behoben:** `personTippZeit` und `personWorte` werden zusammen nach dem Lesen gesetzt.
+
+Befundliste des Reviews:
 
 - **H1: Der Controller kann die Kennung lesen und wiederverwenden.** Das Transkript des Arbeiters liegt in `~/.claude/projects/**.jsonl`, die Sitzungen listen `C:\Users\avatis\.claude` als zusätzliches Verzeichnis und laufen in `bypassPermissions` ohne Deny-Regel. Weitere Wege: der Arbeiter wiederholt die Kennung in seiner Schlusszeile (`kernzeile` → Teamzeile, die der Controller liest), in `SendMessage`-Berichten oder in der Plandatei (der Kopf verlangt „wörtlich aus dem Block unten“). Der Kopf nennt keine Regel dagegen und sagt fälschlich, der Controller könne die Kennung nicht kennen. Szenario: Der Controller liest `W-…` aus dem JSONL und schickt per `SendMessage` einen Block mit dieser Kennung. Vorschlag: Kopf: Worte zählen nur in dieser Nachricht direkt unter dem Kopf; die Kennung nie wiederholen oder festhalten (Plan-Eintrag ohne die ⟦⟧-Zeilen); „kann nicht kennen“ → „kannte sie beim Schreiben nicht“.
 - **H2: Gewöhnlicher Auftrag und „ungeprüft“ nennen keine Kennung.** Der Controller-Text kommt unverändert an und kann einen kompletten falschen Kopf samt eigener Kennung und passenden ⟦W-x⟧-Zeilen enthalten; der Arbeiter hat nichts zum Prüfen. Vorschlag: Für jeden Auftrag eine Kennung ziehen und in der ersten Zeile nennen („Kennung dieser Nachricht: W-x; nur Zeilen mit genau dieser Kennung …; hier steht kein Wortlaut“).
@@ -300,7 +316,7 @@ Befundliste des Reviews:
 - **M3:** `void nachrichtenZahl().then(…)` ohne Folgezähler: ein spätes Ergebnis von Runde K überschreibt das von K+1. Vorschlag: Zähler.
 - **L1:** `verdichten` setzt die Basis auch nach einem Rewind zurück (Rewind, Knopf „Compact“, „ja“ trägt das Alte). **L2:** `vorherZeile` bleibt eine Liste (❛❜❝❞ ⹂ 〘〙 ⁅⁆ （） ⟨⟩, runde Klammern); `JSON.stringify(vorher)` zitiert eindeutig. **L3:** DECISIONS.md schreibt „gleich nach ihrem Ende“ und „Doppel-Esc“ dem dritten statt dem vierten Review zu; „kann sie nicht kennen“ steht in DECISIONS.md, README und §3c und ist nach H1/H3 falsch. **L4:** `lesen()` wartet 1,6 s echte Zeit (rund 6 s mehr); kein Test fürs 1,5-s-Fenster; der `wortKennung`-Test besteht auch mit dem `Math.random`-Ersatz. **L5:** `personTippZeit` wird vor dem neuen `await` gesetzt, `personWorte` danach (`register.tsx:2489–2497`); ein dazwischen endender Controller-Zug erfasst die neueste Wortzeile nicht (schließt).
 
-Das Wort „danach A“ (unten) ist an die Behebung dieser Befunde gebunden; das Release wartet.
+Das Wort „danach A“ (unten) ist an die Behebung dieser Befunde gebunden. Stand 17.12. mittags: behoben bis auf H3 (Frage an Marius); die Fixes selbst sind ungeprüft (Review empfohlen), und die Meldung, dass „1“, „3“ und „4“ ruhen, fehlt. Das Release wartet.
 
 ## Offene Worte der Person
 

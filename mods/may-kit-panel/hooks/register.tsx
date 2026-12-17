@@ -506,9 +506,15 @@ export async function komprimieren($: Dollar, befehl: string | null, s?: Sperre,
 async function verdichten($: Dollar, befehl: string | null, spr: Sprache): Promise<boolean> {
   const nr = schrittBeginn()
   try {
+    // a rewind before the compaction stays one: the compaction replaces the messages, so it is looked for now (review 0b02fb6, L1)
+    if (!(await verlaufUnveraendert($))) seitTipp = [null]
     const lief = await verdichtenLauf($, befehl, spr)
-    // the compaction shortened the conversation: that is no rewind (review f4e135b, M3)
-    if (lief) nachrichtenNachEnde = await nachrichtenZahl($)
+    // the compaction replaced the conversation: that is no rewind, the newest message is the new mark (review f4e135b, M3)
+    if (lief) {
+      const n = ++endeFolge
+      const u = await letzteUuid($)
+      if (n === endeFolge) endeUuid = u
+    }
     return lief
   } finally {
     schrittEnde(nr)
@@ -1615,17 +1621,46 @@ let personWorte: PersonWort[] = []
 let seitTipp: SeitTipp = []
 /** The panel's /compact command runs (`verdichtenLauf`, headless path): its turn is no answer the person reads (reviews e6c8479 M2, abd57cf M1). */
 let verdichtung = false
-/** When the main loop's last turn ended, and how many messages the conversation had then (-1: not known yet). */
+/**
+ * When the main loop's last turn ended, and the uuid of the conversation's newest message then (null: not known
+ * yet); `endeFolge` counts the reads, so a late one does not overwrite a newer (review 0b02fb6, M3).
+ */
 let rundeEndeUhr = 0
-let nachrichtenNachEnde = -1
-/** How many messages the conversation has now; -1 when the host does not say (then no context goes along). */
-async function nachrichtenZahl($: Dollar): Promise<number> {
+let endeUuid: string | null = null
+let endeFolge = 0
+/** How long the panel waits for the host's transcript before it gives no context (review 0b02fb6, M2). */
+const VERLAUF_FRIST_MS = 1000
+/** The host's answer within VERLAUF_FRIST_MS, else null: a slow transcript never holds the person's prompt. */
+async function mitFrist<T>($: Dollar, f: () => Promise<T>): Promise<T | null> {
   try {
-    const msgs = await $.session.messages()
-    return Array.isArray(msgs) ? msgs.length : -1
+    return await Promise.race([
+      f().catch(() => null),
+      new Promise<null>(r => {
+        try {
+          $.clock.after(VERLAUF_FRIST_MS, () => r(null))
+        } catch {
+          r(null)
+        }
+      }),
+    ])
   } catch {
-    return -1
+    return null
   }
+}
+/** The uuid of the conversation's newest message, or null. */
+async function letzteUuid($: Dollar): Promise<string | null> {
+  const msgs = (await mitFrist($, () => $.session.messages({ last: 1 }))) as { uuid?: string }[] | { deny: string } | null
+  return Array.isArray(msgs) ? (msgs.at(-1)?.uuid ?? null) : null
+}
+/**
+ * Whether the message the last turn ended with is still in the conversation: a rewind by any path (double Esc
+ * included) removes it and the host refuses the read. Unknown, slow or refused: false (review 0b02fb6, M2).
+ */
+async function verlaufUnveraendert($: Dollar): Promise<boolean> {
+  const nach = endeUuid
+  if (nach === null) return false
+  const neu = await mitFrist($, () => $.session.messages({ after: nach }))
+  return Array.isArray(neu)
 }
 /** Background work (not subagents) the last turn of the main loop left running, from `classic.Stop` (Befund 5). */
 let hintergrundListe: Hintergrund[] = []
@@ -2429,6 +2464,8 @@ export const register: Register = on => {
       personTippZeit = 0
       personWorte = []
       seitTipp = []
+      endeUuid = null
+      endeFolge++
       verteiltBis = null
       hintergrundListe = []
       rundeReview = null
@@ -2486,14 +2523,18 @@ export const register: Register = on => {
         personTippUhr = Date.now()
         if (e.origin && TIPP_QUELLEN.has(e.origin.kind)) {
           const nun = Date.now()
-          personTippZeit = nun
           // with what the controller wrote just before: the question a short "yes" answers, only when the panel
-          // knows which answer that was (reviews 6d9e68d, e6c8479, abd57cf, f4e135b: vorherFuerPrompt)
+          // knows which answer that was (reviews 6d9e68d, e6c8479, abd57cf, f4e135b, 0b02fb6: vorherFuerPrompt). Only a
+          // controller reads the transcript for it (its words are the only ones that go anywhere).
           const laeuft = laufend !== null
+          const msSeitEnde = nun - rundeEndeUhr
           const seit = seitTipp
           seitTipp = []
-          const nachrichtenJetzt = laeuft ? -1 : await nachrichtenZahl($)
-          const davor = vorherFuerPrompt(seit, { laeuft, msSeitEnde: nun - rundeEndeUhr, nachrichtenJetzt, nachrichtenNachEnde })
+          const controller = !laeuft && (await read($, team).catch(() => null))?.rolle === 'controller'
+          const gleich = controller && (await verlaufUnveraendert($))
+          const davor = vorherFuerPrompt(seit, { laeuft, msSeitEnde, verlaufGleich: gleich })
+          // both together, after the read: a turn that ends meanwhile takes neither (review 0b02fb6, L5)
+          personTippZeit = nun
           personWorte = personWortDazu(personWorte, { at: nun, text: typeof e.text === 'string' ? e.text : '', ...(davor ? { vorher: davor } : {}) }, nun)
         }
       }
@@ -2584,11 +2625,13 @@ export const register: Register = on => {
       // as unknown text (L2); the panel's compaction, while it runs, does not (M2). A typed /compact, or a compaction
       // turn that ends after the panel's call returned, counts: then no text goes along (fails closed).
       if (!verdichtung) seitTipp = seitTippDazu(seitTipp, e.reason === 'answer' && e.answer.trim() !== '' ? e.answer : null)
-      // the conversation's length after every turn, a compaction's included: a rewind makes it shorter (review f4e135b, M3)
+      // where the conversation stood at this turn's end, a compaction's included: a rewind removes that message
+      // (review 0b02fb6, M2); only the newest read counts (M3)
       rundeEndeUhr = Date.now()
-      nachrichtenNachEnde = -1
-      void nachrichtenZahl($).then(n => {
-        nachrichtenNachEnde = n
+      const endeNr = ++endeFolge
+      endeUuid = null
+      void letzteUuid($).then(u => {
+        if (endeNr === endeFolge) endeUuid = u
       })
       rundeEndet = true
       // the turn the pause order went into: what it ends with is the pause's, not a stage's
@@ -2684,6 +2727,9 @@ export const register: Register = on => {
       if (nachPause && !kette) void weiterMachen($, nachPause, gelesen).catch(() => undefined)
       // a chain that waited for this turn to end (the compaction after a review in the background)
       rundenWarterWecken($, e.reason === 'answer' ? 'antwort' : 'abbruch')
+      // again once this handler's awaits are done: a host that hands over a prompt queued in the turn only now still
+      // falls in the window (review 0b02fb6, M1)
+      rundeEndeUhr = Date.now()
       rundeEndet = false
       void mitgliedSchreiben($, gemeldet ? { meldung: gemeldet, meldungAt: Date.now() } : undefined).catch(() => undefined)
     }
