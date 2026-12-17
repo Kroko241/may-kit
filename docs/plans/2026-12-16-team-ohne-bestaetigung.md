@@ -288,6 +288,10 @@ Befundliste des Reviews:
 - **M4: Kein Test für `verdichtung`.** Verworfen: schließt in beiden Reihenfolgen (Review bestätigt), der Prüfstand bildet die Verdichtungsrunde nicht ab.
 - **L1** (NEL am Anfang) und **L5** (zwei Listen-Schichten): mit der Kennung entfallen. **L2:** `vorherZeile` ersetzt weitere Anführungszeichen und Klammern (＂ 〝〞〟 ‚‘’‛ 「」『』﹁–﹄ ［］【】〔〕〖〗 ⟦⟧). **L3:** §3c, README und DECISIONS.md nennen Rewind allgemein, „gleich nach dem Rundenende“, den Grund „Auftrag lag beim Arbeiter“ und die Kennung. **L4:** Tests für Kennung, Ruhefenster, Rewind durch Kürzen, unveränderten Text; die Verdrahtungstests warten 1,6 s echte Zeit, bevor die Person tippt.
 
+## Offene Worte der Person
+
+- **17.12., 11:01, von Marius selbst in diesem Chat (Arbeiter „2“) getippt, wörtlich:** „danach A“. Bezug: meine Frage („Welche Option? A: Release `dev` → `main`, B: Hotfix 0.16.1“) und das fünfte Review (0b02fb6 afd55f9ee), das zu der Zeit lief. **Bedingung:** das fünfte Review ist ausgewertet und seine Befunde sind behoben und gepusht. Dazu gilt unverändert die Regel für das Release: erst wenn der Controller meldet, dass „1“, „3“ und „4“ ruhen. Ohne Zeitgrenze bis zum Eintritt, ab dann 30 min (§3c). Erlischt, wenn Marius es zurücknimmt.
+
 ## Stand vor Rechnerwechsel (2026-12-16 abends, Session 5)
 
 - **Erledigt auf dem Branch** (alles gepusht): M2 geschlossen (`0ea6c8c`), „geprüfte Antwort = Wort der Person“ (`a88b6e6`), Review-Fixes mit Wortlaut der Person und Knopf ohne Wort (`f5d9025`). Tests 271/271, `validate` grün (Claude Code 2.1.348). Außerhalb: may-code `32f7961`, `a929377` (splint.md:8); emma `f1317a74c`, `1fa4d6e26` (CLAUDE.md „Autonome Arbeitsregeln“, DECISIONS.md).
