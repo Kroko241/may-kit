@@ -24,9 +24,18 @@
  *               (git stash, checkout, switch, restore, reset --hard, pull, clean) while another
  *               session is active.
  *
- * An explicit lock ("nehmen") lapses 15 minutes after it was taken; a command of the holder in its
- * area renews it to 30 minutes from that command's start (a run in the background reports its end
- * at once, and must stay covered). An automatic lock lives for one command. The areas git and release
+ * No lock runs longer than 20 minutes from its last renewal, a command's start or end (2026-12-16;
+ * before: 30).
+ * An automatic lock lives for one command, at most its "timeout" plus one minute; without a timeout
+ * or with run_in_background 20 minutes (git: 5). A command that still runs when its call returns (run
+ * in the background, or moved there at its timeout: the result carries "backgroundTaskId") keeps its
+ * lock up to 20 minutes from its start; the first turn's end whose "background_tasks" no longer list
+ * it frees it, as do "freigeben" and the session's end. An explicit lock ("nehmen") lapses 15 minutes after
+ * it was taken, or after "--min N" (1-20); a command of the holder in its area renews it for that
+ * command's duration (a run in the background reports its end at once, and must stay covered) and,
+ * at its end, to the 15 or N minutes again. Taking it again never shortens what is left; its last
+ * "--min" (or 15) is what commands renew it to. The git lock counts from the start of its command
+ * line: a long run in front of the commit in the same line can outlast it. The areas git and release
  * only know automatic locks (2026-11-17: a git lock taken for one commit stayed for 25 minutes and
  * was set to last 37, renewed by every later "git mv" of the holder, while four sessions waited
  * to commit).
@@ -45,11 +54,12 @@
  *   datei   PostToolUse Edit|Write|NotebookEdit — records the edited file, warns about foreign changes in it
  *   prompt  UserPromptSubmit — heartbeat, name (tab title from the transcript, else the first prompt),
  *           lists other active sessions
- *   stop    Stop — releases the automatic locks the main loop left over in this turn;
+ *   stop    Stop — releases the automatic locks the main loop left over in this turn and those of
+ *           background commands that have ended;
  *           SubagentStop — those a subagent's calls left over
  *   ende    SessionEnd — releases all locks of the session
  *   CLI     status | warten <bereich> [sekunden] | alle-aufheben (user only)
- *           nehmen <bereich> "<grund>" | freigeben [bereich]  (executed by the pre hook, which knows
+ *           nehmen <bereich> "<grund>" [--min 1-20] | freigeben [bereich]  (executed by the pre hook, which knows
  *           the session id; the CLI itself only prints)
  *
  * Fail-open on purpose: a broken lock hook must never stop work.
@@ -63,8 +73,9 @@ const SELBST = fileURLToPath(import.meta.url);
 const root = process.env.CLAUDE_PROJECT_DIR || process.cwd();
 const dir = join(root, ".claude", "state", "sperren");
 const MIN = 60 * 1000;
-const TTL_AUTO = 30 * MIN; // a single command; long runs (db:test --frisch, verify) fit
-const TTL_EXPLIZIT = 15 * MIN; // idle time: renewed by every command of the same area
+const MAX_MIN = 20; // upper limit of every lock, per command and for "--min"
+const MAX_AUTO = MAX_MIN * MIN; // one command: its timeout plus a minute, never more (autoDauer)
+const TTL_EXPLIZIT = 15 * MIN; // idle time without "--min": renewed by every command of the same area
 const AKTIV = 30 * MIN; // a session without activity for longer counts as idle
 const AUFRAEUMEN = 24 * 60 * MIN;
 // Areas whose lock never outlives one command: no "nehmen", an explicit lock left in the state is void.
@@ -72,7 +83,7 @@ export const NUR_AUTOMATISCH = new Set(["git", "release"]);
 // Areas whose commands take seconds: the pre hook waits for a foreign one instead of blocking at once.
 const KURZ = new Set(["git"]);
 // Their automatic lock lives this long. A call denied after the pre hook (permission rule, user) gets no
-// post hook, so its lock stayed until the holder's turn ended or TTL_AUTO ran out (2026-12-15: a denied
+// post hook, so its lock stayed until the holder's turn ended or MAX_AUTO ran out (2026-12-15: a denied
 // `sed -i … && git commit` held "git" for over 18 minutes while four sessions waited).
 const TTL_KURZ = 5 * MIN; // a commit with its pre-commit hook (lint, tests) stays well below
 // Without the argument (a session started before 2026-11-17, a repo's fallback hook) the hook's
@@ -124,7 +135,7 @@ const WERT_OPTIONEN = new Set(["--project-ref", "--import-map", "--jobs", "-j", 
  * up to the end. A quoted string without whitespace (a path) stays, unquoted. The lock CLI's call stays:
  * what cliAufruf reads.
  */
-function ohneDaten(text) {
+function ohneDaten(text, daten = /\s/) {
   let t = String(text || "");
   // bash heredoc; the terminator stands alone on its line, also as `EOF)` inside $(…)
   t = t.replace(/<<-?[ \t]*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\)|\r?\n|$)/g, "<<H");
@@ -159,7 +170,7 @@ function ohneDaten(text) {
       inhalt += d;
       j++;
     }
-    aus += !zu || /\s/.test(inhalt) ? '""' : inhalt;
+    aus += !zu || daten.test(inhalt) ? '""' : inhalt;
     i = zu ? j + 1 : t.length;
   }
   return aus;
@@ -265,6 +276,23 @@ export function klassifizieren(event, wurzel = root) {
   const functions = functionsNamen(rein);
   for (const n of functions) bereiche.push(functionsBereich(n));
   return { text, bereiche: [...new Set(bereiche)], baum: gits.some(schreibtBaum), functions };
+}
+
+/**
+ * How long the automatic lock of one call lives: the call's own timeout (ms) plus a minute, at most
+ * MAX_AUTO. Without a timeout, and in the background (the command does not end with its timeout), MAX_AUTO.
+ */
+export function autoDauer(b, eingabe) {
+  if (KURZ.has(b)) return TTL_KURZ;
+  const timeout = Number(eingabe?.timeout);
+  if (eingabe?.run_in_background || !(timeout > 0)) return MAX_AUTO;
+  return Math.min(timeout + MIN, MAX_AUTO);
+}
+
+/** "--min" of "nehmen" in minutes, or null when it is no whole number from 1 to MAX_MIN. */
+export function minuten(wert) {
+  const n = /^\d+$/.test(wert) ? Number(wert) : 0;
+  return n >= 1 && n <= MAX_MIN ? n : null;
 }
 
 export function gueltigerBereich(b) {
@@ -439,9 +467,11 @@ const werkzeugeVon = (s) => (Array.isArray(s.werkzeuge) ? s.werkzeuge : s.werkze
 function mitAufrufen(s, rest) {
   const neu = { ...s, werkzeuge: rest };
   delete neu.werkzeug;
-  const agenten = Object.fromEntries(Object.entries(s.agenten || {}).filter(([w]) => rest.includes(w)));
-  if (Object.keys(agenten).length) neu.agenten = agenten;
-  else delete neu.agenten;
+  for (const karte of ["agenten", "hintergrund"]) {
+    const bleibt = Object.fromEntries(Object.entries(s[karte] || {}).filter(([w]) => rest.includes(w)));
+    if (Object.keys(bleibt).length) neu[karte] = bleibt;
+    else delete neu[karte];
+  }
   return neu;
 }
 
@@ -546,12 +576,14 @@ function fremdeImWeg(b, id) {
 
 /**
  * Returns null on success, or the foreign lock that blocks. `agent`: the subagent the call comes from
- * (PreToolUse carries its id), absent for the main loop.
+ * (PreToolUse carries its id), absent for the main loop. `dauer`: how long it holds from now; for an
+ * explicit lock also the idle time a later command of the area renews it to.
  */
-function nehmen(b, id, grund, werkzeug, explizit, agent = null) {
+function nehmen(b, id, grund, werkzeug, explizit, dauer, agent = null) {
   verzeichnis();
   const jetzt = Date.now();
-  const sperre = { bereich: b, sitzung: id, grund, werkzeuge: werkzeug ? [werkzeug] : [], explizit, seit: jetzt, bis: jetzt + (explizit ? TTL_EXPLIZIT : KURZ.has(b) ? TTL_KURZ : TTL_AUTO) };
+  const sperre = { bereich: b, sitzung: id, grund, werkzeuge: werkzeug ? [werkzeug] : [], explizit, seit: jetzt, bis: jetzt + dauer };
+  if (explizit) sperre.leerlauf = dauer;
   if (werkzeug && agent) sperre.agenten = { [werkzeug]: agent };
   const quer = fremdeImWeg(b, id);
   if (quer) return quer;
@@ -568,7 +600,7 @@ function nehmen(b, id, grund, werkzeug, explizit, agent = null) {
     if (vorhanden) {
       // own lock: renew, never downgrade an explicit lock to an automatic one
       vorhanden.bis = Math.max(vorhanden.bis, sperre.bis);
-      if (explizit) Object.assign(vorhanden, { explizit: true, grund });
+      if (explizit) Object.assign(vorhanden, { explizit: true, grund, leerlauf: dauer });
       // Every call of the session in the area is listed, and the lock goes with the last of them:
       // two calls that overlap (a subagent beside the main loop) must not free it under each other.
       // A call that was denied after this hook leaves its entry; the Stop hook clears it. An explicit
@@ -622,6 +654,20 @@ function auslaufen(id, werkzeug, nur = null) {
       if (rest.length === 0) loeschen(f);
       else schreibenWenn(f, s, mitAufrufen(s, rest));
     }
+  }
+}
+
+/**
+ * A call that returned while its command runs on (`task`: the id of the background task): its automatic
+ * locks stay for `rest` more ms (git: as taken), and the turn's end leaves them.
+ */
+function weiterlaufen(id, werkzeug, task, rest) {
+  for (const f of existsSync(dir) ? readdirSync(dir) : []) {
+    if (!f.startsWith("bereich-")) continue;
+    const s = lesen(f);
+    if (!s || s.sitzung !== id || s.explizit || !werkzeugeVon(s).includes(werkzeug)) continue;
+    const bis = KURZ.has(s.bereich) ? s.bis : Math.max(s.bis, Date.now() + rest);
+    schreibenWenn(f, s, { ...s, bis, hintergrund: { ...(s.hintergrund || {}), [werkzeug]: task } });
   }
 }
 
@@ -748,6 +794,14 @@ function baumBlockieren(text, andere) {
   process.exit(2);
 }
 
+function minUngueltig(wert, text) {
+  process.stderr.write(
+    `\nmay-kit-sperren — „--min ${wert}“ ist ungültig: eine ganze Zahl von 1 bis ${MAX_MIN} (Minuten). Länger hält keine Sperre.\n` +
+      `Dein Befehl lief NICHT: ${text.slice(0, 160)}\n`,
+  );
+  process.exit(2);
+}
+
 function pre(event, cfg) {
   const id = event.session_id;
   lebenszeichen(id);
@@ -756,7 +810,9 @@ function pre(event, cfg) {
   const cli = cliAufruf(text);
   if (cli?.aktion === "nehmen" && NUR_AUTOMATISCH.has(cli.bereich) && !aus(cfg, cli.bereich)) nichtAusdruecklich(cli.bereich, text);
   if (cli?.aktion === "nehmen" && gueltigerBereich(cli.bereich) && !aus(cfg, cli.bereich)) {
-    const fremd = nehmen(cli.bereich, id, cli.grund || "ausdrücklich genommen", null, true);
+    const min = cli.min === undefined ? null : minuten(cli.min);
+    if (cli.min !== undefined && min === null) minUngueltig(cli.min, text);
+    const fremd = nehmen(cli.bereich, id, cli.grund || "ausdrücklich genommen", null, true, min === null ? TTL_EXPLIZIT : min * MIN);
     if (fremd) blockieren(cli.bereich, fremd, text);
   }
   if (cli?.aktion === "freigeben") freigeben(id, (s) => !cli.bereich || cli.bereich === "alle" || s.bereich === cli.bereich);
@@ -774,16 +830,17 @@ function pre(event, cfg) {
   // A subagent's call is kept apart only where its end will be reported: the argument "agenten" comes
   // from the hooks.json that also registers SubagentStop. A session started before that (or served by
   // a repo's fallback hook) has nobody to clear a subagent's leftover: there the turn's end clears all,
-  // as it always did. Otherwise a call denied inside a subagent would hold its area for 30 minutes.
+  // as it always did. Otherwise a call denied inside a subagent would hold its area for 20 minutes.
   const agent = process.argv[4] === "agenten" ? event.agent_id || null : null;
   for (const b of bereiche.filter((x) => !aus(cfg, x))) {
-    let fremd = nehmen(b, id, grund, werkzeug, false, agent);
+    const dauer = autoDauer(b, event.tool_input);
+    let fremd = nehmen(b, id, grund, werkzeug, false, dauer, agent);
     // a foreign command of seconds: wait for it here, so the session never has to come back
     let gewartet = false;
     while (fremd && KURZ.has(b) && !fremd.explizit && Date.now() + TAKT <= frist) {
       gewartet = true;
       schlafen(TAKT);
-      fremd = nehmen(b, id, grund, werkzeug, false, agent);
+      fremd = nehmen(b, id, grund, werkzeug, false, dauer, agent);
     }
     if (fremd) {
       // All or nothing: give back what this call already took. Only its own entry: a lock that
@@ -792,6 +849,12 @@ function pre(event, cfg) {
       blockieren(b, fremd, text, gewartet ? Date.now() - beginn : 0);
     }
     genommen.push(b);
+    // the session's own explicit "functions" (all) covers this deploy too: renewed here as well, or
+    // it could lapse while the deploy runs and the post hook would find nothing to renew
+    if (familie(b) === "functions" && b !== "functions") {
+      const alle = sperreLesen("functions");
+      if (alle && alle.sitzung === id && alle.explizit) schreibenWenn(sperrDatei("functions"), alle, { ...alle, bis: Math.max(alle.bis, Date.now() + dauer) });
+    }
   }
 }
 
@@ -803,10 +866,14 @@ function wartezeit() {
 
 function post(event) {
   const id = event.session_id;
-  auslaufen(id, event.tool_use_id || null);
+  // still running (run_in_background, or moved there at its timeout): the lock must stay
+  const task = event.tool_response?.backgroundTaskId;
+  const rest = MAX_AUTO - (Number(event.tool_response?.timedOutAfterMs) || 0);
+  if (task && event.tool_use_id) weiterlaufen(id, event.tool_use_id, String(task), rest);
+  else auslaufen(id, event.tool_use_id || null);
   const { bereiche, functions } = klassifizieren(event);
-  // An explicit lock keeps at least its 15 minutes from the end of a command in its area. Raised, never
-  // set: the pre hook stretched "bis" to the 30 minutes one command may run, and a run in the background
+  // An explicit lock keeps at least its idle time (15 minutes or "--min") from the end of a command in
+  // its area. Raised, never set: the pre hook stretched "bis" to what that command may run, and a run in the background
   // (its post hook comes at once) or a second, longer command of the session still needs them. A deploy
   // of one function also renews an explicit "functions" (all).
   const ziele = new Set(bereiche);
@@ -814,7 +881,7 @@ function post(event) {
   for (const b of ziele) {
     const s = sperreLesen(b);
     if (s && s.sitzung === id && s.explizit) {
-      s.bis = Math.max(s.bis, Date.now() + TTL_EXPLIZIT);
+      s.bis = Math.max(s.bis, Date.now() + Math.max(s.leerlauf || TTL_EXPLIZIT, task ? rest : 0));
       schreiben(sperrDatei(b), s);
     }
   }
@@ -898,6 +965,8 @@ function prompt(event) {
   );
 }
 
+const BEENDET = /^(?:completed|failed|killed|stopped)$/i;
+
 // End of a turn: no foreground tool of the main loop is running any more. Catches automatic locks
 // whose post hook never came (call denied, interrupted). Explicit locks stay until "freigeben",
 // SessionEnd or their time has run out. A subagent in the background runs on past the turn under the
@@ -906,14 +975,23 @@ function stop(event) {
   const id = event.session_id;
   const subagent = event.hook_event_name === "SubagentStop";
   if (subagent && !event.agent_id) return;
+  // the background tasks still running; null where the input does not say (every such lock stays then)
+  const laufend = Array.isArray(event.background_tasks)
+    ? new Set(event.background_tasks.filter((t) => !BEENDET.test(t?.status)).map((t) => String(t?.id)))
+    : null;
   for (const f of existsSync(dir) ? readdirSync(dir) : []) {
     if (!f.startsWith("bereich-")) continue;
     const s = lesen(f);
     if (!s || s.sitzung !== id || s.explizit) continue;
     const liste = werkzeugeVon(s);
     const agenten = s.agenten || {};
-    // what stays: at a turn's end the calls of subagents, at a subagent's end everything but its own
-    const rest = liste.filter((w) => (subagent ? agenten[w] !== event.agent_id : Boolean(agenten[w])));
+    // what stays: a call whose command runs in the background until that task has ended; of the others,
+    // at a turn's end the calls of subagents, at a subagent's end everything but its own
+    const rest = liste.filter((w) => {
+      const task = s.hintergrund?.[w];
+      if (task) return !laufend || laufend.has(task);
+      return subagent ? agenten[w] !== event.agent_id : Boolean(agenten[w]);
+    });
     if (subagent && rest.length === liste.length) continue;
     if (rest.length === 0) loeschen(f);
     else schreibenWenn(f, s, mitAufrufen(s, rest));
@@ -945,11 +1023,20 @@ export function cliAufruf(text) {
   if (!/sperren\.mjs/.test(roh)) return null;
   // node by a quoted path with blanks (& "C:\Program Files\nodejs\node.exe" …) is the program, not data
   const benannt = roh.replace(/(["'])[^"'\n]*[\\/]node(?:\.exe)?\1/gi, "node");
-  const m = ohneDaten(benannt).match(CLI);
+  // for the call's own arguments a quoted separator or "#" is data too: "a;b" ends no command
+  const rein = ohneDaten(benannt, /[\s;&|#]/);
+  const m = rein.match(CLI);
   if (!m) return null;
+  const verbunden = (t) => t.replace(/[\\`]\r?\n/g, " "); // line continuation of bash and PowerShell
   // the reason is data (quoted, with spaces): read from the raw text
-  const g = roh.match(/sperren\.mjs["']?\s+(?:nehmen|freigeben)\b\s*[\w-]*\s*["']([^"']*)["']/);
-  return { aktion: m[1], bereich: m[2], grund: g?.[1] || "" };
+  const g = verbunden(roh).match(/sperren\.mjs["']?\s+(?:nehmen|freigeben)\b\s*[\w-]*(?:\s+--min(?:=|\s*)(?:"\w*"|'\w*'|[^\s"']*))?\s*["']([^"']*)["']/);
+  const aufruf = { aktion: m[1], bereich: m[2], grund: g?.[1] || "" };
+  // "--min" of this call only: up to the next command or comment of the data-free text, so a reason
+  // naming it is no option. Anything else that starts with "--min" reaches the check and is refused.
+  const rest = verbunden(rein.slice(m.index + m[0].length)).split(/[\n;&|]|(?:^|\s)#/)[0];
+  const min = rest.match(/(?:^|\s)--min(?:=|\s+)?(\S*)/);
+  if (min) aufruf.min = min[1];
+  return aufruf;
 }
 
 function cli(args) {
@@ -999,6 +1086,14 @@ function cli(args) {
       console.log(`Unbekannter Bereich „${bereich}“. Gültig: ${Object.keys(BEREICHE).join(", ")}, functions, functions-<name>.`);
       process.exit(1);
     }
+    const mitMin = args.findIndex((a) => /^--min(=|$)/.test(a));
+    if (aktion === "nehmen" && mitMin >= 0) {
+      const wert = args[mitMin].includes("=") ? args[mitMin].slice(6) : args[mitMin + 1] || "";
+      if (minuten(wert) === null) {
+        console.log(`„--min ${wert}“ ist ungültig: eine ganze Zahl von 1 bis ${MAX_MIN} (Minuten).`);
+        process.exit(1);
+      }
+    }
     if (aktion === "nehmen" && NUR_AUTOMATISCH.has(bereich)) {
       console.log(`Bereich „${bereich}“ lässt sich nicht ausdrücklich nehmen: Die Sperre gilt dort nur für den einen Befehl und kommt von selbst.`);
       process.exit(1);
@@ -1006,7 +1101,7 @@ function cli(args) {
     // the actual work happened in the pre hook; report the result
     const gelesen = bereich && bereich !== "alle" ? sperreLesen(bereich) : null;
     const s = gelesen && !gelesen.unlesbar ? gelesen : null;
-    console.log(s ? `Bereich „${bereich}“ hält ${beschreibung(s.sitzung)} bis ${new Date(s.bis).toLocaleTimeString("de-DE")} (verlängert sich mit jedem Befehl im Bereich).` : `Bereich „${bereich || "alle"}“: keine Sperre.`);
+    console.log(s ? `Bereich „${bereich}“ hält ${beschreibung(s.sitzung)} bis ${new Date(s.bis).toLocaleTimeString("de-DE")} (verlängert sich mit jedem Befehl im Bereich, höchstens auf ${MAX_MIN} min).` : `Bereich „${bereich || "alle"}“: keine Sperre.`);
     return;
   }
   const sperren = alleSperren();

@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, w
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { klassifizieren, bereinigen, functionsNamen, cliAufruf, gueltigerBereich, titelAusTranskript } from "../hooks/sperren.mjs";
+import { klassifizieren, bereinigen, functionsNamen, cliAufruf, gueltigerBereich, titelAusTranskript, autoDauer, minuten } from "../hooks/sperren.mjs";
 
 const bash = (command) => klassifizieren({ tool_name: "Bash", tool_input: { command } });
 
@@ -227,7 +227,7 @@ test("an explicit git lock left over from before no longer blocks anyone", () =>
 
 // Review finding 2026-11-17: cutting the lock to 15 minutes at a command's end left a run in the
 // background (its post hook comes at once) uncovered from minute 15.
-test("an explicit lock lasts 15 minutes, and 30 from the start of the holder's command in its area", OPT, () => {
+test("an explicit lock lasts 15 minutes, and 20 from the start of the holder's command in its area", OPT, () => {
   const d = repo();
   assert.equal(hook(d, "pre", "aaaa", 'node .claude/hooks/sperren.mjs nehmen datenbank "Migration x"').status, 0);
   assert.equal(sperre(d, "datenbank").explizit, true);
@@ -237,7 +237,7 @@ test("an explicit lock lasts 15 minutes, and 30 from the start of the holder's c
   hook(d, "post", "aaaa", "npx supabase db push");
   assert.equal(sperre(d, "datenbank").explizit, true);
   const rest = sperre(d, "datenbank").bis - Date.now();
-  assert.ok(rest > 29 * MIN && rest <= 30 * MIN, `Restlaufzeit ${Math.round(rest / 1000)} s`);
+  assert.ok(rest > 19 * MIN && rest <= 20 * MIN, `Restlaufzeit ${Math.round(rest / 1000)} s`);
   // still explicit: the other session is blocked at once, the hook does not wait for it
   const start = Date.now();
   assert.equal(hook(d, "pre", "bbbb", "npx supabase db push", "5").status, 2);
@@ -324,7 +324,7 @@ test("the end of a turn leaves the lock of a subagent that runs on; the subagent
 
   // Review 2026-11-19: a session started before SubagentStop was registered (its pre hook comes
   // without the marker) has nobody to clear a subagent's leftover. There the turn's end clears all, as
-  // it always did; kept apart, a call denied inside a subagent would hold the area for 30 minutes.
+  // it always did; kept apart, a call denied inside a subagent would hold the area for 20 minutes.
   assert.equal(lauf(d, "pre", { session_id: "aaaa", tool_use_id: "s3", agent_id: "ag1", tool_input: dbtest }, "45").status, 0);
   assert.equal(sperre(d, "dbtest").agenten, undefined);
   lauf(d, "stop", { session_id: "aaaa", hook_event_name: "Stop" });
@@ -536,4 +536,174 @@ test("titelAusTranskript: missing file, big file, torn first line", () => {
     zeile({ type: "custom-title", customTitle: { x: 1 } }),
   ]);
   assert.deepEqual(titelAusTranskript(falsch), { titel: "Gültig", eigen: false });
+});
+
+// ---------- how long a lock holds (2026-12-16: 20 minutes at most, a command's timeout decides) ----------
+
+test("automatic lock: the command's timeout plus a minute, at most 20; git stays at 5", () => {
+  const faelle = [
+    ["no timeout", "dbtest", {}, 20],
+    ["60 s", "dbtest", { timeout: 60_000 }, 2],
+    ["10 min", "datenbank", { timeout: 10 * MIN }, 11],
+    ["30 min", "schwerlast", { timeout: 30 * MIN }, 20],
+    ["background", "dbtest", { timeout: 60_000, run_in_background: true }, 20],
+    ["git", "git", { timeout: 30 * MIN }, 5],
+    ["git, short", "git", { timeout: 10_000 }, 5],
+  ];
+  for (const [name, bereich, eingabe, min] of faelle) assert.equal(autoDauer(bereich, eingabe), min * MIN, name);
+});
+
+const restMin = (d, bereich) => (sperre(d, bereich).bis - Date.now()) / MIN;
+const zwischen = (wert, unter, bis) => assert.ok(wert > unter && wert <= bis, `Restlaufzeit ${wert.toFixed(2)} min`);
+
+test("the hook takes the duration from the call's timeout", OPT, () => {
+  const d = repo();
+  const felder = { session_id: "aaaa", tool_use_id: "t1", tool_input: { command: "npx supabase db push", timeout: 60_000 } };
+  assert.equal(lauf(d, "pre", felder).status, 0);
+  zwischen(restMin(d, "datenbank"), 1.5, 2);
+  // a second, longer call of the session stretches it, a shorter one does not cut it
+  assert.equal(lauf(d, "pre", { ...felder, tool_use_id: "t2", tool_input: { command: "npx supabase db push", run_in_background: true } }).status, 0);
+  assert.equal(lauf(d, "pre", { ...felder, tool_use_id: "t3" }).status, 0);
+  zwischen(restMin(d, "datenbank"), 19, 20);
+});
+
+const nehmenMit = (d, rest) => hook(d, "pre", "aaaa", `node .claude/hooks/sperren.mjs nehmen datenbank ${rest}`);
+
+test("nehmen --min: that long, and renewed to it at a command's end", OPT, () => {
+  const d = repo();
+  assert.equal(nehmenMit(d, '"Migration x" --min 3').status, 0);
+  assert.equal(sperre(d, "datenbank").grund, "Migration x");
+  zwischen(restMin(d, "datenbank"), 2.5, 3);
+  const felder = { session_id: "aaaa", tool_use_id: "t1", tool_input: { command: "npx supabase db push", timeout: 60_000 } };
+  lauf(d, "pre", felder);
+  lauf(d, "post", felder);
+  zwischen(restMin(d, "datenbank"), 2.5, 3);
+  // a long command in the area covers its own run, at most 20 minutes
+  lauf(d, "pre", { ...felder, tool_input: { command: "npx supabase db push", timeout: 60 * MIN } });
+  zwischen(restMin(d, "datenbank"), 19, 20);
+});
+
+test("nehmen without --min stays at 15 minutes; --min stands anywhere behind the area", OPT, () => {
+  const d = repo();
+  assert.equal(nehmenMit(d, '"Migration ohne --min 3"').status, 0);
+  zwischen(restMin(d, "datenbank"), 14, 15);
+  const e = repo();
+  assert.equal(nehmenMit(e, '--min=20 "Migration x"').status, 0);
+  assert.equal(sperre(e, "datenbank").grund, "Migration x");
+  zwischen(restMin(e, "datenbank"), 19, 20);
+  assert.deepEqual(cliAufruf('node sperren.mjs nehmen dbtest --min 5 "frischer Stack"'), { aktion: "nehmen", bereich: "dbtest", grund: "frischer Stack", min: "5" });
+  // the option of a following command is not the call's
+  assert.equal(cliAufruf('node sperren.mjs nehmen dbtest "x y" && foo --min 25').min, undefined);
+});
+
+test("nehmen --min outside 1 to 20 is refused and takes nothing", OPT, () => {
+  for (const [wert, min] of [["1", 1], ["20", 20], ["25", null], ["0", null], ["2.5", null], ["abc", null], ["", null]]) assert.equal(minuten(wert), min, wert);
+  const d = repo();
+  for (const rest of ['"x" --min 25', '"x" --min 0', '"x" --min', '--min=abc "x"']) {
+    const r = nehmenMit(d, rest);
+    assert.equal(r.status, 2, rest);
+    assert.match(r.stderr, /ganze Zahl von 1 bis 20/, rest);
+    assert.equal(sperre(d, "datenbank"), null, rest);
+  }
+  const r = spawnSync(process.execPath, [SKRIPT, "nehmen", "datenbank", "x", "--min", "25"], { encoding: "utf8", env: umgebung(d), timeout: KIND_MS });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /ganze Zahl von 1 bis 20/);
+});
+
+// Review 2026-12-16 (d2913cf): renewals and the reading of "--min".
+
+test("a command's end renews from the end; taking again never shortens what is left", OPT, () => {
+  const d = repo();
+  nehmenMit(d, '"x"');
+  nehmenMit(d, '"x" --min 2');
+  zwischen(restMin(d, "datenbank"), 14, 15);
+  assert.equal(sperre(d, "datenbank").leerlauf, 2 * MIN);
+  // an explicit lock from before 1.3.0 has no idle time of its own: 15 minutes
+  const e = repo();
+  const zustand = join(e, ".claude", "state", "sperren");
+  mkdirSync(zustand, { recursive: true });
+  const jetzt = Date.now();
+  writeFileSync(join(zustand, "bereich-datenbank.json"), JSON.stringify({ bereich: "datenbank", sitzung: "aaaa", grund: "x", werkzeuge: [], explizit: true, seit: jetzt, bis: jetzt + MIN }));
+  hook(e, "post", "aaaa", "npx supabase db push");
+  zwischen(restMin(e, "datenbank"), 14, 15);
+});
+
+test("an explicit lock over the session's own automatic one keeps the longer time", OPT, () => {
+  const d = repo();
+  hook(d, "pre", "aaaa", "npx supabase db push");
+  nehmenMit(d, '"x" --min 1');
+  assert.equal(sperre(d, "datenbank").explizit, true);
+  assert.equal(sperre(d, "datenbank").leerlauf, MIN);
+  zwischen(restMin(d, "datenbank"), 19, 20);
+});
+
+test("a deploy of one function renews the own explicit lock on all functions before it runs", OPT, () => {
+  const d = repo();
+  hook(d, "pre", "aaaa", 'node .claude/hooks/sperren.mjs nehmen functions "x" --min 2');
+  hook(d, "pre", "aaaa", "npx supabase functions deploy foo");
+  zwischen(restMin(d, "functions"), 19, 20);
+  assert.equal(hook(d, "pre", "bbbb", "npx supabase functions deploy bar").status, 2);
+});
+
+test("--min across a line continuation, before a comment, beside quoted separators", () => {
+  const min = (rest) => cliAufruf(`node sperren.mjs nehmen dbtest ${rest}`);
+  assert.equal(min('"x" \\\n  --min 20').min, "20");
+  assert.equal(min('"x" `\r\n  --min 25').min, "25");
+  assert.equal(min('\\\n "frischer Stack" --min 5').grund, "frischer Stack");
+  assert.equal(min('"x" # --min 25').min, undefined);
+  assert.equal(min('"a;b" --min 5').min, "5");
+  assert.equal(min('"nach #12" --min 5').min, "5");
+  assert.deepEqual(min('--min "10" "Grund"'), { aktion: "nehmen", bereich: "dbtest", grund: "Grund", min: "10" });
+  assert.equal(min('"x" --min5').min, "5");
+  assert.equal(minuten(min('"x" --minutes 5').min), null);
+});
+
+// Review 2026-12-16, H1: a foreground command moved to the background at its timeout lost its lock at
+// once and ran on unprotected; the same for every run_in_background.
+test("a command that runs on after its call keeps its lock, also over the turn's end", OPT, () => {
+  for (const [name, eingabe, antwort] of [
+    ["run_in_background", { run_in_background: true }, { backgroundTaskId: "b1" }],
+    ["moved at its timeout", { timeout: 3_000 }, { backgroundTaskId: "b2", timedOutAfterMs: 3_000 }],
+  ]) {
+    const d = repo();
+    const felder = { session_id: "aaaa", tool_use_id: "t1", tool_input: { command: "npm run db:test", ...eingabe } };
+    lauf(d, "pre", felder);
+    lauf(d, "post", { ...felder, tool_response: antwort });
+    zwischen(restMin(d, "dbtest"), 19, 20);
+    lauf(d, "stop", { session_id: "aaaa", hook_event_name: "Stop" });
+    lauf(d, "stop", { session_id: "aaaa", hook_event_name: "SubagentStop", agent_id: "ag1" });
+    assert.equal(hook(d, "pre", "bbbb", "npm run db:test").status, 2, name);
+    hook(d, "pre", "aaaa", "node .claude/hooks/sperren.mjs freigeben dbtest");
+    assert.equal(sperre(d, "dbtest"), null, name);
+  }
+});
+
+test("a finished command still releases; a git command that runs on stays at 5 minutes", OPT, () => {
+  const d = repo();
+  const felder = { session_id: "aaaa", tool_use_id: "t1", tool_input: { command: "git commit --only a.ts -m x", timeout: 3_000 } };
+  lauf(d, "pre", felder);
+  lauf(d, "post", { ...felder, tool_response: { backgroundTaskId: "b1", timedOutAfterMs: 3_000 } });
+  zwischen(restMin(d, "git"), 4, 5);
+  const e = repo();
+  lauf(e, "pre", felder);
+  lauf(e, "post", { ...felder, tool_response: { stdout: "", interrupted: false } });
+  assert.equal(sperre(e, "git"), null);
+});
+
+test("the turn's end frees a background lock once the task is no longer listed as running", OPT, () => {
+  const d = repo();
+  const felder = { session_id: "aaaa", tool_use_id: "t1", tool_input: { command: "npm run db:test", run_in_background: true } };
+  const start = () => {
+    lauf(d, "pre", felder);
+    lauf(d, "post", { ...felder, tool_response: { backgroundTaskId: "b1" } });
+  };
+  const ende = (background_tasks) => lauf(d, "stop", { session_id: "aaaa", hook_event_name: "Stop", background_tasks });
+  start();
+  ende([{ id: "b1", type: "shell", status: "running" }, { id: "a9", type: "subagent", status: "running" }]);
+  assert.equal(sperre(d, "dbtest").sitzung, "aaaa");
+  ende([{ id: "a9", type: "subagent", status: "running" }]);
+  assert.equal(sperre(d, "dbtest"), null);
+  start();
+  ende([{ id: "b1", type: "shell", status: "completed" }]);
+  assert.equal(sperre(d, "dbtest"), null);
 });

@@ -15,7 +15,7 @@ Out of the box, Claude Code leaves the process up to the model: it may plan a on
 | [`CLAUDE.md`](CLAUDE.md) | Global working rules: planning triggers, model choice, compaction, review |
 | [`output-styles/marius.md`](output-styles/marius.md) | How Claude answers: result first, short, every hint in a fixed shape |
 | [`mods/may-kit-panel`](mods/may-kit-panel) | A row of buttons above the prompt that reads those hints and runs them |
-| [`mods/may-kit-sperren`](mods/may-kit-sperren/hooks/sperren.mjs) | Locks between parallel sessions on one working tree — only work that really collides waits (opt-in per repo: `.claude/sperren` starting with `an`) |
+| [`mods/may-kit-sperren`](mods/may-kit-sperren/hooks/sperren.mjs) | Locks between parallel sessions on one working tree — only work that really collides waits (opt-in per repo: `.claude/sperren` starting with `an`). A lock of a command holds for its `timeout` plus a minute, at most 20 min (without a timeout 20 min, git 5 min); a command that runs on in the background keeps it up to 20 min from its start; one taken with `sperren.mjs nehmen <area> "<reason>" [--min 1-20]` lapses after 15 min or N min idle; a command in the area keeps it for that command's own time (at most 20 min from its start) and renews the 15 or N min at its end |
 | [`tools/chrome-geteilt.mjs`](tools/chrome-geteilt.mjs) | One Chrome for the browser tests of all sessions, instead of one per session fighting over the profile (opt-in: `install.ps1 -Chrome`, undo with `-RemoveChrome`, which keeps the package folder and the profile) |
 
 ## How it works

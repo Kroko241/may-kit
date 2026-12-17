@@ -15,6 +15,7 @@ Auf `main` steht may-kit-panel 0.16.0 (`6d1ce4d`). Offen ist der PR für `team-o
 
   Nur angehen, wenn es im Alltag stört.
 - [ ] **Alte Branches in origin löschen?** Gilt für `antwort-durchlass`, `befunde-2-5`, `befunde-2-5-bau`, `chrome-geteilt`, `chrome-teil2`, `controller-arbeiter`, `controller-befunde`, `doppelt-zustellung`, `origin-messung`, `rechnerwechsel`. Alle sind in `main` enthalten oder durch `main` überholt. Gelöscht wird nur auf Marius' Wort.
+- [ ] **Sperren: Reserve bei Berechtigungsabfrage** (Entscheidung Marius: die Frist läuft schon während der Abfrage): `docs/plans/2026-12-16-sperren-20-min.md`.
 
 ## Erledigt am 16.12.
 
