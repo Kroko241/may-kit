@@ -255,6 +255,19 @@ Entscheidung: **schließt im Zweifel.** Das Panel zählt die Runden seit dem let
 - L5: splint.md nennt die 30 min ab Eintritt; emma-CLAUDE.md nennt die Herkunftsregel (wörtlich aus dem Panel-Block, nicht auf Anweisung).
 - L6: Tests ergänzt (Meldungsrunde zwischen Antwort und Prompt, Abbruch, `befehlAus` mit falschem `vorher`, Zitatausbruch, NBSP/Nullbreite/Umbruch/`’`, verschachtelte und offene Zäune, 6 h beim Einreichen). Dass Aufträge, die Marken zitieren (Arbeit am Panel selbst), gekennzeichnet ankommen, ist gewollt und harmlos.
 
+## Review findings abd57cf 7f96e77 18d40f006 (Opus/high, 2026-12-17, drittes Review) — offen, Pause
+
+Ergebnis da, noch nicht behoben (Pause kam während des Reviews). Entscheidung auf Opus steht aus.
+
+- **H1:** Ein Prompt, den die Person in eine laufende Runde tippt, bekommt das alte „Davor“ (`register.tsx` prompt.submit nimmt `vorherAus(seitTipp)` vor dem Ende der Runde). Startete eine Meldung die Runde, zeigt das Davor eine andere Frage. Vorschlag: bei `laufend !== null` kein `vorher`, `seitTipp = []` bleibt; Test dazu.
+- **M1:** `verdichtung` ist ein Zeitfenster, auch über den 1,5-s-Wiederholungsschlaf in `verdichtenLauf`; eine Meldungsrunde, die dort endet, wird übersprungen (falscher Kontext). Vorschlag: Flag nur um den `$.command.run('compact')`-Pfad oder nur die `/compact`-Runde überspringen; Test.
+- **M2:** `/rewind` und `/resume` lassen `seitTipp` stehen. Vorschlag: dort `seitTipp = [null]`; Doppel-Esc am Host prüfen.
+- **M3:** `entschaerft` kennzeichnet jede Zeile mit `>`, `›`, `»` auch in Code-Zäunen und entfernt ZWJ/NBSP im ganzen Auftrag: Code-Aufträge (JSX, PowerShell) kommen verfälscht an. Vorschlag: nur Zeilen in Form des Panel-Zitats kennzeichnen (`^\s*[>…]\s*(\[\d\d:\d\d|\((Davor|Before))`), Zäune auslassen, Zeichen nur für den Markenvergleich normalisieren.
+- **L1:** Zeilenstart-Prüfung trennt nur an `\n` (`\r`, `\v`, `\f`, U+0085); U+2800, U+3164, U+115F/1160, U+034F, U+061C, U+FE0x, Tag-Zeichen fehlen in `UNSICHTBAR`.
+- **L2:** Kopf „ungeprüft“ nennt nach dem 6-h-Wegfall beim Einreichen den falschen Grund (Auftrag lag beim Arbeiter).
+- **L3:** Texte: „ohne Davor selbst nennen“ nur im Zweig `keine`; DECISIONS.md ohne „oder eine Zeile vor der Frage“; §3c „exactly one turn … ended with an answer“ mehrdeutig.
+- **L4:** Tests fehlen für Tippen in eine laufende Runde, Verdichtungsausschluss, `/rewind`, Über-Kennzeichnung von Code.
+
 ## Stand vor Rechnerwechsel (2026-12-16 abends, Session 5)
 
 - **Erledigt auf dem Branch** (alles gepusht): M2 geschlossen (`0ea6c8c`), „geprüfte Antwort = Wort der Person“ (`a88b6e6`), Review-Fixes mit Wortlaut der Person und Knopf ohne Wort (`f5d9025`). Tests 271/271, `validate` grün (Claude Code 2.1.348). Außerhalb: may-code `32f7961`, `a929377` (splint.md:8); emma `f1317a74c`, `1fa4d6e26` (CLAUDE.md „Autonome Arbeitsregeln“, DECISIONS.md).
