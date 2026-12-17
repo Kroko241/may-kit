@@ -49,7 +49,6 @@ import {
   auftragText,
   antwortFelder,
   personWortDazu,
-  antwortGeprueft,
   gehaltenDazu,
   BEFEHL_ALT_MS,
   teamArgs,
@@ -2198,8 +2197,8 @@ async function auftragAusfuehren($: Dollar, b: Befehl, nehmen: () => Promise<boo
   let gelaufen: boolean | null = null
   try {
     if (!(await nehmen())) return
-    // the person's checked answer to the question open here, or the controller's word: only the header differs
-    const geprueft = antwortGeprueft(b, { frageOffen, frageSeit })
+    // the question open here as the order goes in: it marks the person's words before or after it (only the header differs)
+    const frage = { frageOffen, frageSeit }
     // an order for a review is the team's review from here on, not only once the compaction before it is done (M-b);
     // the framed text that goes in later is no `Start review …` to prompt.submit
     if (istReviewAuftrag(b.text)) {
@@ -2236,7 +2235,7 @@ async function auftragAusfuehren($: Dollar, b: Befehl, nehmen: () => Promise<boo
     ketteNeu()
     await mitgliedSchreiben($, { auftrag: eintrag })
     gelaufen = false
-    const r = await $.prompt.submit({ text: auftragText(b, spr, geprueft) })
+    const r = await $.prompt.submit({ text: auftragText(b, spr, frage) })
     if (r.drop !== undefined) {
       auftragAktiv = false
       rundeReview = null

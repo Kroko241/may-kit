@@ -2019,28 +2019,30 @@ async function fragend($: Parameters<TestBody>[0], on: Parameters<TestBody>[1]) 
   return { b, frageSeit: eintrag.frageSeit }
 }
 
-test('worker that asks: the answer to exactly that question runs with the header of the person\'s answer', async ($, on) => {
+test('worker that asks: the person\'s word runs with its header, each line marked against the open question', async ($, on) => {
   const { b, frageSeit } = await fragend($, on)
-  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { antwort: frageSeit, wortlaut: [{ at: Date.now(), text: 'Yes, go.' }] }))
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { antwort: frageSeit, wortlaut: [{ at: frageSeit - 60_000, text: 'Status?' }, { at: Date.now(), text: 'Yes, go.' }] }))
   await b.pollen()
   expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
   const text = b.eingang.at(-1)?.text ?? ''
-  expect(text.startsWith('Answer from the controller to your open question (now Sonnet high). ')).toBe(true)
-  expect(text).toContain('Only those words are their word, and only for exactly this question')
-  expect(text).toMatch(/> \[\d\d:\d\d\] Yes, go\./)
+  expect(text.startsWith("The person's word from the controller (now Sonnet high). ")).toBe(true)
+  expect(text).toContain('You have a question open; each line says whether it came before or after your question.')
+  expect(text).toContain('Only those words are their word, and only as far as they cover exactly this order')
+  expect(text).toMatch(/> \[\d\d:\d\d, before your question\] Status\?/)
+  expect(text).toMatch(/> \[\d\d:\d\d, after your question\] Yes, go\./)
   expect(text).not.toContain('lifts no gate')
   expect(text.endsWith(':\n\nSay hello.')).toBe(true)
   expect(b.eingang.at(-1)?.asUser).toBeFalsy()
 })
 
-test('worker that asks: an answer to another question runs at once, its header says it is unchecked', async ($, on) => {
+test('worker that asks: an answer without the person\'s words runs at once, its header says it is unchecked', async ($, on) => {
   const { b, frageSeit } = await fragend($, on)
   b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { antwort: frageSeit - 1 }))
   await b.pollen()
   expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
   const text = b.eingang.at(-1)?.text ?? ''
   expect(text.startsWith('Answer from the controller (now Sonnet high). ')).toBe(true)
-  expect(text).toContain('the panel could not check')
+  expect(text).toContain("the panel could not add the person's words")
   expect(text).toContain('it lifts no gate')
 })
 
@@ -2133,7 +2135,7 @@ const wartenMs = (n: number) => {
   while (Date.now() < von + n) {}
 }
 
-test('controller: an answer to a worker without an open question goes out unchecked (H1)', async ($, on) => {
+test('controller: a decision for a worker without an open question carries the person\'s words (Marius, 16.12.)', async ($, on) => {
   const b = teamBuehne($, on, 'c-1')
   b.zustand.set('auto', true)
   arbeiterSetzen(b, ['1'])
@@ -2143,10 +2145,23 @@ test('controller: an answer to a worker without an open question goes out unchec
   await b.beginn('t1')
   await b.ende('t1')
   await b.warten()
-  expect(b.speicher.get('befehl:w1')).toMatchObject({ text: 'Yes, start part two.', antwort: -1 })
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ text: 'Yes, start part two.', antwort: -1, wortlaut: [{ text: 'Tell 1: yes.' }] })
 })
 
-test('worker without an open question: an answer runs at once, with the header of an unchecked answer (H1)', async ($, on) => {
+test('worker without an open question: the person\'s word runs at once with its header, no line marked', async ($, on) => {
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $)
+  b.befehle.length = 0
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { antwort: -1, wortlaut: [{ at: Date.now(), text: 'Tell 1: yes.' }] }))
+  await b.pollen()
+  expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
+  const text = b.eingang.at(-1)?.text ?? ''
+  expect(text.startsWith("The person's word from the controller (now Sonnet high). ")).toBe(true)
+  expect(text).toContain('You have no question open')
+  expect(text).toMatch(/> \[\d\d:\d\d\] Tell 1: yes\./)
+})
+
+test('worker without an open question: an answer without the person\'s words has the header of an unchecked answer (H1)', async ($, on) => {
   const b = arbeiterBuehne($, on)
   await alsArbeiter(b, $)
   b.befehle.length = 0
@@ -2169,7 +2184,9 @@ test('worker reload: the open question comes back from the own entry, the answer
   b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { id: 'b-2', antwort: frageSeit, wortlaut: [{ at: Date.now(), text: 'Yes.' }] }))
   await b.pollen()
   expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
-  expect(b.eingang.at(-1)?.text.startsWith('Answer from the controller to your open question (now Sonnet high). ')).toBe(true)
+  const text = b.eingang.at(-1)?.text ?? ''
+  expect(text.startsWith("The person's word from the controller (now Sonnet high). ")).toBe(true)
+  expect(text).toMatch(/> \[\d\d:\d\d, after your question\] Yes\./)
 })
 
 test('controller, auto off: a question asked while the controller\'s turn ran is not answered by the press (M3)', async ($, on) => {
@@ -2189,7 +2206,8 @@ test('controller, auto off: a question asked while the controller\'s turn ran is
   await ui.press({ key: 'auftraege' })
   await b.warten()
   await ui.unmount()
-  expect(b.speicher.get('befehl:w1')).toMatchObject({ antwort: -1 })
+  // what the person typed before the question goes along; the worker sees it marked "before your question"
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ antwort: -1, wortlaut: [{ text: 'Status?' }] })
 })
 
 test('controller: an answer to `free` is not sent, and the toast says so (H1)', async ($, on) => {
@@ -2218,10 +2236,11 @@ test('controller: a prompt from the SDK is no word of the person for an answer (
   await b.ende('t1')
   await b.warten()
   expect(b.speicher.get('befehl:w1')).toMatchObject({ antwort: -1 })
+  expect((b.speicher.get('befehl:w1') as { wortlaut?: unknown }).wortlaut).toBeUndefined()
 })
 
 // 0f419fb, M1 (PROBE-A): the person types into the running turn after the question came during it
-test('controller, auto off: of what the person typed, only the words after the question go with the answer (M1; review a88b6e6, H1)', async ($, on) => {
+test('controller, auto off: what the person typed before and after the question goes with the answer, the turn\'s words (M1; review a88b6e6, H1)', async ($, on) => {
   const b = teamBuehne($, on, 'c-1')
   arbeiterSetzen(b, ['1'])
   await alsController(b, $)
@@ -2241,10 +2260,12 @@ test('controller, auto off: of what the person typed, only the words after the q
   await ui.press({ key: 'auftraege' })
   await b.warten()
   await ui.unmount()
-  // the words decide at the worker: "Status?" came before the question and is not carried
-  const b1 = b.speicher.get('befehl:w1') as { antwort: number; wortlaut?: { text: string }[] }
+  // both go along; the worker marks "Status?" before its question and "And one more thing" after it (team.test.ts)
+  const b1 = b.speicher.get('befehl:w1') as { antwort: number; wortlaut?: { at: number; text: string }[] }
   expect(b1.antwort).toBeGreaterThan(0)
-  expect(b1.wortlaut?.map(w => w.text)).toEqual(['And one more thing'])
+  expect(b1.wortlaut?.map(w => w.text)).toEqual(['Status?', 'And one more thing'])
+  expect(b1.wortlaut![0]!.at).toBeLessThan(b1.antwort)
+  expect(b1.wortlaut![1]!.at).toBeGreaterThan(b1.antwort)
 })
 
 test('controller: a header the panel cannot read is counted in a toast, not dropped silently (L5)', async ($, on) => {

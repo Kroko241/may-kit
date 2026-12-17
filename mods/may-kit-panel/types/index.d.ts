@@ -118,14 +118,16 @@ export type Befehl = {
   text: string
   at: number
   /**
-   * The order answers the worker's open question: its `frageSeit`. Set by the controller's panel alone, and
-   * only when the person wrote there after the question (plan docs/plans/2026-12-15-antwort-durchlass.md).
+   * The order is an answer or decision of the person (`· answer`): the worker's `frageSeit` when a question was
+   * open there and the person wrote after it, else -1. Set by the controller's panel alone; it decides nothing
+   * since the decision without a question (plan docs/plans/2026-12-16-team-ohne-bestaetigung.md).
    */
   antwort?: number
   /**
-   * With a checked `antwort`: the prompts the person typed in the controller chat after the question, as the
-   * controller's panel recorded them (newest last, at most 3, each cut to 1200 characters). Only these words lift
-   * a gate at the worker (CLAUDE.md §3c; review a88b6e6, H1); without them the answer counts as unchecked.
+   * With `antwort`: the prompts the person typed in the controller chat up to the turn that wrote the order, at
+   * most 6 h before it, as the controller's panel recorded them (newest last, at most 3, each cut to 1200
+   * characters). Only these words lift a gate at the worker, as far as they cover the order (CLAUDE.md §3c;
+   * review a88b6e6, H1); without them the answer counts as unchecked.
    */
   wortlaut?: { at: number; text: string }[]
 }
