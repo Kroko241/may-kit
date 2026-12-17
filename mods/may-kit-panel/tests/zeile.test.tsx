@@ -2449,6 +2449,26 @@ test('controller, auto off: what the person types after the turn that wrote the 
   expect(w?.map(x => x.text)).toEqual(['Tell 1: yes.'])
 })
 
+test('controller, auto on: what the person typed into the running turn does not hold the orders back (hotfix 0.16.1)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['1', '2'])
+  await alsController(b, $)
+  await b.person('Status?')
+  wartenMs(3)
+  await b.beginn('t1')
+  wartenMs(3)
+  // the person writes into the turn that is running
+  await b.person('And one more thing')
+  wartenMs(3)
+  b.antwortSetzen(ZWEI_AUFTRAEGE)
+  await b.ende('t1')
+  await b.warten()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ an: 'w1', text: 'Implement stage 3.' })
+  expect(b.speicher.get('befehl:w2')).toMatchObject({ an: 'w2', text: 'Plan the next part.' })
+  expect(await ($.ui.mount({ ...BAND, surface: 'vscode' }).then(async ui => { const k = await ui.find({ key: 'auftraege' }); await ui.unmount(); return k }))).toBeUndefined()
+})
+
 test('controller: a header the panel cannot read is counted in a toast, not dropped silently (L5)', async ($, on) => {
   const b = teamBuehne($, on, 'c-1')
   b.zustand.set('auto', true)
