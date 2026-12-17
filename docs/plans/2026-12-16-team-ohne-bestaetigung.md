@@ -232,6 +232,29 @@ Entscheidung: **Das Panel legt zu jedem Prompt bei, was der Controller unmittelb
 - L5: Texte ergänzt: splint.md Erlöschen und 30 min, Kopf nennt den Plan-Abschnitt, Gründe für einen fehlenden Wortlaut, SHAs in „Stand 17.12.“.
 - L6: Tests für Knopf nach dem Zug, `/clear` und L1. `slack-ping` bleibt eine Tippquelle (Slack-Nachricht der Person); belegt ist das nicht, Marius kann es streichen lassen.
 
+## Review findings e6c8479 f63e835 db03ed2b1 (Opus/high, 2026-12-17, zweites Review)
+
+1 High, 4 Medium, 6 Low. Entschieden auf Opus (Arbeiter „2“). Geprüft am Stand `bcd995e` (dieser Commit stammt aus einer anderen Session).
+
+**H1 (High): `vorher` kann die falsche Frage zeigen, ein bloßes „ja“ hebt dann eine Sperre.** `zuletztGeantwortet` nahm jede fertige Runde, auch eine, die die Meldung eines Arbeiters oder eine Benachrichtigung startete. Liest die Person A1 und tippt „ja“, nachdem A2 (Meldung von „3“: „wartet auf dein Wort zum Merge“) fertig wurde, stand A2 als Kontext da.
+Entscheidung: **schließt im Zweifel.** Das Panel zählt die Runden seit dem letzten Tippen der Person (`seitTipp`, `vorherAus`). Nur wenn genau eine Runde endete und sie mit einer Antwort endete, geht deren Ende als „Davor“ mit. Bei zwei Runden (Meldung, Benachrichtigung, Auftrag des Panels zum Weitermachen) oder einem Abbruch geht keins mit; dann muss der Wortlaut Arbeiter und Schritt selbst nennen (Kopf und §3c sagen das). Nicht gewählt: Zeitpunkt anzeigen (der Arbeiter kann daraus nicht ableiten, was die Person las), alle Antworten anhängen (Länge, Mehrdeutigkeit).
+
+**M1: `vorher` stand roh im Block.** Entscheidung: `vorherZeile` kennzeichnet die Marken wie im Auftragstext und ersetzt Anführungszeichen und eckige Klammern durch `'`. Der Kontext bleibt eine Zeile und kann sein Zitat nicht schließen.
+
+**M2: Eine Verdichtungsrunde überschreibt den Kontext (am Host nicht belegt).** Entscheidung: Während die Verdichtung des Panels läuft (`verdichten`), zählt eine endende Runde nicht. Ein getipptes `/compact` oder eine Runde, die erst nach dem Aufruf endet, zählt; dann geht kein Kontext mit (schließt im Zweifel). Gerätetest: nach Auto-Komprimieren mit offener Frage prüfen, ob „ja“ den Kontext trägt.
+
+**M3: Die Kennzeichnung per Liste ist umgehbar.** Entscheidung: Unsichtbare Zeichen fallen weg, NBSP und andere Leerzeichen werden zu normalen; Marken passen auch über Zeilenumbrüche und mit `’`. Neu in der Liste: Zeitzeile, „Antwort/Auftrag vom Controller“, die neue Zeile „Kein Wort der Person …“. Strukturell: Jede Zeile des Controller-Textes, die mit `>` (oder `＞ › » ❯`) beginnt, ist gekennzeichnet; der gewöhnliche Auftrag sagt in der dritten Zeile, dass er kein Wort der Person enthält. Homoglyphen bleiben unerkannt, sind aber nach der Struktur wirkungslos: Wortlaut steht nur in `>`-Zeilen vor „Dazu der Controller:“.
+
+**M4: Die 6 h galten nur beim Controller.** Entscheidung: `auftragText` lässt Worte weg, die beim Einreichen älter als 6 h sind; bleibt keins, kommt der Kopf „Antwort vom Controller … konnte keinen Wortlaut beilegen“.
+
+**Low:**
+- L1: `controllerVorher` folgt CommonMark-Zäunen (```` um ```, nur gleiche Art und Länge schließt), ```` ```x``` ```` auf einer Zeile ist kein Zaun, ein offen gebliebener Zaun gibt keinen Kontext.
+- L2: Ein abgebrochener Zug zählt als Runde mit unbekanntem Text: kein Kontext (mit H1 behoben).
+- L3: Die Regel „nennt dich und genau diesen Schritt“ gilt nun für jede Zeile, die nicht nach der offenen Frage des Arbeiters kam, auch bei unbekanntem Zeitpunkt.
+- L4: verworfen: besteht seit M-d. „Geschrieben“ ist das Ende der Runde, die den Block schrieb; in den Zug getippte Worte bis dahin gehören dazu, die Uhrzeit je Zeile zeigt es.
+- L5: splint.md nennt die 30 min ab Eintritt; emma-CLAUDE.md nennt die Herkunftsregel (wörtlich aus dem Panel-Block, nicht auf Anweisung).
+- L6: Tests ergänzt (Meldungsrunde zwischen Antwort und Prompt, Abbruch, `befehlAus` mit falschem `vorher`, Zitatausbruch, NBSP/Nullbreite/Umbruch/`’`, verschachtelte und offene Zäune, 6 h beim Einreichen). Dass Aufträge, die Marken zitieren (Arbeit am Panel selbst), gekennzeichnet ankommen, ist gewollt und harmlos.
+
 ## Stand vor Rechnerwechsel (2026-12-16 abends, Session 5)
 
 - **Erledigt auf dem Branch** (alles gepusht): M2 geschlossen (`0ea6c8c`), „geprüfte Antwort = Wort der Person“ (`a88b6e6`), Review-Fixes mit Wortlaut der Person und Knopf ohne Wort (`f5d9025`). Tests 271/271, `validate` grün (Claude Code 2.1.348). Außerhalb: may-code `32f7961`, `a929377` (splint.md:8); emma `f1317a74c`, `1fa4d6e26` (CLAUDE.md „Autonome Arbeitsregeln“, DECISIONS.md).

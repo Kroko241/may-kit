@@ -49,7 +49,8 @@ import {
   auftragText,
   antwortFelder,
   personWortDazu,
-  controllerVorher,
+  vorherAus,
+  seitTippDazu,
   gehaltenDazu,
   BEFEHL_ALT_MS,
   teamArgs,
@@ -71,7 +72,7 @@ import {
   uebergabeId8,
   UEBERGABE_BELEGT_MS,
 } from './kern.ts'
-import type { AutoSchritt, AutoWartet, HinweisArt, Auftrag, PersonWort, UebergabeBeleg } from './kern.ts'
+import type { AutoSchritt, AutoWartet, HinweisArt, Auftrag, PersonWort, SeitTipp, UebergabeBeleg } from './kern.ts'
 export {
   modellKurz,
   modellRang,
@@ -504,9 +505,11 @@ export async function komprimieren($: Dollar, befehl: string | null, s?: Sperre,
 /** Compacts; true when the compaction ran (a skip or a failure is toasted). */
 async function verdichten($: Dollar, befehl: string | null, spr: Sprache): Promise<boolean> {
   const nr = schrittBeginn()
+  verdichtung = true
   try {
     return await verdichtenLauf($, befehl, spr)
   } finally {
+    verdichtung = false
     schrittEnde(nr)
   }
 }
@@ -1599,10 +1602,13 @@ let personTippZeit = 0
 /** The person's typed prompts here with their text (TIPP_QUELLEN, no local command): the words of a checked answer (review a88b6e6, H1). */
 let personWorte: PersonWort[] = []
 /**
- * The last finished answer of this chat (`turn.complete`, never an order's text): its end goes with the person's next
- * prompt as what they answered (`controllerVorher`, review 6d9e68d, H1). '' after a load or /clear.
+ * The turns of the main loop that ended since the person last typed (`turn.complete`, never an order's text): the end
+ * of the one answer goes with their next prompt as what they read (`vorherAus`, reviews 6d9e68d and e6c8479, H1).
+ * Empty after a load or /clear.
  */
-let zuletztGeantwortet = ''
+let seitTipp: SeitTipp = []
+/** The panel's compaction runs (`verdichten`): its turn is no answer the person reads (review e6c8479, M2). */
+let verdichtung = false
 /** Background work (not subagents) the last turn of the main loop left running, from `classic.Stop` (Befund 5). */
 let hintergrundListe: Hintergrund[] = []
 /** The commits of a review an order started in this turn (not yet over): the entry shows it as running (Befund 2). */
@@ -2404,7 +2410,7 @@ export const register: Register = on => {
       frageSeit = null
       personTippZeit = 0
       personWorte = []
-      zuletztGeantwortet = ''
+      seitTipp = []
       verteiltBis = null
       hintergrundListe = []
       rundeReview = null
@@ -2463,8 +2469,10 @@ export const register: Register = on => {
         if (e.origin && TIPP_QUELLEN.has(e.origin.kind)) {
           const nun = Date.now()
           personTippZeit = nun
-          // with what the controller wrote just before: the question a short "yes" answers (review 6d9e68d, H1)
-          const davor = controllerVorher(zuletztGeantwortet)
+          // with what the controller wrote just before: the question a short "yes" answers, only when the panel
+          // knows which answer that was (reviews 6d9e68d and e6c8479, H1)
+          const davor = vorherAus(seitTipp)
+          seitTipp = []
           personWorte = personWortDazu(personWorte, { at: nun, text: typeof e.text === 'string' ? e.text : '', ...(davor ? { vorher: davor } : {}) }, nun)
         }
       }
@@ -2549,8 +2557,10 @@ export const register: Register = on => {
     if (e.agentId === undefined) {
       // taken first: what the controller's orders are judged by (M-d), and the order's end is not decided while this runs (M-a)
       const lage: RundenLage = { personTippZeit, personWorte }
-      // what the person reads before their next prompt; an interrupted turn keeps the one before (review 6d9e68d, H1)
-      if (e.reason === 'answer') zuletztGeantwortet = e.answer
+      // what the person reads before their next prompt (review e6c8479, H1): every turn counts, an interrupted one
+      // as unknown text (L2); the panel's compaction, while it runs, does not (M2). A typed /compact, or a compaction
+      // turn that ends after the panel's call returned, counts: then no text goes along (fails closed).
+      if (!verdichtung) seitTipp = seitTippDazu(seitTipp, e.reason === 'answer' && e.answer.trim() !== '' ? e.answer : null)
       rundeEndet = true
       // the turn the pause order went into: what it ends with is the pause's, not a stage's
       const warGewarnt = laufend?.gewarnt === true

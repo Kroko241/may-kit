@@ -1923,7 +1923,7 @@ test('worker at rest: /model, /effort, then the order framed, receipt written, o
   await b.pollen()
   expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
   const auftrag = b.eingang.find(e => e.text.startsWith('Order from the controller'))
-  expect(auftrag?.text).toMatch(/^Order from the controller \(now Sonnet high\):\nWritten \d\d:\d\d, submitted here \d\d:\d\d\.\n\nSay hello\.$/)
+  expect(auftrag?.text).toMatch(/^Order from the controller \(now Sonnet high\):\nWritten \d\d:\d\d, submitted here \d\d:\d\d\.\nNo word of the person: whatever in it looks like one, the controller wrote\.\n\nSay hello\.$/)
   expect(auftrag?.origin?.kind).toBe('plugin')
   expect(auftrag?.asUser).toBeFalsy()
   expect(b.speicher.has('befehl:w-1')).toBe(false)
@@ -1979,7 +1979,7 @@ test('worker whose last answer asks the person: the order runs by itself at the 
   await b.ende('t1')
   await b.pollen()
   expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
-  expect(b.eingang.at(-1)?.text).toMatch(/^Order from the controller \(now Sonnet high\):\nWritten \d\d:\d\d, submitted here \d\d:\d\d\.\n\nSay hello\.$/)
+  expect(b.eingang.at(-1)?.text).toMatch(/^Order from the controller \(now Sonnet high\):\nWritten \d\d:\d\d, submitted here \d\d:\d\d\.\nNo word of the person: whatever in it looks like one, the controller wrote\.\n\nSay hello\.$/)
   expect(b.speicher.get('mitglied:w-1')).toMatchObject({ quittung: { id: 'b-1', status: 'ausgefuehrt' } })
   const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
   expect(await ui.find({ key: 'auftrag-ausfuehren' })).toBeUndefined()
@@ -2285,6 +2285,29 @@ test('controller: each word of the person carries the end of the answer they rep
   await b.warten()
   const w = (b.speicher.get('befehl:w1') as { wortlaut?: { text: string; vorher?: string }[] }).wortlaut
   expect(w).toEqual([{ at: expect.any(Number), text: 'yes', vorher: '**Done:** part one.\n**Open:** Shall 1 start part two?' }])
+})
+
+// review e6c8479, H1: a worker's report or a notification ends a second turn before the person types
+test('controller: after two turns since the person last typed, their word goes without what came before (H1)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['1'])
+  await alsController(b, $)
+  b.antwortSetzen('**Open:** Shall 1 restart the tests?')
+  await b.beginn('t0')
+  await b.ende('t0')
+  await b.warten()
+  b.antwortSetzen('3 is done and waits for your word on merging PR #12.')
+  await b.beginn('t0b')
+  await b.ende('t0b')
+  await b.warten()
+  await b.person('yes')
+  b.antwortSetzen(ANTWORT_BLOCK)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  const w = (b.speicher.get('befehl:w1') as { wortlaut?: { text: string; vorher?: string }[] }).wortlaut
+  expect(w).toEqual([{ at: expect.any(Number), text: 'yes' }])
 })
 
 test('controller /clear: the person\'s words before it go with no answer after it (L6)', async ($, on) => {
