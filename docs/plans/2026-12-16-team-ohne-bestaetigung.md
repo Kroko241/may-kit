@@ -201,6 +201,13 @@ Keine Sperre heben weiterhin: destruktive Eingriffe mit Datenverlust, jede Best�
 
 Modell: Opus high setzt um, denn es ist neue Sicherheitslogik (globale CLAUDE.md §3).
 
+## Stand 17.12. (Laptop, Arbeiter „2“, Branch `dev`)
+
+- **Umgesetzt** auf Opus high (Abschnitt „Bedingtes Wort und Entscheidung ohne Frage“, Schritte 1 und 2): `kern.ts` (`wortlautFuer(worte, bis)`, `antwortFelder`, `antwortGeprueft(b)` nur am Wortlaut, `auftragText(b, sprache, frage)` mit Marken, Köpfe DE/EN, Hilfetext), `register.tsx` (reicht die Frage-Lage statt `geprueft`), `types/index.d.ts`, Tests in `team.test.ts` und `zeile.test.tsx`, Version 0.18.0. Regeltexte: may-kit `CLAUDE.md` §3c und `README.md`, may-code `.claude/rules/splint.md:8`, emma `CLAUDE.md` „Autonome Arbeitsregeln“ und `DECISIONS.md` (neuer Eintrag 17.12.). PR #11 ist durch `dev` ersetzt; der Release läuft als PR `dev` → `main`.
+- **Kleine Abweichungen vom Plan:** `wortlautFuer` nimmt zusätzlich nur Prompts bis 6 h vor `bis` (bisher nur über `personWortDazu` beim Speichern begrenzt). `antwortKopfUngeprueft` bleibt als eigener Kopf, sein Text sagt jetzt, dass der Wortlaut fehlt (der alte Satz „nach deiner Frage“ passte ohne Frage nicht mehr). Die Marken im M1-Fall prüft `team.test.ts` an `auftragText`; `zeile.test.tsx` prüft dort, dass beide Prompts mit ihren Zeiten vor und nach der Frage mitgehen.
+- **Prüfung:** `claude plugin test` 273/273, `claude plugin validate` grün (Claude Code 2.1.348).
+- **Offen:** Opus-Review (Schritt 3), danach Release `dev` → `main` nur auf Marius' Wort und wenn „1“, „3“, „4“ ruhen (Schritt 4), dann Geräteprüfung Punkte 1–4.
+
 ## Stand vor Rechnerwechsel (2026-12-16 abends, Session 5)
 
 - **Erledigt auf dem Branch** (alles gepusht): M2 geschlossen (`0ea6c8c`), „geprüfte Antwort = Wort der Person“ (`a88b6e6`), Review-Fixes mit Wortlaut der Person und Knopf ohne Wort (`f5d9025`). Tests 271/271, `validate` grün (Claude Code 2.1.348). Außerhalb: may-code `32f7961`, `a929377` (splint.md:8); emma `f1317a74c`, `1fa4d6e26` (CLAUDE.md „Autonome Arbeitsregeln“, DECISIONS.md).

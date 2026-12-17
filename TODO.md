@@ -2,11 +2,11 @@
 
 **Weiter geht es hier.** Stand 2026-12-17 (Laptop, Arbeiter „2“).
 
-**Branches:** nur `main` (Produktion) und `dev` (Arbeitsbranch), keine Feature-Branches (Weisung Marius 17.12.; CLAUDE.md §8). Auf `main` steht may-kit-panel 0.16.0. Auf `dev` liegt 0.17.0 (ehemals `team-ohne-bestaetigung`, PR #11 ersetzt) samt `origin/main`; M2 ist dort geschlossen (`0ea6c8c`). Das Release `dev` → `main` kommt nur auf Marius' Wort.
+**Branches:** nur `main` (Produktion) und `dev` (Arbeitsbranch), keine Feature-Branches (Weisung Marius 17.12.; CLAUDE.md §8). Auf `main` steht may-kit-panel 0.16.0. Auf `dev` liegt 0.18.0 (ehemals `team-ohne-bestaetigung`, PR #11 ersetzt, dazu bedingtes Wort und Entscheidung ohne Frage) samt `origin/main`; M2 ist dort geschlossen (`0ea6c8c`). Das Release `dev` → `main` kommt nur auf Marius' Wort.
 
 ## Offen
 
-- [ ] **Team ohne Bestätigung (0.17, Weisung Marius 16.12.): Merge, Geräteprüfung.** Opus-Review erledigt (d595304). Dazu im selben PR: geprüfte Antwort gilt als Wort der Person (§3c, Weisung 16.12. ~20:08); offen, ob die Ausnahme für destruktive Eingriffe bleiben soll (Plan, Abschnitt „Geprüfte Antwort gilt als Wort der Person“). Vor dem Merge: Plan-Abschnitt „Bedingtes Wort und Entscheidung ohne Frage“ umsetzen (Weisung 16.12. abends: am 17.12. am Laptop), dann Opus-Review zusammen mit f5d9025, a929377 (may-code), 1fa4d6e26 (emma). Merge erst danach und wenn die Mietvertrags-Arbeiter „1“, „3“, „4“ ruhen (Wort Marius über den Controller). Plan `docs/plans/2026-12-16-team-ohne-bestaetigung.md`, Abschnitt „Verifikation am Gerät“, Punkte 1–3. Branch `dev`.
+- [ ] **Team ohne Bestätigung (0.18 auf `dev`): Opus-Review, Release, Geräteprüfung.** Umgesetzt: Aufträge ohne Klick (0.17), Wort der Person mit Wortlaut, bedingtes Wort und Entscheidung ohne Frage (17.12.). Offen: Opus-Review der Commits aus dem Plan-Abschnitt „Stand 17.12.“ zusammen mit f5d9025, a929377 (may-code), 1fa4d6e26 (emma). Release `dev` → `main` erst danach, nur auf Marius' Wort, und wenn die Mietvertrags-Arbeiter „1“, „3“, „4“ ruhen. Plan `docs/plans/2026-12-16-team-ohne-bestaetigung.md`, Abschnitte „Verifikation am Gerät“ (Punkte 1–3) und „Verifikation am Gerät (zusätzlich zu oben)“ (Punkt 4).
 - [ ] **Geräteprüfung von PR #8** (Plan `docs/plans/2026-12-16-controller-befunde-2-5.md`, Abschnitt „Verifikation“, Punkte 1–4): Review-Sperre in der Teamzeile, Hintergrund-Befehl hält Aufträge an, Auftragskopf „Auftrag vom Controller (jetzt …)“, `reported HH:MM` ohne alten Auftrag. Panels < 0.15 melden Review, Subagent und Hintergrund nicht: Alle Chats nach dem Update neu laden.
 - [ ] **Bewusst nicht behoben aus dem Review von PR #8** (Begründung im PR-Text):
   - L-b: die Gegenrichtung, nicht im Plan.
