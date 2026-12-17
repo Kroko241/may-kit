@@ -2,7 +2,7 @@
 
 **Weiter geht es hier.** Stand 2026-12-17 (Laptop, Arbeiter „2“).
 
-**Branches:** nur `main` (Produktion) und `dev` (Arbeitsbranch), keine Feature-Branches (Weisung Marius 17.12.; CLAUDE.md §8). Auf `main` steht may-kit-panel 0.16.0. Auf `dev` liegt 0.18.0 (ehemals `team-ohne-bestaetigung`, PR #11 ersetzt, dazu bedingtes Wort und Entscheidung ohne Frage) samt `origin/main`; M2 ist dort geschlossen (`0ea6c8c`). Das Release `dev` → `main` kommt nur auf Marius' Wort.
+**Branches:** nur `main` (Produktion) und `dev` (Arbeitsbranch), keine Feature-Branches (Weisung Marius 17.12.; CLAUDE.md §8). Auf `main` steht may-kit-panel 0.16.1 (Hotfix PR #17, eingespeiste Nachricht hält Aufträge nicht mehr; `main` ist in `dev` gemergt). Das Panel im Haupt-Klon `may-kit` zieht 0.16.1 beim nächsten Update; Chats danach neu laden. Auf `dev` liegt 0.18.0 (ehemals `team-ohne-bestaetigung`, PR #11 ersetzt, dazu bedingtes Wort und Entscheidung ohne Frage) samt `origin/main`; M2 ist dort geschlossen (`0ea6c8c`). Das Release `dev` → `main` kommt nur auf Marius' Wort.
 
 ## Offen
 
