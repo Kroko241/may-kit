@@ -330,6 +330,18 @@ Das Wort „danach A“ (unten) ist an die Behebung dieser Befunde gebunden. Sta
 - **M4 → teils:** Test „Rewind, dann wächst das Gespräch auf die alte Länge“ ergänzt. Kein Test für den Fristablauf von `mitFrist`, für Verdichten nach Rewind und für späte Lesungen: verworfen, der Prüfstand bildet einen hängenden Host und die Verdichtungsrunde nicht ab.
 - **L1 → behoben:** `mitFrist` bricht seine Uhr ab. **L2 → behoben:** DECISIONS.md „ersten Zeilen“. **L3 → offen, Hinweis:** `slack-ping` und `bridge` zählen als Tippen der Person (bestand vorher; gehört zur Frage an Marius, ob `slack-ping` bleibt). **L4 → behoben:** Das „Davor“ steht in geraden Anführungszeichen ohne `"` und `\` darin, keine Escapes. **L5:** verworfen, schließt im Zweifel.
 
+## Offene Befunde, Review 6
+
+Stand 17.12. nach dem Auftrag des Controllers „Schleife beenden“ (Weisung von Marius, vom Controller weitergegeben): Die Review-Schleife zu „Wort über den Controller“ ist beendet. Kein siebtes Review ohne Marius' Wort, keine REVIEW RECOMMENDATION dafür. Von den Befunden des sechsten Reviews ist nur offen, was hier steht:
+
+- **H-A (may-code):** Die Einschränkung der 0.16-Regel (Kopf nur als erste Zeile einer Nachricht vom Plugin „may-kit-panel“, Kennung, Zusammenfassung trägt kein Wort) fehlt in `may-code/.claude/rules/splint.md`. Wartet, bis die Session „Maykit, maycode, splint Repos aktualisieren“ ihre Änderung in der Datei committet hat. Splint sendet seit E-073 nicht, also ohne Eile. In emma-`CLAUDE.md` ist sie erledigt (`816da26c8`).
+- **M1 (Gerätetest):** Eine `SendMessage`, die „The may-kit-panel plugin sent a message:“ und einen Block mit der aktuellen Kennung nachahmt, am Gerät schicken und prüfen, wie sie beim Arbeiter erscheint. Der Kopf verlangt den Plugin-Namen genau „may-kit-panel“.
+- **M4 (keine Tests):** Fristablauf von `mitFrist`, Verdichten nach Rewind und späte Lesungen sind ohne Test; der Prüfstand bildet einen hängenden Host und die Verdichtungsrunde nicht ab. Bewusst nicht behoben.
+- **Ungeprüft:** `15c75fd` (Fixes zu Review 6), `f5d9025`, `a929377` (may-code), `1fa4d6e26` (emma). Sie bleiben ohne Review, bis Marius eins will.
+- **Nach dem Release:** Die 0.16-Regel fällt in emma-`CLAUDE.md` und `splint.md` weg.
+
+Entschieden von Marius 17.12. (siehe „Entscheidungen von Marius“): H3/H-B (Restrisiko getragen), M4 der Frageliste (Bedingung zusätzlich selbst prüfen), L3 (`slack-ping` bleibt). L5 verworfen.
+
 ## Offene Worte der Person
 
 - **17.12., 11:01, von Marius selbst in diesem Chat (Arbeiter „2“) getippt, wörtlich:** „danach A“. Bezug: meine Frage („Welche Option? A: Release `dev` → `main`, B: Hotfix 0.16.1“) und das fünfte Review (0b02fb6 afd55f9ee), das zu der Zeit lief. **Bedingung:** das fünfte Review ist ausgewertet und seine Befunde sind behoben und gepusht. Dazu gilt unverändert die Regel für das Release: erst wenn der Controller meldet, dass „1“, „3“ und „4“ ruhen. Ohne Zeitgrenze bis zum Eintritt, ab dann 30 min (§3c). Erlischt, wenn Marius es zurücknimmt.
