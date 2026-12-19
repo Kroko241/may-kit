@@ -37,19 +37,7 @@ export type Modellwahl = {
 export type TeamRolle = { rolle: 'controller' | 'arbeiter'; name: string | null; teamName: string | null }
 
 /** The controller's picture of its team, for the chip: living workers, orders still lying in the store, two controllers claiming it. */
-export type TeamStand = { mitglieder: number; offen: number; konflikt: 'mehrere' | null; /** Orders of the last answer held for the "Send orders" button. */ gehalten?: number }
-
-/** An order for this worker that waits for the person (the last answer asks something): shown with the buttons Run and Discard. */
-export type AuftragWartet = {
-  id: string
-  vonName: string
-  modell: string
-  effort: string
-  /** The held order is the answer to this worker's question. */
-  antwort?: boolean
-  /** The held order has the text of the one this worker ran last (Befund 6). */
-  wiederholt?: boolean
-}
+export type TeamStand = { mitglieder: number; offen: number; konflikt: 'mehrere' | null; /** Orders held for the "Send orders" button (auto mode off, or its bound reached). */ gehalten?: number }
 
 /** The model and effort the session ran on before the first switch: what the "↺" button restores. */
 export type Vorher = { modell: string; effort: string | null }
@@ -88,9 +76,8 @@ export type Mitglied = {
   /** Since when the session rests or is busy, ms. */
   seit: number
   lebt: number
-  /** The last order run here; `text` at most 120 characters. */
-  /** The order run last: `text` shortened for the team line, `hash` of the full text (textHash) to know a repeat. */
-  auftrag?: { id: string; text: string; at: number; hash?: string }
+  /** The order run last: `text` shortened to 120 characters for the team line. */
+  auftrag?: { id: string; text: string; at: number }
   quittung?: Quittung
   /** Core line of the last answer (any turn that ends with one), at most 200 characters. */
   meldung?: string
@@ -131,10 +118,19 @@ export type Befehl = {
   text: string
   at: number
   /**
-   * The order answers the worker's open question: its `frageSeit`. Set by the controller's panel alone, and
-   * only when the person wrote there after the question (plan docs/plans/2026-12-15-antwort-durchlass.md).
+   * The order is an answer or decision of the person (`· answer`): the worker's `frageSeit` when a question was
+   * open there and the person wrote after it, else -1. Set by the controller's panel alone; it decides nothing
+   * since the decision without a question (plan docs/plans/2026-12-16-team-ohne-bestaetigung.md).
    */
   antwort?: number
+  /**
+   * With `antwort`: the prompts the person typed in the controller chat up to the turn that wrote the order, at
+   * most 6 h before it, as the controller's panel recorded them (newest last, at most 3, each cut to 1200
+   * characters), each with the end of what the controller wrote just before it (`vorher`, at most 400 characters,
+   * taken by the panel at the turn's end; review 6d9e68d, H1). Only these words lift a gate at the worker, as far
+   * as they cover the order (CLAUDE.md §3c; review a88b6e6, H1); without them the answer counts as unchecked.
+   */
+  wortlaut?: { at: number; text: string; vorher?: string }[]
 }
 
 declare module 'claude-code' {
@@ -183,8 +179,6 @@ declare module 'claude-code' {
       team: TeamRolle | null
       /** Controller only: the team as the store shows it, for the chip. */
       teamStand: TeamStand | null
-      /** Worker only: an order that waits for the person's word. */
-      auftragWartet: AuftragWartet | null
     }
   }
 }
