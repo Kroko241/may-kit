@@ -132,10 +132,11 @@ const WERT_OPTIONEN = new Set(["--project-ref", "--import-map", "--jobs", "-j", 
  * The command text with everything removed that is data, not a command: heredoc and here-string bodies,
  * and quoted strings that contain whitespace (commit messages, grep patterns, script bodies) — also over
  * several lines, with \" and `" inside double quotes and '' inside single quotes. An unclosed quote is data
- * up to the end. A quoted string without whitespace (a path) stays, unquoted. The lock CLI's call stays:
+ * up to the end. A quoted string without whitespace (a path) stays, unquoted (with its quotes when
+ * `anfuehrung` is set: functionsNamen must tell 'a' from the command a). The lock CLI's call stays:
  * what cliAufruf reads.
  */
-function ohneDaten(text, daten = /\s/) {
+function ohneDaten(text, daten = /\s/, anfuehrung = false) {
   let t = String(text || "");
   // bash heredoc; the terminator stands alone on its line, also as `EOF)` inside $(…)
   t = t.replace(/<<-?[ \t]*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\)|\r?\n|$)/g, "<<H");
@@ -170,7 +171,7 @@ function ohneDaten(text, daten = /\s/) {
       inhalt += d;
       j++;
     }
-    aus += !zu || daten.test(inhalt) ? '""' : inhalt;
+    aus += !zu || daten.test(inhalt) ? '""' : anfuehrung ? q + inhalt + q : inhalt;
     i = zu ? j + 1 : t.length;
   }
   return aus;
@@ -189,9 +190,90 @@ export function bereinigen(text) {
   return ohneDaten(text).replace(CLI_WEG, "$1 ");
 }
 
-/** Function names a `supabase functions deploy` deploys; "*" for a deploy without a name (all). */
-export function functionsNamen(bereinigt) {
+const NAME = /^[\w-]+$/;
+// $v, ${v}, ${v[@]}, with closers of the enclosing ( ) or { } behind it
+const VARIABLE = /^\$(?:(\w+)|\{(\w+)(?:\[[@*]\])?\})[)}]*$/;
+// a command or builtin that can set a variable in a way we do not read
+const UNLESBAR = /(?<![\w-])(?:eval|iex|Invoke-Expression|Set-Variable|New-Variable|read|mapfile|readarray|getopts)(?![\w-])|printf\s+-v\b/i;
+
+/** One list as written after `=`, `in` or before a pipe: its items, or null. PowerShell items must be quoted. */
+function listenItems(rhs, ps) {
+  let t = rhs.trim();
+  let teile;
+  if (ps) {
+    t = t.replace(/^@?\(([\s\S]*)\)$/, "$1").trim();
+    teile = t.split(",").map((x) => x.trim());
+  } else {
+    teile = t.split(/\s+/).filter(Boolean);
+  }
+  if (!teile.length) return null;
+  const items = [];
+  for (const x of teile) {
+    const g = x.match(/^(['"])(.*)\1$/);
+    if (ps && !g && !x.startsWith("$")) return null; // a bare word in PowerShell is a command, not a string
+    items.push(g ? g[2] : x);
+  }
+  return items;
+}
+
+/** Where a variable gets its value, as lists; null when any place is not plainly readable (or there is none). */
+function zuweisungen(n, q) {
+  const stellen = [];
+  if (n === "_") {
+    // the one `LIST | ForEach-Object { … $_ … }` of the text; any other pipeline into it is unknown
+    const lose = (q.match(/\|\s*(?:ForEach-Object|foreach|%)(?![\w-])/gi) || []).length;
+    const m = [...q.matchAll(/(?:^|[\n;&{(])\s*([^\n;&|{}]+?)\s*\|\s*(?:ForEach-Object|foreach|%)(?![\w-])/gi)];
+    if (lose !== 1 || m.length !== 1) return null;
+    return [{ rhs: m[0][1], ps: true }];
+  }
+  for (const m of q.matchAll(new RegExp(String.raw`\$${n}\s*([-+*/%]?)=(?!=)([^\n;&|]*)`, "g"))) {
+    if (m[1]) return null; // += and the like
+    stellen.push({ rhs: m[2], ps: true });
+  }
+  const fe = [...q.matchAll(new RegExp(String.raw`\bforeach\s*\(\s*\$${n}\s+in\s+([^\n{]*?)\)\s*\{`, "gi"))];
+  if (fe.length !== (q.match(new RegExp(String.raw`\$${n}\s+in\b`, "gi")) || []).length) return null;
+  for (const m of fe) stellen.push({ rhs: m[1], ps: true });
+  for (const m of q.matchAll(new RegExp(String.raw`(?<![\w$.:-])${n}(\+?)=(?:\(([^)]*)\)|([^\s;&|]*))`, "g"))) {
+    if (m[1]) return null;
+    stellen.push({ rhs: m[2] ?? m[3], ps: false });
+  }
+  const fo = [...q.matchAll(new RegExp(String.raw`\bfor\s+${n}\s+in\s+([^\n;]*?)\s*(?:;|\n)\s*do\b`, "g"))];
+  if (fo.length !== (q.match(new RegExp(String.raw`\bfor\s+${n}\s+in\b`, "g")) || []).length) return null;
+  for (const m of fo) stellen.push({ rhs: m[1], ps: false });
+  return stellen.length ? stellen : null;
+}
+
+/** The names a variable can hold at a deploy, read from the assignments in the same command; null if unsure. */
+function variableWerte(n, q, besucht = []) {
+  if (besucht.length > 4 || besucht.includes(n)) return null;
+  const stellen = zuweisungen(n, q);
+  if (!stellen) return null;
+  const werte = [];
+  for (const { rhs, ps } of stellen) {
+    const items = listenItems(rhs, ps);
+    if (!items) return null;
+    for (const it of items) {
+      const v = it.match(VARIABLE);
+      if (v) {
+        const innen = variableWerte(v[1] ?? v[2], q, [...besucht, n]);
+        if (!innen) return null;
+        werte.push(...innen);
+      } else if (NAME.test(it) && !it.startsWith("-")) werte.push(it);
+      else return null;
+    }
+  }
+  return werte;
+}
+
+/**
+ * Function names a `supabase functions deploy` deploys; "*" for a deploy without a name (all) and for a
+ * variable that cannot be resolved. `text` is the command text: with it, `$fn`, `${fn}` and `$_` resolve
+ * through `$fn = 'a'`, `$fns = @('a','b')`, `foreach ($fn in …)`, `LIST | ForEach-Object {…}`, `fn=a`
+ * and `for fn in a b; do …` of the same command. Without it every variable counts as unknown.
+ */
+export function functionsNamen(bereinigt, text = null) {
   const namen = [];
+  let q = null;
   for (const m of bereinigt.matchAll(new RegExp(String.raw`${SB}\s+functions\s+deploy\b([^\n;&|]*)`, "g"))) {
     const teile = m[1].trim().split(/\s+/).filter(Boolean);
     const eigene = [];
@@ -201,7 +283,13 @@ export function functionsNamen(bereinigt) {
         if (!t.includes("=") && WERT_OPTIONEN.has(t)) i++;
         continue;
       }
-      if (/^[\w-]+$/.test(t)) eigene.push(t);
+      if (NAME.test(t)) eigene.push(t);
+      else if (/[$`]/.test(t)) {
+        const v = t.match(VARIABLE);
+        q ??= text === null ? "" : ohneDaten(text, /\s/, true);
+        const werte = v && q && !UNLESBAR.test(q) ? variableWerte(v[1] ?? v[2], q) : null;
+        eigene.push(...(werte?.length ? werte : ["*"]));
+      }
     }
     namen.push(...(eigene.length ? eigene : ["*"]));
   }
@@ -273,7 +361,7 @@ export function klassifizieren(event, wurzel = root) {
   const bereiche = Object.keys(BEREICHE).filter((b) => BEREICHE[b].some((re) => re.test(rein) || (b === "release" && re.test(text))));
   const gits = gitBefehle(rein, event.cwd || wurzel, wurzel);
   if (gits.some((g) => INDEX.has(g.sub))) bereiche.unshift("git");
-  const functions = functionsNamen(rein);
+  const functions = functionsNamen(rein, text);
   for (const n of functions) bereiche.push(functionsBereich(n));
   return { text, bereiche: [...new Set(bereiche)], baum: gits.some(schreibtBaum), functions };
 }
