@@ -73,6 +73,46 @@ test("functions: one lock per function, a deploy without a name locks all", () =
   assert.deepEqual(bash("npx supabase functions list").bereiche, []);
 });
 
+test("functions: a variable in the same command resolves to its names, otherwise all", () => {
+  const f = (t) => bash(t).functions;
+  const ref = "--project-ref hmb";
+  // PowerShell: scalars, lists, loops, pipelines
+  assert.deepEqual(f(`$fn = 'send-expose'; npx supabase functions deploy $fn ${ref}`), ["send-expose"]);
+  assert.deepEqual(f(`$fn = "send-expose"\nnpx supabase functions deploy $fn ${ref}`), ["send-expose"]);
+  assert.deepEqual(f(`$fns = @('a','b'); foreach ($fn in $fns) { npx supabase functions deploy $fn ${ref} }`), ["a", "b"]);
+  assert.deepEqual(f(`$fns = 'a', 'b'; foreach ($fn in $fns) { npx supabase functions deploy $fn ${ref} }`), ["a", "b"]);
+  assert.deepEqual(f(`foreach ($fn in @('a','b')) { npx supabase functions deploy $fn ${ref} }`), ["a", "b"]);
+  assert.deepEqual(f(`foreach ($fn in 'a','b') { npx supabase functions deploy \${fn} ${ref} }`), ["a", "b"]);
+  assert.deepEqual(f(`'a','b' | ForEach-Object { npx supabase functions deploy $_ ${ref} }`), ["a", "b"]);
+  assert.deepEqual(f(`@('a','b') | % { npx supabase functions deploy $_ ${ref} }`), ["a", "b"]);
+  assert.deepEqual(bash(`foreach ($fn in @('a','b')) { npx supabase functions deploy $fn ${ref} }`).bereiche, ["functions-a", "functions-b"]);
+  // bash: scalar, loop, braces, quotes, array
+  assert.deepEqual(f(`fn=send-expose; npx supabase functions deploy "$fn" ${ref}`), ["send-expose"]);
+  assert.deepEqual(f(`for fn in a b c; do npx supabase functions deploy $fn ${ref}; done`), ["a", "b", "c"]);
+  assert.deepEqual(f(`for fn in a b; do\n  npx supabase functions deploy "\${fn}" ${ref}\ndone`), ["a", "b"]);
+  assert.deepEqual(f(`fns=(a b); for fn in "\${fns[@]}"; do npx supabase functions deploy $fn; done`), ["a", "b"]);
+  // not resolvable: all functions, never fewer
+  assert.deepEqual(f(`npx supabase functions deploy $fn ${ref}`), ["*"], "no assignment in the command");
+  assert.deepEqual(f(`$fn = Get-Name; npx supabase functions deploy $fn`), ["*"], "a command, not a string");
+  assert.deepEqual(f(`$fn = 'a b'; npx supabase functions deploy $fn`), ["*"], "no name");
+  assert.deepEqual(f(`$fn = 'a'; $fn += 'b'; npx supabase functions deploy $fn`), ["*"]);
+  assert.deepEqual(f(`$fn = $env:FN; npx supabase functions deploy $fn`), ["*"]);
+  assert.deepEqual(f(`foreach ($fn in Get-Names) { npx supabase functions deploy $fn }`), ["*"]);
+  assert.deepEqual(f(`foreach ($fn in (ls supabase/functions)) { npx supabase functions deploy $fn }`), ["*"]);
+  assert.deepEqual(f(`for fn in $(ls supabase/functions); do npx supabase functions deploy $fn; done`), ["*"]);
+  assert.deepEqual(f(`Get-Names | ForEach-Object { npx supabase functions deploy $_ }`), ["*"]);
+  assert.deepEqual(f(`'a','b' | Sort-Object | ForEach-Object { npx supabase functions deploy $_ }`), ["*"]);
+  assert.deepEqual(f(`$fn = 'a'; eval "fn=$X"; npx supabase functions deploy $fn`), ["*"]);
+  assert.deepEqual(f(`$fn = '-x'; npx supabase functions deploy $fn`), ["*"]);
+  assert.deepEqual(f(`$a = $b; $b = $a; npx supabase functions deploy $a`), ["*"], "loop of references");
+  assert.deepEqual(f(`$fn = 'a'; npx supabase functions deploy $fn.name`), ["*"]);
+  assert.deepEqual(bash(`npx supabase functions deploy $fn`).bereiche, ["functions"]);
+  // literal names stay as they are, also next to a variable
+  assert.deepEqual(f(`$fn = 'a'; npx supabase functions deploy x $fn`), ["x", "a"]);
+  assert.deepEqual(f(`$fn = 'a'; npx supabase functions deploy x $y`), ["x", "*"]);
+  assert.deepEqual(functionsNamen(bereinigen("supabase functions deploy $fn")), ["*"], "without the command text nothing resolves");
+});
+
 test("release, packages, heavy load", () => {
   assert.deepEqual(bash(".\\scripts\\merge.ps1 -Production").bereiche, ["release"]);
   assert.deepEqual(bash('& "C:/repo/scripts/merge.ps1" -Production -Pruefen').bereiche, ["release"]);
