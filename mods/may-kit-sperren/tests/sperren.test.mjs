@@ -207,6 +207,40 @@ test("a lock left by a call that was denied after the pre hook goes at the end o
   assert.equal(sperre(d, "git"), null);
 });
 
+// 2026-12-19: every further git call of the holder renewed the lock by 5 min with no cap from its start; with
+// an entry left in `werkzeuge` (no post hook) the session held git for 12 min while another one waited.
+test("the git lock never outlives 5 min from its start, however many commands follow; afterwards it starts afresh", OPT, () => {
+  const d = repo();
+  const lauf = (modus, nr) => spawnSync(process.execPath, [SKRIPT, modus], { input: ereignis("aaaa", "git commit --only a.ts -m x", nr), encoding: "utf8", env: umgebung(d), timeout: KIND_MS });
+  const datei = join(d, ".claude", "state", "sperren", "bereich-git.json");
+  const verschieben = (ms) => {
+    const s = JSON.parse(readFileSync(datei, "utf8"));
+    s.seit -= ms;
+    s.bis -= ms;
+    writeFileSync(datei, JSON.stringify(s));
+  };
+  assert.equal(lauf("pre", "t1").status, 0); // no post hook: the entry stays
+  const seit = sperre(d, "git").seit;
+  verschieben(4 * 60_000); // 4 min later: the follow-up command would renew it to 9 min from the start
+  assert.equal(lauf("pre", "t2").status, 0);
+  lauf("post", "t2");
+  const s = sperre(d, "git");
+  assert.equal(s.seit, seit - 4 * 60_000);
+  assert.ok(s.bis <= s.seit + 5 * 60_000, `bis ${s.bis - s.seit} ms ab Beginn`);
+  assert.deepEqual(s.werkzeuge, ["t1"]);
+  // the lock has run out (6 min from its start): the holder's next call takes it afresh, with a new start
+  verschieben(2 * 60_000);
+  assert.equal(lauf("pre", "t3").status, 0);
+  const neu = sperre(d, "git");
+  assert.equal(neu.sitzung, "aaaa");
+  assert.ok(neu.seit > Date.now() - 60_000, "seit beginnt neu");
+  assert.deepEqual(neu.werkzeuge, ["t3"]);
+  // ... and a foreign session is not kept out by the run-out lock either
+  verschieben(6 * 60_000);
+  assert.equal(hook(d, "pre", "bbbb", "git add b.ts", "1").status, 0);
+  assert.equal(sperre(d, "git").sitzung, "bbbb");
+});
+
 // Review finding 2026-11-17: the CLI's words inside a commit message or a grep pattern were read as a call.
 test("the lock CLI named inside data is no call", OPT, () => {
   assert.equal(cliAufruf('git commit --only a.md -m "docs: node sperren.mjs nehmen git wird abgelehnt"'), null);

@@ -688,6 +688,10 @@ function nehmen(b, id, grund, werkzeug, explizit, dauer, agent = null) {
     if (vorhanden) {
       // own lock: renew, never downgrade an explicit lock to an automatic one
       vorhanden.bis = Math.max(vorhanden.bis, sperre.bis);
+      // A short area never outlives TTL_KURZ from its start: follow-up commands of the session must not
+      // push it on (an entry left without a post hook held git for 12 min while another session waited).
+      // Once it has run out, the next call takes it afresh (sperreLesen drops the file, "seit" starts anew).
+      if (KURZ.has(b)) vorhanden.bis = Math.min(vorhanden.bis, vorhanden.seit + TTL_KURZ);
       if (explizit) Object.assign(vorhanden, { explizit: true, grund, leerlauf: dauer });
       // Every call of the session in the area is listed, and the lock goes with the last of them:
       // two calls that overlap (a subagent beside the main loop) must not free it under each other.
