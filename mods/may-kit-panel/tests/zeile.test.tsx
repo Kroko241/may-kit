@@ -7,8 +7,14 @@ const BAND = {
   plugin: 'may-kit-panel',
   component: 'AbovePrompt',
   requestId: 'above-prompt',
-  props: { hasSurvey: false, isWorking: false, maxRows: 3, bodyColumns: 80, scroll: { offset: 0, bodyRows: 3 } },
+  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 3, bodyColumns: 80, scroll: { offset: 0, bodyRows: 3 }, view: {} },
 } as const
+
+// The test runner has the timer, the mod's types (no DOM, no Node) do not name it.
+declare function setTimeout(fn: (...a: unknown[]) => void, ms?: number): unknown
+
+// `$.command.run` in a test raises command.run with its whole input: the person's Enter, 80 columns.
+const teamLauf = (args: string) => ({ command: 'team', args, origin: { kind: 'composer' as const }, presentation: { isFullscreen: false, columns: 80 } })
 
 const ORDER = 'Start review: commits 3f2a1b9, subagent Opus/high. Findings per CLAUDE.md §5: fix Low/Medium in your files, test, commit; write Critical/High into the plan and escalate, on Opus decide yourself.'
 
@@ -1744,7 +1750,7 @@ function teamBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], sid
 test('/team worker 1: the entry lands in the store with team, name and state; the chip names the role', async ($, on) => {
   const b = teamBuehne($, on, 's-1')
   await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
-  await $.command.run({ command: 'team', args: 'worker 1' })
+  await $.command.run(teamLauf('worker 1'))
   await b.warten()
   expect(b.speicher.get('mitglied:s-1')).toMatchObject({ sessionId: 's-1', rolle: 'arbeiter', name: '1', team: TEAM_ID, ruht: true, frage: false })
   const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
@@ -1760,7 +1766,7 @@ test('/team controller: the chip counts the living workers of its team, not thos
   b.speicher.set('mitglied:b', arbeiter('b', TEAM_ID, jetzt - 600_000))
   b.speicher.set('mitglied:c', arbeiter('c', 'c:/repo/anders#', jetzt))
   await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
-  await $.command.run({ command: 'team', args: 'controller' })
+  await $.command.run(teamLauf('controller'))
   await b.warten()
   const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
   expect((await ui.find({ key: 'team' }))?.props.label).toBe('Controller · planner (1)')
@@ -1770,10 +1776,10 @@ test('/team controller: the chip counts the living workers of its team, not thos
 test('/team off removes the entry and the chip', async ($, on) => {
   const b = teamBuehne($, on, 's-1')
   await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
-  await $.command.run({ command: 'team', args: 'worker 2' })
+  await $.command.run(teamLauf('worker 2'))
   await b.warten()
   expect(b.speicher.has('mitglied:s-1')).toBe(true)
-  await $.command.run({ command: 'team', args: 'off' })
+  await $.command.run(teamLauf('off'))
   await b.warten()
   expect(b.speicher.has('mitglied:s-1')).toBe(false)
   const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
@@ -1812,7 +1818,7 @@ function arbeiterSetzen(b: ReturnType<typeof teamBuehne>, namen: string[]) {
 
 async function alsController(b: ReturnType<typeof teamBuehne>, $: Parameters<TestBody>[0]) {
   await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
-  await $.command.run({ command: 'team', args: 'controller' })
+  await $.command.run(teamLauf('controller'))
   await b.warten()
 }
 
@@ -1910,7 +1916,7 @@ const BEFEHL = (jetzt: number, mehr: Record<string, unknown> = {}) => ({
 
 async function alsArbeiter(b: ReturnType<typeof arbeiterBuehne>, $: Parameters<TestBody>[0], controller = true) {
   await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
-  await $.command.run({ command: 'team', args: 'worker 1' })
+  await $.command.run(teamLauf('worker 1'))
   await b.warten()
   if (controller) b.speicher.set('mitglied:c-1', CONTROLLER(Date.now()))
 }
@@ -2568,7 +2574,7 @@ test('controller: blocks written before the chat became controller are not sent 
   await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
   await b.warten()
   liste.push(zeile('user', 'more drafting', 'u1'), zeile('assistant', ['WORKER ORDER → 1 · Sonnet high', '```', 'Draft two.', '```'].join('\n'), 'a1'))
-  await $.command.run({ command: 'team', args: 'controller' })
+  await $.command.run(teamLauf('controller'))
   await b.warten()
   await b.person('Status?')
   liste.push(zeile('user', 'Status?', 'u2'), zeile('assistant', 'All quiet.', 'a2'))
