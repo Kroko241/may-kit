@@ -240,8 +240,35 @@ export const DE = {
   zielUnbekannt: (name: string) => `Kein Arbeiter „${name}“ im Team`,
   zielMehrdeutig: (name: string) => `„${name}“ gibt es mehrfach im Team`,
   zielTot: (name: string) => `Arbeiter „${name}“ meldet sich nicht (geschlossen?)`,
-  keinFreier: 'Kein Arbeiter ist frei',
-  auftragBelegt: (name: string) => `Arbeiter „${name}“ hat noch einen offenen Auftrag`,
+  keinFreier: 'Kein Arbeiter ist frei: der Auftrag wartet beim Panel (höchstens 30 min)',
+  auftragBelegt: (name: string) => `Arbeiter „${name}“ hat noch einen offenen Auftrag: der neue wartet beim Panel (höchstens 30 min)`,
+  auftraegeAbgelaufen: (n: number) => `${n === 1 ? 'Ein wartender Auftrag' : `${n} wartende Aufträge`} nach 30 min nicht zugestellt: verworfen`,
+  wartendChip: (n: number) => `${n} wartend`,
+  // what the controller is told about the orders the panel could not hand over (C1): a message of its own, never the person's word
+  zustellung: {
+    verworfen: (n: number) => `Aufträge nicht zugestellt (${n}), das Panel hat sie verworfen:`,
+    wartet: (n: number) =>
+      `Aufträge noch nicht zugestellt (${n}): Das Panel hält sie und versucht es alle 10 s, höchstens 30 min; was dann noch hängt, meldet es als verworfen.`,
+    zugestellt: (n: number) => `Gehaltene Aufträge jetzt zugestellt (${n}):`,
+    neu: 'Schreib einen Auftrag neu (anderes Ziel, anderer Name, später), wenn er noch gilt.',
+    kopf: (n: number) => `${n === 1 ? 'Ein WORKER ORDER-Block' : `${n} WORKER ORDER-Blöcke`} nicht gelesen: Kopf (Ziel · Modell Effort [· compact] [· answer]) oder Codeblock darunter passt nicht`,
+    verloren: 'Gehaltene oder wartende Aufträge gingen beim Neuladen des Panels verloren; schreib sie neu, wenn sie noch gelten.',
+    auftrag: 'Auftrag',
+    grund: {
+      unbekannt: 'kein Arbeiter dieses Namens im Team',
+      mehrdeutig: 'der Name kommt mehrfach im Team vor',
+      tot: 'der Arbeiter meldet sich nicht (geschlossen?)',
+      'kein-freier': 'kein Arbeiter ist frei',
+      belegt: 'der Arbeiter hat noch einen offenen Auftrag',
+      speicher: 'der Speicher war nicht erreichbar',
+      'antwort-free': 'eine Antwort braucht einen Arbeiter mit Namen, nicht „free“',
+      'review-schon': 'dieses Review läuft schon oder startet dort selbst',
+      'zwei-controller': 'zwei Controller im Team',
+      'keine-rolle': 'dieser Chat ist kein Controller',
+      alt: 'älter als 6 Stunden',
+      zeit: '30 min lang nicht zustellbar',
+    } as Record<ZustellGrund, string>,
+  },
   auftraegeVerloren: 'Gehaltene Aufträge gingen beim Neuladen des Panels verloren',
   auftragZurueck: {
     pause: 'Auftrag zurückgelegt: Er läuft nach der Pause',
@@ -488,8 +515,34 @@ export const EN: typeof DE = {
   zielUnbekannt: (name: string) => `No worker "${name}" in the team`,
   zielMehrdeutig: (name: string) => `"${name}" exists more than once in the team`,
   zielTot: (name: string) => `Worker "${name}" does not answer (closed?)`,
-  keinFreier: 'No worker is free',
-  auftragBelegt: (name: string) => `Worker "${name}" still has an open order`,
+  keinFreier: 'No worker is free: the order waits at the panel (30 min at most)',
+  auftragBelegt: (name: string) => `Worker "${name}" still has an open order: the new one waits at the panel (30 min at most)`,
+  auftraegeAbgelaufen: (n: number) => `${n === 1 ? 'One waiting order' : `${n} waiting orders`} not delivered after 30 min: dropped`,
+  wartendChip: (n: number) => `${n} waiting`,
+  zustellung: {
+    verworfen: (n: number) => `Orders not delivered (${n}), the panel dropped them:`,
+    wartet: (n: number) =>
+      `Orders not delivered yet (${n}): the panel holds them and tries again every 10 s, 30 min at most; what still hangs then it reports as dropped.`,
+    zugestellt: (n: number) => `Held orders delivered now (${n}):`,
+    neu: 'Write an order again (other target, other name, later) if it still holds.',
+    kopf: (n: number) => `${n === 1 ? 'One WORKER ORDER block' : `${n} WORKER ORDER blocks`} not read: the header (target · Model effort [· compact] [· answer]) or the code block below it does not fit`,
+    verloren: 'Held or waiting orders were lost when the panel reloaded; write them again if they still hold.',
+    auftrag: 'Order',
+    grund: {
+      unbekannt: 'no worker of that name in the team',
+      mehrdeutig: 'the name exists more than once in the team',
+      tot: 'the worker does not answer (closed?)',
+      'kein-freier': 'no worker is free',
+      belegt: 'the worker still has an open order',
+      speicher: 'the store was not reachable',
+      'antwort-free': 'an answer needs a named worker, not "free"',
+      'review-schon': 'this review already runs or starts there by itself',
+      'zwei-controller': 'two controllers in the team',
+      'keine-rolle': 'this chat is no controller',
+      alt: 'older than 6 hours',
+      zeit: 'not deliverable for 30 min',
+    } as Record<ZustellGrund, string>,
+  },
   auftraegeVerloren: 'Held orders were lost when the panel reloaded',
   auftragZurueck: {
     pause: 'Order laid back: it runs after the pause',
@@ -1430,6 +1483,53 @@ export function zielWaehlen(ziel: string, team: string, alle: Mitglied[], modell
   if (!lebende.length) return { grund: 'tot' }
   if (lebende.length > 1) return { grund: 'mehrdeutig' }
   return { ok: lebende[0]! }
+}
+
+/**
+ * Why an order of the controller did not go out (C1). The first four wait at the panel and are tried again
+ * (WIEDERHOLBAR), the others are dropped and told. The reason `kennung` (an order whose text imitates the
+ * panel's mark, K5) joins here with its stage: the union, `TEXTE.*.zustellung.grund` (a Record over it) and the
+ * place in `auftraegeZustellen` where the order is checked.
+ */
+export type ZustellGrund =
+  | 'unbekannt' | 'mehrdeutig' | 'tot' | 'kein-freier' | 'belegt' | 'speicher'
+  | 'antwort-free' | 'review-schon' | 'zwei-controller' | 'keine-rolle' | 'alt' | 'zeit'
+export const WIEDERHOLBAR: readonly ZustellGrund[] = ['kein-freier', 'belegt', 'speicher', 'zwei-controller']
+/** How long an order waits at the panel for a place before it is dropped and told. */
+export const WARTEN_MAX_MS = 30 * 60_000
+/** Every 5th beat of the 2-s clock (10 s) the waiting orders are tried again. */
+export const WARTEN_TAKT = 5
+/** How many prompts of its own the panel starts for dropped orders in one stretch of the person's prompt. */
+export const ANSTOSS_MAX = 3
+export type ZustellEintrag = { ziel: string; grund: ZustellGrund; text: string; wegen?: ZustellGrund; wer?: string; sha?: string }
+
+/** The waiting orders, split into those that stay and those that waited too long (WARTEN_MAX_MS) or grew older than BEFEHL_ALT_MS. */
+export function wartendeTeilen<T extends { seit: number; at: number }>(l: T[], jetzt: number): { bleiben: T[]; abgelaufen: T[] } {
+  const bleiben: T[] = []
+  const abgelaufen: T[] = []
+  for (const w of l) (jetzt - w.seit > WARTEN_MAX_MS || jetzt - w.at > BEFEHL_ALT_MS ? abgelaufen : bleiben).push(w)
+  return { bleiben, abgelaufen }
+}
+
+/**
+ * What the controller is told about orders the panel could not hand over: a heading, a line per order with
+ * the reason and the start of its text, and what to do. `kopf` counts the blocks whose header did not read.
+ */
+export function zustellMeldung(art: 'verworfen' | 'wartet' | 'zugestellt', liste: ZustellEintrag[], sprache: Sprache, kopf = 0): string {
+  const z = TEXTE[sprache].zustellung
+  const zeilen: string[] = []
+  if (kopf > 0) zeilen.push(`- ${z.kopf(kopf)}`)
+  for (const e of liste) {
+    const grund = z.grund[e.grund] ?? e.grund
+    const wegen = e.wegen ? ` (${z.grund[e.wegen] ?? e.wegen})` : ''
+    const wer = e.wer || e.sha ? ` (${[e.wer ? `„${e.wer}“` : '', e.sha ?? ''].filter(Boolean).join(', ')})` : ''
+    const text = kurz(String(e.text ?? '').replace(/\s*[\r\n]+\s*/g, ' ').trim(), 80)
+    // a delivered order needs no reason: it went
+    zeilen.push(`- → „${e.ziel}“${art === 'zugestellt' ? '' : `: ${grund}${wegen}${wer}`}. ${z.auftrag}: „${text}“`)
+  }
+  const n = liste.length + kopf
+  const kopfzeile = art === 'verworfen' ? z.verworfen(n) : art === 'wartet' ? z.wartet(n) : z.zugestellt(n)
+  return [kopfzeile, ...zeilen, ...(art === 'verworfen' ? [z.neu] : [])].join('\n')
 }
 
 /** The one living controller of a team; 'mehrere' when two windows both claim it (no order is then accepted). */

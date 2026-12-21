@@ -37,7 +37,7 @@ export type Modellwahl = {
 export type TeamRolle = { rolle: 'controller' | 'arbeiter'; name: string | null; teamName: string | null }
 
 /** The controller's picture of its team, for the chip: living workers, orders still lying in the store, two controllers claiming it. */
-export type TeamStand = { mitglieder: number; offen: number; konflikt: 'mehrere' | null; /** Orders held for the "Send orders" button (auto mode off, or its bound reached). */ gehalten?: number }
+export type TeamStand = { mitglieder: number; offen: number; konflikt: 'mehrere' | null; /** Orders held for the "Send orders" button (auto mode off, or its bound reached). */ gehalten?: number; /** Orders the panel could not hand over yet (worker busy, none free) and tries again for up to 30 min. */ wartend?: number }
 
 /** The model and effort the session ran on before the first switch: what the "↺" button restores. */
 export type Vorher = { modell: string; effort: string | null }

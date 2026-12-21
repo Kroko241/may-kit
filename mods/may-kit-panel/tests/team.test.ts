@@ -10,6 +10,12 @@ import {
   VORHER_ZEICHEN,
   BEFEHL_ALT_MS,
   controllerVorher,
+  ANSTOSS_MAX,
+  WARTEN_MAX_MS,
+  WARTEN_TAKT,
+  WIEDERHOLBAR,
+  wartendeTeilen,
+  zustellMeldung,
   seitTippDazu,
   vorherAus,
   vorherFuerPrompt,
@@ -931,4 +937,46 @@ test('befehlAus: ein ungültiger Wortlaut fällt weg, die Antwort bleibt und lie
     expect(b?.wortlaut).toBeUndefined()
     expect(b?.antwort).toBe(JETZT)
   }
+})
+
+test('wartendeTeilen: frisch bleibt, nach 30 min und nach 6 h ist es abgelaufen (C1)', () => {
+  const jetzt = 10_000_000_000
+  const w = (seit: number, at = seit) => ({ seit, at })
+  const r = wartendeTeilen([w(jetzt - 60_000), w(jetzt - WARTEN_MAX_MS - 1), w(jetzt - 60_000, jetzt - BEFEHL_ALT_MS - 1)], jetzt)
+  expect(r.bleiben).toHaveLength(1)
+  expect(r.abgelaufen).toHaveLength(2)
+  expect(wartendeTeilen([w(jetzt - WARTEN_MAX_MS)], jetzt).bleiben).toHaveLength(1)
+  expect([WARTEN_TAKT, ANSTOSS_MAX]).toEqual([5, 3])
+})
+
+test('WIEDERHOLBAR: genau die vier Gründe, die beim Panel warten (C1)', () => {
+  expect([...WIEDERHOLBAR].sort()).toEqual(['belegt', 'kein-freier', 'speicher', 'zwei-controller'])
+})
+
+test('zustellMeldung: Kopf, eine Zeile je Auftrag mit Grund und gekürztem Text, in DE und EN (C1)', () => {
+  const lang = `Erste Zeile\n${'x'.repeat(200)}`
+  const liste = [
+    { ziel: '7', grund: 'unbekannt' as const, text: 'Kurz.' },
+    { ziel: '1', grund: 'zeit' as const, wegen: 'belegt' as const, text: lang },
+    { ziel: '2', grund: 'review-schon' as const, text: 'Review abc1234', wer: 'api', sha: 'abc1234' },
+  ]
+  const en = zustellMeldung('verworfen', liste, 'en', 2)
+  const zeilen = en.split('\n')
+  expect(zeilen[0]).toBe('Orders not delivered (5), the panel dropped them:')
+  expect(zeilen[1]).toContain('2 WORKER ORDER blocks not read')
+  expect(zeilen[2]).toBe('- → „7“: no worker of that name in the team. Order: „Kurz.“')
+  expect(zeilen[3]).toContain('not deliverable for 30 min (the worker still has an open order). Order: „Erste Zeile xxx')
+  expect(zeilen[3]?.endsWith('…“')).toBe(true)
+  // the text is cut at 80 characters
+  expect(zeilen[3]!.split('Order: „')[1]!.length).toBeLessThanOrEqual(80 + 1)
+  expect(zeilen[4]).toContain('(„api“, abc1234)')
+  expect(zeilen.at(-1)).toContain('Write an order again')
+  const de = zustellMeldung('verworfen', liste.slice(0, 1), 'de')
+  expect(de.startsWith('Aufträge nicht zugestellt (1), das Panel hat sie verworfen:\n- → „7“: kein Arbeiter dieses Namens im Team. Auftrag: „Kurz.“')).toBe(true)
+  expect(zustellMeldung('wartet', liste.slice(0, 1), 'de')).toContain('Aufträge noch nicht zugestellt (1)')
+  expect(zustellMeldung('wartet', liste.slice(0, 1), 'en')).toContain('Orders not delivered yet (1)')
+  // what went needs no reason, and no advice
+  const ok = zustellMeldung('zugestellt', liste.slice(0, 1), 'en')
+  expect(ok).toBe('Held orders delivered now (1):\n- → „7“. Order: „Kurz.“')
+  expect(zustellMeldung('zugestellt', liste.slice(0, 1), 'de').startsWith('Gehaltene Aufträge jetzt zugestellt (1):')).toBe(true)
 })

@@ -81,8 +81,12 @@ import {
   uebergabeBelegtZurueck,
   uebergabeId8,
   UEBERGABE_BELEGT_MS,
+  WARTEN_TAKT,
+  ANSTOSS_MAX,
+  wartendeTeilen,
+  zustellMeldung,
 } from './kern.ts'
-import type { AutoSchritt, AutoWartet, HinweisArt, Auftrag, PersonWort, SeitTipp, UebergabeBeleg } from './kern.ts'
+import type { AutoSchritt, AutoWartet, HinweisArt, Auftrag, PersonWort, SeitTipp, UebergabeBeleg, ZustellEintrag, ZustellGrund } from './kern.ts'
 export {
   modellKurz,
   modellStufe,
@@ -1046,6 +1050,8 @@ export const TEAM_MAX = 100
 let teamFolge = 0
 /** The bound was said in this stretch: the toast comes once, not at every answer. */
 let teamGrenzeGemeldet = false
+/** Prompts of its own the panel started for dropped orders since the person's last prompt (C1): bounded by ANSTOSS_MAX. */
+let anstossFolge = 0
 /** A new stretch of auto mode's chain: the same switch or review again is no loop. */
 function ketteNeu() {
   autoFolge = 0
@@ -1057,6 +1063,7 @@ export function autoNeu() {
   ketteNeu()
   teamFolge = 0
   teamGrenzeGemeldet = false
+  anstossFolge = 0
 }
 
 /**
@@ -1634,12 +1641,13 @@ function pauseEndet($: Dollar, amEnde: boolean) {
     weiterNachRunde = null
     // a controller's orders held from before the switch go too (review 2e9cabb, H1); one held later still carries the
     // time its answer wrote it, and a worker turns it down
-    if (gehalten.length > 0)
+    if (gehalten.length > 0 || wartend.length > 0)
       void inVerteilKette(async () => {
         const ende = rechnerEndeBei || pauseEndeBei
-        const n = gehalten.filter(g => g.at < ende).length
+        const n = gehalten.filter(g => g.at < ende).length + wartend.filter(g => g.at < ende).length
         if (n === 0) return
         gehalten = gehalten.filter(g => g.at >= ende)
+        wartend = wartend.filter(g => g.at >= ende)
         $.ui.toast(TEXTE[await read($, sprache).catch((): Sprache => 'en')].auftraegeRechner(n))
         await gehaltenZeigen($)
       })
@@ -1717,7 +1725,8 @@ function pauseUhrStarten($: Dollar) {
         .then(() => uebergabenLesen($))
         .catch(() => undefined)
         .then(() => herzschlag($))
-        .then(() => void befehlAbholen($).catch(() => undefined)),
+        .then(() => void befehlAbholen($).catch(() => undefined))
+        .then(() => void wartendeVersuchen($).catch(() => undefined)),
     )
   } catch {
     pauseUhr = null
@@ -2078,6 +2087,15 @@ type Gehalten = { auftrag: Auftrag; personTippZeit: number; personWorte: PersonW
  */
 let gehalten: Gehalten[] = []
 /**
+ * An order the panel could not hand over yet (the worker still has one lying, no worker is free, the store
+ * or a second controller in the way): it waits here and is tried again every 10 s, 30 min at most, then it is
+ * dropped and told (C1). `seit` is when it began to wait, `grund` why. A /clear and a reload lose them.
+ */
+type Wartend = Gehalten & { seit: number; grund: ZustellGrund }
+let wartend: Wartend[] = []
+/** The beats of the 2-s clock since an order began to wait: every WARTEN_TAKT-th tries again. */
+let wartTakt = 0
+/**
  * The `uuid` of the newest message the controller has searched for `WORKER ORDER` blocks (Befund 6): the next
  * answer's end reads only what came after it. `session.messages()` leaves out messages marked meta (a peer's
  * `SendMessage`, a plugin's order): without this, a turn begun by one reached back over it into the turn before
@@ -2219,6 +2237,7 @@ async function teamStandSetzen($: Dollar, ich: Mitglied) {
     offen,
     konflikt: controllerVon(ich.team, alle, jetzt) === 'mehrere' ? 'mehrere' : null,
     ...(gehalten.length > 0 ? { gehalten: gehalten.length } : {}),
+    ...(wartend.length > 0 ? { wartend: wartend.length } : {}),
   }
   if (JSON.stringify(stand) !== JSON.stringify(await read($, teamStand))) await update($, teamStand, () => stand).catch(() => undefined)
 }
@@ -2302,35 +2321,61 @@ async function befehleLesen($: Dollar): Promise<Befehl[]> {
   return alle.filter((b): b is Befehl => b !== null)
 }
 
+/** What `auftraegeZustellen` did with each order of the list: written, kept waiting (and why), or dropped (and why). */
+type ZustellErgebnis = {
+  zugestellt: Gehalten[]
+  warten: { g: Gehalten; grund: ZustellGrund }[]
+  verworfen: { g: Gehalten; e: ZustellEintrag }[]
+}
+
+/** The line for one order in what the controller is told (C1). */
+const zustellEintrag = (g: Gehalten, grund: ZustellGrund, mehr: Partial<ZustellEintrag> = {}): ZustellEintrag => ({ ziel: g.auftrag.ziel, grund, text: g.auftrag.text, ...mehr })
+
 /**
  * Hands orders to the workers: the target is chosen afresh (a worker may have closed since the answer),
  * the entry `befehl:<worker>` is written only while none lies there (`ifVersion: 0`: an older order is not
- * overwritten), and every order that cannot go says why in a toast. `zeit` is the person's last typed prompt as the
- * answer's turn knew it (wall clock) and `worte` their prompts: a checked answer carries the words typed after the
- * question (CLAUDE.md §3c, only they lift a gate). Neither decides whether it runs. Returns how many were written.
+ * overwritten). Every order ends in one of three ways, and the result says which (C1): written; kept waiting
+ * (a worker still has an order, none is free, the store or a second controller in the way: WIEDERHOLBAR); or
+ * dropped with a reason. The toasts say it as before, the waiting ones only the first time (`still`: a retry).
+ * An order carries what the turn that wrote it knew: `personTippZeit`, the person's last typed prompt as the
+ * answer's turn knew it (wall clock) and `personWorte` their prompts: a checked answer carries the words typed after the
+ * question (CLAUDE.md §3c, only they lift a gate). Neither decides whether it runs.
  */
-async function auftraegeZustellen($: Dollar, liste: { auftrag: Auftrag; zeit: number; worte: PersonWort[]; at: number }[], spr: Sprache): Promise<number> {
+async function auftraegeZustellen($: Dollar, liste: Gehalten[], spr: Sprache, still = false): Promise<ZustellErgebnis> {
   const t = TEXTE[spr]
+  const erg: ZustellErgebnis = { zugestellt: [], warten: [], verworfen: [] }
+  const verwerfen = (g: Gehalten, grund: ZustellGrund, mehr?: Partial<ZustellEintrag>) => void erg.verworfen.push({ g, e: zustellEintrag(g, grund, mehr) })
+  const warten = (g: Gehalten, grund: ZustellGrund) => void erg.warten.push({ g, grund })
+  const sagen = (text: string) => void (still || $.ui.toast(text))
+  const rolle = await read($, team).catch(() => null)
   let ich = await ichLesen($)
-  if (!ich) {
+  if (!ich && rolle?.rolle === 'controller') {
     await mitgliedSchreiben($)
     ich = await ichLesen($)
   }
-  if (!ich || ich.rolle !== 'controller') {
+  if (rolle?.rolle !== 'controller' || (ich && ich.rolle !== 'controller')) {
     $.ui.toast(t.teamKeine)
-    return 0
+    for (const g of liste) verwerfen(g, 'keine-rolle')
+    return erg
+  }
+  if (!ich) {
+    // the own entry cannot be written or read: the store is in the way, the next try may find it
+    for (const g of liste) warten(g, 'speicher')
+    return erg
   }
   const jetzt = Date.now()
   const alle = await mitgliederLesen($)
   if (controllerVon(ich.team, alle, jetzt) === 'mehrere') {
-    $.ui.toast(t.zweiController)
-    return 0
+    sagen(t.zweiController)
+    for (const g of liste) warten(g, 'zwei-controller')
+    return erg
   }
-  let geschrieben = 0
-  for (const { auftrag: a, zeit, worte, at } of liste) {
+  for (const g of liste) {
+    const { auftrag: a, personTippZeit: zeit, personWorte: worte, at } = g
     // an answer is for the one worker that asked: `free` never picks one that asks (review cc1d879, H1)
     if (a.antwort && a.ziel === 'free') {
       $.ui.toast(t.antwortFrei)
+      verwerfen(g, 'antwort-free')
       continue
     }
     const offen = await befehleLesen($)
@@ -2338,6 +2383,7 @@ async function auftraegeZustellen($: Dollar, liste: { auftrag: Auftrag; zeit: nu
     const schon = reviewSchonDa(a.text, ich.team, alle, offen, jetzt)
     if (schon) {
       $.ui.toast(t.reviewSchon(schon.name, schon.sha.slice(0, 7)))
+      verwerfen(g, 'review-schon', { wer: schon.name, sha: schon.sha.slice(0, 7) })
       continue
     }
     // `free` skips a worker that still has an order lying: a second block of the same answer takes another one
@@ -2345,7 +2391,13 @@ async function auftraegeZustellen($: Dollar, liste: { auftrag: Auftrag; zeit: nu
     const kandidaten = a.ziel === 'free' ? alle.filter(m => !belegt.has(m.sessionId)) : alle
     const z = zielWaehlen(a.ziel, ich.team, kandidaten, a.modell, jetzt)
     if ('grund' in z) {
-      $.ui.toast(z.grund === 'unbekannt' ? t.zielUnbekannt(a.ziel) : z.grund === 'mehrdeutig' ? t.zielMehrdeutig(a.ziel) : z.grund === 'tot' ? t.zielTot(a.ziel) : t.keinFreier)
+      if (z.grund === 'kein-freier') {
+        sagen(t.keinFreier)
+        warten(g, 'kein-freier')
+      } else {
+        $.ui.toast(z.grund === 'unbekannt' ? t.zielUnbekannt(a.ziel) : z.grund === 'mehrdeutig' ? t.zielMehrdeutig(a.ziel) : t.zielTot(a.ziel))
+        verwerfen(g, z.grund)
+      }
       continue
     }
     const felder = antwortFelder(a, z.ok, zeit, worte, Date.now())
@@ -2365,14 +2417,85 @@ async function auftraegeZustellen($: Dollar, liste: { auftrag: Auftrag; zeit: nu
     }
     try {
       const r = await $.store.set(BEFEHL_PRAEFIX + z.ok.sessionId, b, { ifVersion: 0 })
-      if (r && r.isSet === false) $.ui.toast(t.auftragBelegt(z.ok.name))
-      else geschrieben++
+      if (r && r.isSet === false) {
+        sagen(t.auftragBelegt(z.ok.name))
+        warten(g, 'belegt')
+      } else erg.zugestellt.push(g)
     } catch (err) {
-      $.ui.toast(t.nichtGesendet(err instanceof Error ? err.message : String(err)))
+      sagen(t.nichtGesendet(err instanceof Error ? err.message : String(err)))
+      warten(g, 'speicher')
     }
   }
-  await teamStandSetzen($, ich).catch(() => undefined)
-  return geschrieben
+  return erg
+}
+
+/**
+ * `auftraegeZustellen` and what follows from its result (C1, C2): orders that wait are kept in `wartend` (the
+ * first time said to the controller), dropped ones are told as a message of its own, ones that had waited and
+ * now went are told too. `erneut`: the list is the waiting orders themselves, `wartend` has been emptied for it.
+ */
+async function zustellenUndMerken($: Dollar, liste: (Gehalten & { seit?: number })[], spr: Sprache, erneut = false) {
+  const r = await auftraegeZustellen($, liste, spr, erneut)
+  const jetzt = Date.now()
+  const seitVon = (g: Gehalten) => (g as Partial<Wartend>).seit
+  wartend = [
+    ...wartend,
+    ...r.warten.map(({ g, grund }): Wartend => ({ auftrag: g.auftrag, personTippZeit: g.personTippZeit, personWorte: g.personWorte, at: g.at, seit: seitVon(g) ?? jetzt, grund })),
+  ]
+  const neuWartend = r.warten.filter(w => seitVon(w.g) === undefined)
+  if (neuWartend.length > 0) await melden($, 'wartet', neuWartend.map(w => zustellEintrag(w.g, w.grund)), spr)
+  if (r.verworfen.length > 0) await melden($, 'verworfen', r.verworfen.map(v => v.e), spr)
+  const nachgeholt = r.zugestellt.filter(g => seitVon(g) !== undefined)
+  if (nachgeholt.length > 0) await melden($, 'zugestellt', nachgeholt.map(g => zustellEintrag(g, (g as Wartend).grund)), spr)
+  await gehaltenZeigen($)
+}
+
+/**
+ * Tells the controller what the panel did not hand over (C1): as a message of its own, never as the person's word.
+ * What was dropped goes, with auto mode on and the chat at rest, as a prompt of the panel that starts the controller's
+ * turn (at most ANSTOSS_MAX in a stretch of the person's prompt, then only the line, so two chats cannot set each other
+ * off); otherwise, and when the prompt is refused, it is appended as a row the next request carries along.
+ */
+async function melden($: Dollar, art: 'verworfen' | 'wartet' | 'zugestellt', eintraege: ZustellEintrag[], spr: Sprache, kopf = 0) {
+  if (eintraege.length === 0 && kopf === 0) return
+  const text = zustellMeldung(art, eintraege, spr, kopf)
+  const anhaengen = () => $.session.append({ message: { type: 'user', content: [{ type: 'text', text }] } }).then(() => undefined, () => undefined)
+  const darfAnstossen = () => !pauseAn && laufend === null && !personStartet()
+  if (art === 'verworfen' && anstossFolge < ANSTOSS_MAX && darfAnstossen() && (await read($, auto).catch(() => false))) {
+    anstossFolge++
+    spaeter($, async () => {
+      if (!darfAnstossen()) return anhaengen()
+      try {
+        const r = await $.prompt.submit({ text })
+        if (r.drop !== undefined) await anhaengen()
+      } catch {
+        await anhaengen()
+      }
+    })
+    return
+  }
+  await anhaengen()
+}
+
+/**
+ * Every WARTEN_TAKT-th beat of the clock, while orders wait: the ones that waited too long (30 min) or grew older than
+ * 6 h are dropped and told, the rest is tried again (C1). In the chain of the orders, one thing at a time.
+ */
+function wartendeVersuchen($: Dollar): Promise<void> {
+  if (wartend.length === 0 || ++wartTakt % WARTEN_TAKT !== 0) return Promise.resolve()
+  return inVerteilKette(async () => {
+    if (wartend.length === 0) return
+    const spr = await read($, sprache).catch((): Sprache => 'en')
+    const jetzt = Date.now()
+    const { bleiben, abgelaufen } = wartendeTeilen(wartend, jetzt)
+    wartend = []
+    if (abgelaufen.length > 0) {
+      $.ui.toast(TEXTE[spr].auftraegeAbgelaufen(abgelaufen.length))
+      await melden($, 'verworfen', abgelaufen.map(w => zustellEintrag(w, jetzt - w.at > BEFEHL_ALT_MS ? 'alt' : 'zeit', jetzt - w.at > BEFEHL_ALT_MS ? {} : { wegen: w.grund })), spr)
+    }
+    if (bleiben.length > 0) await zustellenUndMerken($, bleiben, spr, true)
+    else await gehaltenZeigen($)
+  })
 }
 
 /**
@@ -2409,14 +2532,21 @@ async function auftraegeVerteilenJetzt($: Dollar, schluss: string, antwort: bool
   const { auftraege: liste, verworfen } = auftraegeLesen(text)
   const spr = await read($, sprache).catch((): Sprache => 'en')
   const t = TEXTE[spr]
-  if (verworfen > 0) $.ui.toast(t.kopfVerworfen(verworfen))
+  if (verworfen > 0) {
+    $.ui.toast(t.kopfVerworfen(verworfen))
+    await melden($, 'verworfen', [], spr, verworfen)
+  }
   gehaltenFrisch($, spr)
   // an answer without orders takes nothing back (16.12.); a newer order for a named worker replaces the held one, said in a toast
   if (liste.length > 0) {
     const jetzt = Date.now()
-    const neu = gehaltenDazu(gehalten, liste.map(a => ({ auftrag: a, personTippZeit: lage.personTippZeit, personWorte: lage.personWorte, at: jetzt })))
+    const nun = liste.map(a => ({ auftrag: a, personTippZeit: lage.personTippZeit, personWorte: lage.personWorte, at: jetzt }))
+    const neu = gehaltenDazu(gehalten, nun)
     gehalten = neu.liste
-    for (const ziel of new Set(neu.ersetzt.map(g => g.auftrag.ziel))) $.ui.toast(t.auftragErsetzt(ziel))
+    // an order that still waits for a named worker is replaced by the newer one as well (C1)
+    const wartendErsetzt = new Set<Gehalten>(gehaltenDazu<Gehalten>(wartend, nun).ersetzt)
+    wartend = wartend.filter(w => !wartendErsetzt.has(w))
+    for (const ziel of new Set([...neu.ersetzt, ...wartendErsetzt].map(g => g.auftrag.ziel))) $.ui.toast(t.auftragErsetzt(ziel))
   }
   if (gehalten.length === 0) return gehaltenZeigen($)
   if (await read($, auto).catch(() => false)) await gehalteneMitAuto($, spr)
@@ -2426,10 +2556,11 @@ async function auftraegeVerteilenJetzt($: Dollar, schluss: string, antwort: bool
 /** Held orders older than 6 h go, with a toast (review 2e9cabb, M1): the worker would turn them down as `alt` anyway. */
 function gehaltenFrisch($: Dollar, spr: Sprache) {
   const grenze = Date.now() - BEFEHL_ALT_MS
-  const n = gehalten.filter(g => g.at < grenze).length
-  if (n === 0) return
+  const alt = gehalten.filter(g => g.at < grenze)
+  if (alt.length === 0) return
   gehalten = gehalten.filter(g => g.at >= grenze)
-  $.ui.toast(TEXTE[spr].auftraegeAlt(n))
+  $.ui.toast(TEXTE[spr].auftraegeAlt(alt.length))
+  void melden($, 'verworfen', alt.map(g => zustellEintrag(g, 'alt')), spr).catch(() => undefined)
 }
 
 /**
@@ -2446,8 +2577,7 @@ async function gehalteneMitAuto($: Dollar, spr: Sprache) {
   const raus = gehalten
   gehalten = []
   teamFolge += raus.length
-  await auftraegeZustellen($, raus.map(g => ({ auftrag: g.auftrag, zeit: g.personTippZeit, worte: g.personWorte, at: g.at })), spr)
-  await gehaltenZeigen($)
+  await zustellenUndMerken($, raus, spr)
 }
 
 /** The chip and the button follow the held orders. */
@@ -2513,8 +2643,7 @@ function gehalteneSenden($: Dollar, spr: Sprache): Promise<void> {
     gehaltenFrisch($, spr)
     const liste = gehalten
     gehalten = []
-    await auftraegeZustellen($, liste.map(g => ({ auftrag: g.auftrag, zeit: g.personTippZeit, worte: g.personWorte, at: g.at })), spr)
-    await gehaltenZeigen($)
+    await zustellenUndMerken($, liste, spr)
   })
 }
 
@@ -2803,9 +2932,11 @@ export const register: Register = on => {
       .register({ name: 'team', description: 'Controller or worker role of this chat (orders between chats)', argumentHint: 'controller | worker [name] | off' })
       .catch(() => undefined)
     const stand = await read($, teamStand).catch(() => null)
-    if (stand?.gehalten && gehalten.length === 0) {
-      // a reload of the panel (the atoms stay, the module's variables do not)
-      $.ui.toast(TEXTE[await read($, sprache).catch((): Sprache => 'en')].auftraegeVerloren)
+    if ((stand?.gehalten || stand?.wartend) && gehalten.length === 0 && wartend.length === 0) {
+      // a reload of the panel (the atoms stay, the module's variables do not): said to the person and to the controller (C1)
+      const spr = await read($, sprache).catch((): Sprache => 'en')
+      $.ui.toast(TEXTE[spr].auftraegeVerloren)
+      void $.session.append({ message: { type: 'user', content: [{ type: 'text', text: TEXTE[spr].zustellung.verloren }] } }).catch(() => undefined)
       await update($, teamStand, s => (s ? { mitglieder: s.mitglieder, offen: s.offen, konflikt: s.konflikt } : s)).catch(() => undefined)
     }
     void teamAufraeumen($)
@@ -2865,6 +2996,7 @@ export const register: Register = on => {
       rundeReview = null
       auftragAktiv = false
       gehalten = []
+      wartend = []
       ruhtSeit = Date.now()
     } else {
       // the chat is over: its entry goes, so the controller does not wait for a worker that is gone
@@ -3215,7 +3347,7 @@ export const register: Register = on => {
     const teamJetzt = await read($, team)
     const teamStandJetzt = teamJetzt?.rolle === 'controller' ? await read($, teamStand) : null
     const teamChip = teamJetzt
-      ? `${teamStandJetzt?.konflikt ? '⚠ ' : ''}${teamJetzt.rolle === 'controller' ? t.controllerWort : `${t.arbeiterWort}${teamJetzt.name ? ` „${teamJetzt.name}“` : ''}`} · ${teamAnzeige(teamId(await wurzelLesen($), teamJetzt.teamName))}${teamStandJetzt ? ` (${teamStandJetzt.mitglieder})` : ''}${teamStandJetzt?.gehalten && autoJetzt ? ` · ${t.gehaltenChip(teamStandJetzt.gehalten)}` : ''}`
+      ? `${teamStandJetzt?.konflikt ? '⚠ ' : ''}${teamJetzt.rolle === 'controller' ? t.controllerWort : `${t.arbeiterWort}${teamJetzt.name ? ` „${teamJetzt.name}“` : ''}`} · ${teamAnzeige(teamId(await wurzelLesen($), teamJetzt.teamName))}${teamStandJetzt ? ` (${teamStandJetzt.mitglieder})` : ''}${teamStandJetzt?.gehalten && autoJetzt ? ` · ${t.gehaltenChip(teamStandJetzt.gehalten)}` : ''}${teamStandJetzt?.wartend ? ` · ${t.wartendChip(teamStandJetzt.wartend)}` : ''}`
       : null
     const els = $.ui.resolve(e)
     const { Box, Text, Button } = els
