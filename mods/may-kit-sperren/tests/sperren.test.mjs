@@ -949,3 +949,80 @@ test("the turn's end frees a background lock once the task is no longer listed a
   ende([{ id: "b1", type: "shell", status: "completed" }]);
   assert.equal(sperre(d, "dbtest"), null);
 });
+
+// ---------- review 2026-12-21, S4, S13, S12: compare and change under a mutex, the pre hook in phases ----------
+
+const zustandVon = (d) => join(d, ".claude", "state", "sperren");
+const sperreSchreiben = (d, bereich, felder) => {
+  mkdirSync(zustandVon(d), { recursive: true });
+  writeFileSync(join(zustandVon(d), `bereich-${bereich}.json`), JSON.stringify({ bereich, grund: "x", werkzeuge: ["t0"], explizit: false, ...felder }));
+};
+const abgelaufen = () => ({ seit: Date.now() - 30 * MIN, bis: Date.now() - MIN });
+// blocked: by exit 2 (a lock) or by a denial on stdout (the protection of other sessions' work)
+const gestoppt = (r) => r.status === 2 || /"permissionDecision":"deny"/.test(r.stdout);
+const bisDa = async (datei) => {
+  for (let i = 0; i < 2000 && !existsSync(datei); i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(existsSync(datei), true);
+};
+
+test("a lock that ran out is removed under the mutex, after reading it again", OPT, async () => {
+  const d = repo();
+  sperreSchreiben(d, "datenbank", { sitzung: "bbbb", ...abgelaufen() });
+  const mutex = join(zustandVon(d), "mutex-bereich-datenbank.json");
+  mkdirSync(mutex);
+  const kind = spawn(process.execPath, [SKRIPT, "pre"], { env: umgebung(d), timeout: KIND_MS });
+  const ende = new Promise((r) => kind.on("close", r));
+  kind.stdin.end(ereignis("aaaa", "npx supabase db push", "t1"));
+  // once the session file is there, the hook has found the lock run out and waits for the mutex
+  await bisDa(join(zustandVon(d), "sitzung-aaaa.json"));
+  await new Promise((r) => setTimeout(r, 100));
+  sperreSchreiben(d, "datenbank", { sitzung: "cccc", seit: Date.now(), bis: Date.now() + 10 * MIN });
+  rmSync(mutex, { recursive: true, force: true });
+  assert.equal(await ende, 2);
+  assert.equal(sperre(d, "datenbank").sitzung, "cccc");
+});
+
+test("a mutex left by a dead process is passed over", OPT, () => {
+  const d = repo();
+  sperreSchreiben(d, "datenbank", { sitzung: "bbbb", ...abgelaufen() });
+  const mutex = join(zustandVon(d), "mutex-bereich-datenbank.json");
+  mkdirSync(mutex);
+  const alt = new Date(Date.now() - 10_000);
+  utimesSync(mutex, alt, alt);
+  const start = Date.now();
+  assert.equal(hook(d, "pre", "aaaa", "npx supabase db push").status, 0);
+  assert.ok(Date.now() - start < 1500, `${Date.now() - start} ms`);
+  assert.equal(sperre(d, "datenbank").sitzung, "aaaa");
+});
+
+test("five sessions on a lock that ran out: exactly one gets it", OPT, async () => {
+  for (let runde = 0; runde < 3; runde++) {
+    const d = repo();
+    sperreSchreiben(d, "git", { sitzung: "halter", ...abgelaufen() });
+    const codes = await Promise.all(
+      ["s1", "s2", "s3", "s4", "s5"].map((sitzung) => {
+        const kind = spawn(process.execPath, [SKRIPT, "pre", "1"], { env: umgebung(d), timeout: KIND_MS });
+        const code = new Promise((r) => kind.on("close", r));
+        kind.stdin.end(ereignis(sitzung, "git commit --only b.ts -m y", `t-${sitzung}`));
+        return code;
+      }),
+    );
+    assert.equal(codes.filter((c) => c === 0).length, 1, `Runde ${runde}: ${codes.join(",")}`);
+    assert.equal(codes.filter((c) => c === 2).length, 4, `Runde ${runde}: ${codes.join(",")}`);
+  }
+});
+
+test("every write and removal of a lock file compares under the mutex", () => {
+  const quelle = readFileSync(SKRIPT, "utf8");
+  assert.doesNotMatch(quelle, /schreiben\(sperrDatei\(/);
+  assert.doesNotMatch(quelle, /loeschen\(f\)/);
+});
+
+test("a session file that cannot be written costs neither the tree's protection nor the lock", OPT, () => {
+  const d = repo();
+  mkdirSync(join(zustandVon(d), "sitzung-aaaa.json"), { recursive: true });
+  promptHook(d, "bbbb", "x");
+  assert.ok(gestoppt(hook(d, "pre", "aaaa", "git stash")));
+  assert.equal(hook(d, "pre", "aaaa", "npx supabase db push").status, 0);
+  assert.equal(sperre(d, "datenbank").sitzung, "aaaa");
+});

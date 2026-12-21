@@ -626,6 +626,64 @@ function loeschen(datei) {
   }
 }
 
+/** Runs f and swallows its exception (undefined then): one failing phase of a hook must not cost the others. */
+const sicher = (f) => {
+  try {
+    return f();
+  } catch {
+    return undefined;
+  }
+};
+
+// A mutex older than this is the debris of a process that died holding it.
+const MUTEX_MS = 2000;
+
+/**
+ * Runs f while holding the mutex `name` (a directory in the state folder): reading, comparing and then
+ * changing a state file happen as one step (review 2026-12-21, S4, S13). Never nested. Whoever cannot
+ * get it within about a second, or hits any other error, runs f without it (fail-open).
+ */
+function mitMutex(name, f) {
+  const pfad = join(dir, `mutex-${String(name).replace(/[^\w.-]/g, "_")}`);
+  let meine = false;
+  try {
+    verzeichnis();
+    for (let versuch = 0; versuch < 50; versuch++) {
+      try {
+        mkdirSync(pfad);
+        meine = true;
+        break;
+      } catch (e) {
+        if (e?.code !== "EEXIST") break;
+        let alter = 0;
+        try {
+          alter = Date.now() - statSync(pfad).mtimeMs;
+        } catch {
+          continue; // gone in between: try again at once
+        }
+        if (alter > MUTEX_MS) {
+          rmSync(pfad, { recursive: true, force: true });
+          continue;
+        }
+        schlafen(20);
+      }
+    }
+  } catch {
+    // fail-open: run without the mutex
+  }
+  try {
+    return f();
+  } finally {
+    if (meine) {
+      try {
+        rmSync(pfad, { recursive: true, force: true });
+      } catch {
+        // aufraeumen removes it
+      }
+    }
+  }
+}
+
 // A lock file that exists but cannot be read is being written this very moment: it is HELD, never
 // free. 2026-11-17: several sessions waiting for "git" all asked at the moment of its release; one
 // created the file, the others read it empty, took that for "no lock" and went on beside the winner.
@@ -668,12 +726,20 @@ function sperrZustand(b) {
   // moment, and deleting it would let a foreign session in beside its holder for good. It does not
   // count as held (fail-open, see nehmen), and "alle-aufheben" removes it.
   if (!gelesen) return null;
-  // Old and half-written: debris of a process that died while writing. Looked at once more before it
-  // goes: another process may have judged the same debris, removed it and taken the lock since.
-  const jetzt = lesen(sperrDatei(b));
-  if (jetzt && typeof jetzt === "object" && jetzt.sitzung) return jetzt;
-  loeschen(sperrDatei(b));
-  return null;
+  // Old and half-written: debris of a process that died while writing. Looked at once more under the
+  // mutex before it goes: another process may have judged the same debris, removed it and taken the lock
+  // since (its fresh file is no debris).
+  return mitMutex(sperrDatei(b), () => {
+    const jetzt = lesen(sperrDatei(b));
+    if (jetzt && typeof jetzt === "object" && jetzt.sitzung) return jetzt;
+    try {
+      if (Date.now() - statSync(pfad).mtimeMs <= UNLESBAR_MS) return besetzt(b);
+    } catch {
+      return null; // gone
+    }
+    loeschen(sperrDatei(b));
+    return null;
+  });
 }
 
 /** Whether an area's lock file is debris that cannot even be removed: there, unreadable, and old. */
@@ -692,21 +758,37 @@ function truemmer(b) {
   }
 }
 
-/** Removes a lock file only if it still holds what was read: a lock taken since then stays. */
+/**
+ * Removes a lock file only if it still holds what was read: a lock taken since then stays. Read and
+ * removed under the area's mutex, so two sessions never judge the same old state (review 2026-12-21, S4).
+ * True when it removed the file.
+ */
 function loeschenWenn(b, gelesen) {
-  const jetzt = lesen(sperrDatei(b));
-  if (jetzt && JSON.stringify(jetzt) === JSON.stringify(gelesen)) loeschen(sperrDatei(b));
+  return mitMutex(sperrDatei(b), () => {
+    const jetzt = lesen(sperrDatei(b));
+    if (!jetzt || JSON.stringify(jetzt) !== JSON.stringify(gelesen)) return false;
+    loeschen(sperrDatei(b));
+    return true;
+  });
 }
 
 /**
  * Writes a lock file back only if it still holds what was read. Another hook of the session may have
  * ended the lock in between (written back, it would stand again with a call that is over), or a
- * foreign session may have taken the area since (written back, two would hold it).
+ * foreign session may have taken the area since (written back, two would hold it). Under the mutex of
+ * the file (review 2026-12-21, S13). True when it wrote.
  */
 function schreibenWenn(datei, gelesen, neu) {
-  const jetzt = lesen(datei);
-  if (jetzt && JSON.stringify(jetzt) === JSON.stringify(gelesen)) schreiben(datei, neu);
+  return mitMutex(datei, () => {
+    const jetzt = lesen(datei);
+    if (!jetzt || JSON.stringify(jetzt) !== JSON.stringify(gelesen)) return false;
+    schreiben(datei, neu);
+    return true;
+  });
 }
+
+/** The area of a lock file's name ("bereich-<b>.json"). */
+const bereichAus = (f) => f.slice(8, -5);
 
 /** The tool calls of the holder that an automatic lock still covers (a lock from before knew one). */
 const werkzeugeVon = (s) => (Array.isArray(s.werkzeuge) ? s.werkzeuge : s.werkzeug ? [s.werkzeug] : []);
@@ -847,6 +929,9 @@ function nehmen(b, id, grund, werkzeug, explizit, dauer, agent = null) {
     }
     if (vorhanden && vorhanden.sitzung !== id) return vorhanden;
     if (vorhanden) {
+      // compared when written back: whatever changed it in between (the call's end, a foreign session
+      // that took it after it ran out) wins, and this call reads again
+      const alt = JSON.parse(JSON.stringify(vorhanden));
       // own lock: renew, never downgrade an explicit lock to an automatic one
       vorhanden.bis = Math.max(vorhanden.bis, sperre.bis);
       // A short area never outlives TTL_KURZ from its start: follow-up commands of the session must not
@@ -863,8 +948,8 @@ function nehmen(b, id, grund, werkzeug, explizit, dauer, agent = null) {
         delete vorhanden.werkzeug;
         if (agent) vorhanden.agenten = { ...(vorhanden.agenten || {}), [werkzeug]: agent };
       }
-      schreiben(sperrDatei(b), vorhanden);
-      return null;
+      if (schreibenWenn(sperrDatei(b), alt, vorhanden)) return null;
+      continue;
     }
     try {
       // created together with its content; whoever reads in between sees an unreadable file: held
@@ -883,8 +968,11 @@ function nehmen(b, id, grund, werkzeug, explizit, dauer, agent = null) {
   }
   // Never free by default: whoever could neither read a foreign lock nor create its own has not got it.
   // The one exception is debris nobody can read or remove (no rights, a directory of that name):
-  // fail-open, a broken lock must never stop work.
-  return sperreLesen(b) ?? (truemmer(b) ? null : besetzt(b));
+  // fail-open, a broken lock must never stop work. The session's own lock, changed under it three times,
+  // is still its own.
+  const s = sperreLesen(b);
+  if (s && s.sitzung === id) return null;
+  return s ?? (truemmer(b) ? null : besetzt(b));
 }
 
 /**
@@ -901,10 +989,10 @@ function auslaufen(id, werkzeug, nur = null) {
     const liste = werkzeugeVon(s);
     if (!werkzeug || liste.length === 0) {
       // no id on either side: as before, the call's end releases the lock
-      if (!nur || liste.length === 0) loeschen(f);
+      if (!nur || liste.length === 0) loeschenWenn(bereichAus(f), s);
     } else if (liste.includes(werkzeug)) {
       const rest = liste.filter((w) => w !== werkzeug);
-      if (rest.length === 0) loeschen(f);
+      if (rest.length === 0) loeschenWenn(bereichAus(f), s);
       else schreibenWenn(f, s, mitAufrufen(s, rest));
     }
   }
@@ -928,15 +1016,15 @@ function freigeben(id, filter) {
   for (const f of existsSync(dir) ? readdirSync(dir) : []) {
     if (!f.startsWith("bereich-")) continue;
     const s = lesen(f);
-    if (s && s.sitzung === id && filter(s)) loeschen(f);
+    if (s && s.sitzung === id && filter(s)) loeschenWenn(bereichAus(f), s);
   }
 }
 
 function aufraeumen() {
-  for (const f of existsSync(dir) ? readdirSync(dir) : []) {
+  for (const name of existsSync(dir) ? readdirSync(dir) : []) {
     try {
-      const alter = Date.now() - statSync(join(dir, f)).mtimeMs;
-      if (f !== ".gitignore" && (alter > AUFRAEUMEN || ((f.startsWith("tmp-") || f.endsWith(".tmp")) && alter > MIN))) loeschen(f);
+      const alter = Date.now() - statSync(join(dir, name)).mtimeMs;
+      if (name !== ".gitignore" && (alter > AUFRAEUMEN || ((name.startsWith("tmp-") || name.endsWith(".tmp")) && alter > MIN))) loeschen(name);
     } catch {
       // ignore
     }
@@ -1057,23 +1145,29 @@ function minUngueltig(wert, text) {
 
 function pre(event, cfg) {
   const id = event.session_id;
-  lebenszeichen(id);
+  // Each phase on its own: an exception in one (a session file that cannot be written) must not cost the
+  // protection of the others (review 2026-12-21, S12). Blocking ends the process from inside a phase.
+  sicher(() => lebenszeichen(id));
   const { text, bereiche, baum } = klassifizieren(event);
 
-  const cli = cliAufruf(text, event.tool_name === "PowerShell");
-  if (cli?.aktion === "nehmen" && NUR_AUTOMATISCH.has(cli.bereich) && !aus(cfg, cli.bereich)) nichtAusdruecklich(cli.bereich, text);
-  if (cli?.aktion === "nehmen" && gueltigerBereich(cli.bereich) && !aus(cfg, cli.bereich)) {
-    const min = cli.min === undefined ? null : minuten(cli.min);
-    if (cli.min !== undefined && min === null) minUngueltig(cli.min, text);
-    const fremd = nehmen(cli.bereich, id, cli.grund || "ausdrücklich genommen", null, true, min === null ? TTL_EXPLIZIT : min * MIN);
-    if (fremd) blockieren(cli.bereich, fremd, text);
-  }
-  if (cli?.aktion === "freigeben") freigeben(id, (s) => !cli.bereich || cli.bereich === "alle" || s.bereich === cli.bereich);
+  sicher(() => {
+    const cli = cliAufruf(text, event.tool_name === "PowerShell");
+    if (cli?.aktion === "nehmen" && NUR_AUTOMATISCH.has(cli.bereich) && !aus(cfg, cli.bereich)) nichtAusdruecklich(cli.bereich, text);
+    if (cli?.aktion === "nehmen" && gueltigerBereich(cli.bereich) && !aus(cfg, cli.bereich)) {
+      const min = cli.min === undefined ? null : minuten(cli.min);
+      if (cli.min !== undefined && min === null) minUngueltig(cli.min, text);
+      const fremd = nehmen(cli.bereich, id, cli.grund || "ausdrücklich genommen", null, true, min === null ? TTL_EXPLIZIT : min * MIN);
+      if (fremd) blockieren(cli.bereich, fremd, text);
+    }
+    if (cli?.aktion === "freigeben") freigeben(id, (s) => !cli.bereich || cli.bereich === "alle" || s.bereich === cli.bereich);
+  });
 
-  if (baum && !aus(cfg, "baum")) {
-    const andere = andereAktive(id);
-    if (andere.length) baumBlockieren(text, andere);
-  }
+  sicher(() => {
+    if (baum && !aus(cfg, "baum")) {
+      const andere = andereAktive(id);
+      if (andere.length) baumBlockieren(text, andere);
+    }
+  });
 
   const genommen = [];
   const beginn = Date.now();
@@ -1133,9 +1227,8 @@ function post(event) {
   if (bereiche.some((b) => familie(b) === "functions")) ziele.add("functions");
   for (const b of ziele) {
     const s = sperreLesen(b);
-    if (s && s.sitzung === id && s.explizit) {
-      s.bis = Math.max(s.bis, Date.now() + Math.max(s.leerlauf || TTL_EXPLIZIT, task ? rest : 0));
-      schreiben(sperrDatei(b), s);
+    if (s && !s.unlesbar && s.sitzung === id && s.explizit) {
+      schreibenWenn(sperrDatei(b), s, { ...s, bis: Math.max(s.bis, Date.now() + Math.max(s.leerlauf || TTL_EXPLIZIT, task ? rest : 0)) });
     }
   }
   if (functions.length && event.tool_name !== "mcp__supabase__deploy_edge_function") deployWarnung(id, functions);
@@ -1170,7 +1263,7 @@ function datei(event) {
   const eigene = lesen(dateienDatei(id)) || {};
   eigene[k] = Date.now();
   schreiben(dateienDatei(id), eigene);
-  lebenszeichen(id);
+  sicher(() => lebenszeichen(id));
 
   const fremd = fremdeOffene(id).filter((d) => d.pfad === k);
   if (fremd.length === 0) return;
@@ -1189,8 +1282,8 @@ function datei(event) {
 
 function prompt(event) {
   const id = event.session_id;
-  aufraeumen();
-  lebenszeichen(id, event.prompt, event.transcript_path);
+  sicher(aufraeumen);
+  sicher(() => lebenszeichen(id, event.prompt, event.transcript_path));
 
   const andere = andereAktive(id);
   if (andere.length === 0) return;
@@ -1246,7 +1339,7 @@ function stop(event) {
       return subagent ? agenten[w] !== event.agent_id : Boolean(agenten[w]);
     });
     if (subagent && rest.length === liste.length) continue;
-    if (rest.length === 0) loeschen(f);
+    if (rest.length === 0) loeschenWenn(bereichAus(f), s);
     else schreibenWenn(f, s, mitAufrufen(s, rest));
   }
 }
