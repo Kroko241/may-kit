@@ -216,3 +216,5 @@ Nicht von hier prüfbar und deshalb nach dem Release offen: die Gerätetests (`T
 **Automatisches Security-Review zu `267bf1a` (Medium, fürs Opus-Review aus Schritt 4):** `tools/chrome-geteilt-kern.mjs` überspringt nicht parsbare Seitenzeilen ohne `[selected]`. Vorschlag: nur bekannt harmlose Formen überspringen (leere URL, `data:`-URL mit Leerzeichen). Gegen das Bedrohungsmodell prüfen: Eine übersprungene Zeile liefert nie eine gewählte ID, ihre Nummer kann die Übernahme nur verhindern.
 
 **Stand zu Schritt 1, Sperr-Hook:** erledigt (`c629911`, `156629c`, 122 Tests; alle Review- und Security-Funde, ein Teilvorschlag begründet verworfen). Opus-Review aus Schritt 4 läuft für Sperr-Hook, Werkzeuge, Regeln und may-code; die Panel-Korrekturen folgen getrennt.
+
+**Modelle 5.6 (21.12., Opus und Sonnet; Haiku 5.5 und Fable 5.2 bleiben):** Preise in `tools/verbrauch-analyse.cjs` ergänzt (`c5106e0`), auf dem Rechner `modelSettings` für beide angelegt. Das Kit schaltet über die Namen `opus`, `sonnet`, `haiku`; 5.6 kommt mit dem Update von Extension und CLI (nach dem Release, Marius will die laufende Arbeit nicht unterbrechen).
