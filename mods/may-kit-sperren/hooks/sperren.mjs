@@ -99,7 +99,11 @@ const TAKT = 400;
 // (2026-12-21: `git reset origin/do --hard` lost its `--hard` at the "do").
 const WORT = String.raw`(?<![\w/.-])(?:then|do|else)(?![\w/.-])`;
 // A command word stands at the start or after a separator: ; & | ( ) { } newline, or a shell keyword.
-const VOR = String.raw`(?:^|[;&|(){}\n]|${WORT})\s*(?:&\s*)?`;
+// The text of an inner shell or a command substitution stands between these two marks (ohneDaten sets
+// them, gitBefehle reads them); they never come from the command text itself.
+const AUF = "\u0001";
+const ZU = "\u0002";
+const VOR = String.raw`(?:^|[;&|(){}\n${AUF}${ZU}]|${WORT})\s*(?:&\s*)?`;
 // supabase with an optional version (npx supabase@2) and global options before the subcommand.
 const SB = String.raw`\bsupabase(?:@\S+)?(?:\s+--(?:workdir|profile|network-id)\s+\S+|\s+--?[\w-]+(?:=\S+)?)*`;
 
@@ -131,71 +135,125 @@ const INDEX = new Set(["add", "commit", "merge", "rebase", "cherry-pick", "rever
 /** Options of `supabase functions deploy` that take a value: the value is no function name. */
 const WERT_OPTIONEN = new Set(["--project-ref", "--import-map", "--jobs", "-j", "--workdir", "--env-file", "--profile", "--network-id", "-o", "--output"]);
 
-// A shell (or eval) right before its command string: what follows is command text, not data.
-const SHELL_INNEN = /(?:^|[\s;&|(){}])(?:(?:\S*[\\/])?(?:(?:ba|z|da)?sh|pwsh|powershell)(?:\.exe)?(?:\s+-[\w-]+)*\s+-(?:l?c|command)|eval|iex|Invoke-Expression)\s+$/i;
-const SHELL_PS = /(?:pwsh|powershell)(?:\.exe)?(?:\s+-[\w-]+)*\s+-c(?:ommand)?\s+$|(?:iex|Invoke-Expression)\s+$/i;
+// A shell (or eval) right before its command string: what follows is command text, not data. Options
+// before "-c" may carry a value (-ExecutionPolicy Bypass, -o pipefail) or be joined (-lc, -ec).
+const SHELL_INNEN = new RegExp(
+  String.raw`(?:^|[\s;&|(){}${AUF}${ZU}])(?:(?:\S*[\\/])?(?:(?:ba|z|da)?sh|pwsh|powershell)(?:\.exe)?(?:\s+-[\w-]+(?:\s+[^\s"'-]\S*)?)*?\s+-(?:[a-z]*c|command)|(?:\S*[\\/])?cmd(?:\.exe)?(?:\s+\/[a-z])*?\s+\/[ck]|eval|(?:iex|Invoke-Expression)(?:\s+-Command)?)\s+$`,
+  "i",
+);
+const SHELL_PS = /pwsh|powershell|iex|Invoke-Expression/i;
+// a program named by a quoted path ("C:\Program Files\Git\bin\bash.exe") is the program, not data
+const PROGRAMM = /[\\/](git|(?:ba|z|da)?sh|pwsh|powershell|cmd)(?:\.exe)?$/i;
+// only the end of the text so far decides whether a string is a shell's command
+const BLICK = 300;
+
+/** The command substitutions inside a double-quoted string: `$( … )` up to its closing parenthesis, in bash also `…`. */
+function ersetzungen(inhalt, ps) {
+  const aus = [];
+  for (let i = 0; i < inhalt.length; i++) {
+    if (inhalt[i] === "$" && inhalt[i + 1] === "(") {
+      let tiefe = 1;
+      let j = i + 2;
+      for (; j < inhalt.length && tiefe > 0; j++) {
+        if (inhalt[j] === "(") tiefe++;
+        else if (inhalt[j] === ")") tiefe--;
+      }
+      aus.push(inhalt.slice(i + 2, tiefe === 0 ? j - 1 : j));
+      i = j - 1;
+    } else if (!ps && inhalt[i] === "`") {
+      const j = inhalt.indexOf("`", i + 1);
+      if (j < 0) break;
+      aus.push(inhalt.slice(i + 1, j));
+      i = j;
+    }
+  }
+  return aus;
+}
 
 /**
  * The command text with everything removed that is data, not a command: heredoc and here-string bodies,
  * and quoted strings that contain whitespace (commit messages, grep patterns, script bodies) — also over
- * several lines, with \" and `" inside double quotes and '' inside single quotes. A quoted string without
- * whitespace (a path) stays, unquoted (with its quotes when `anfuehrung` is set: functionsNamen must tell
- * 'a' from the command a). The lock CLI's call stays: what cliAufruf reads.
+ * several lines, with the shell's escape inside double quotes (\" in bash, `" in PowerShell) and '' inside
+ * single quotes. A quoted string without whitespace (a path) stays, unquoted (with its quotes when
+ * `anfuehrung` is set: functionsNamen must tell 'a' from the command a); what would separate commands
+ * inside it becomes "_". The lock CLI's call stays: what cliAufruf reads.
  *
  * Whatever hides a command from the patterns is read the way the shell reads it (review 2026-12-21, S1, S5,
  * S6; `ps` says the text is PowerShell's, where the escape is the backtick and a backslash is a path):
- * - a comment (`#` at the start of a word, up to the line's end; PowerShell's `<# … #>`) is dropped: its
- *   apostrophe opened a string that swallowed every command after it;
- * - an escaped character (`\'` in bash, `` `" `` in PowerShell) opens no string;
+ * - a comment (`#` at the start of a word, up to the line's end) keeps its text and loses its quotes: its
+ *   apostrophe opened a string that swallowed every command after it. The text stays, because a "#" read
+ *   as a comment by mistake must not hide the rest of the line (review e144ec3). PowerShell's `<# … #>`
+ *   is dropped;
+ * - an escaped character (`\'` in bash, `` `" `` in PowerShell) opens no string and separates nothing;
  * - a line continuation joins its two lines;
  * - a quote that is never closed is no string: the text after it stays command text. A shell would refuse
  *   such a command, so here it means we read it wrongly, and then the rest must not vanish;
- * - the string a shell is handed as its command (`bash -c "…"`, `powershell -Command "…"`, `eval "…"`) is
- *   command text, set in parentheses (unless `innen` is off: cliAufruf keeps such a call as data);
+ * - the string a shell is handed as its command (`bash -c "…"`, `powershell -Command "…"`, `cmd /c "…"`,
+ *   `eval "…"`) is command text, and so is a command substitution (`$( … )` inside double quotes, `…` in
+ *   bash): each stands between AUF and ZU (unless `innen` is off: cliAufruf keeps such a call as data);
  * - the rest of the line a heredoc starts on stays (`cat <<EOF > x; git stash`).
  */
 function ohneDaten(text, daten = /\s/, anfuehrung = false, { innen = true, ps = false } = {}) {
-  let t = String(text || "");
+  let t = String(text || "").replace(/[\u0001\u0002]/g, " ");
   // bash heredoc; the terminator stands alone on its line, also as `EOF)` inside $(…)
   t = t.replace(/<<-?[ \t]*(['"]?)(\w+)\1([^\n]*)\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\)|\r?\n|$)/g, (_, _q, _w, rest) => `<<H${rest}`);
   t = t.replace(/@(['"])\r?\n[\s\S]*?\r?\n\1@/g, '""'); // PowerShell here-string
   const flucht = ps ? "`" : "\\";
+  const tiefer = (innen_, innenPs) => ohneDaten(innen_, daten, anfuehrung, { innen, ps: innenPs });
+  const ohneQuotes = (x) => x.replace(/['"`]/g, " ");
   let aus = "";
   for (let i = 0; i < t.length; ) {
     const q = t[i];
     if (q === flucht && i + 1 < t.length) {
-      const nl = t[i + 1] === "\n" ? 1 : t[i + 1] === "\r" && t[i + 2] === "\n" ? 2 : 0;
-      aus += nl ? " " : q + t[i + 1];
+      const d = t[i + 1];
+      const nl = d === "\n" ? 1 : d === "\r" && t[i + 2] === "\n" ? 2 : 0;
+      // an escaped quote, blank or separator is a plain character of its word
+      aus += nl ? " " : /[\s;&|(){}#'"`]/.test(d) ? "_" : q + d;
       i += nl ? 1 + nl : 2;
       continue;
     }
     if (q === "#" && (i === 0 || /[\s;&|()]/.test(t[i - 1]))) {
-      while (i < t.length && t[i] !== "\n") i++;
+      let j = i;
+      while (j < t.length && t[j] !== "\n") j++;
+      aus += ohneQuotes(t.slice(i, j));
+      i = j;
       continue;
     }
     if (ps && q === "<" && t[i + 1] === "#") {
+      // "<" is no operator in PowerShell, so this is always a comment: gone when closed (a command may
+      // follow on its line), kept without its quotes when not
       const ende = t.indexOf("#>", i + 2);
-      aus += " ";
+      aus += ende < 0 ? ohneQuotes(t.slice(i)) : " ";
       i = ende < 0 ? t.length : ende + 2;
       continue;
+    }
+    if (!ps && innen && q === "`") {
+      const j = t.indexOf("`", i + 1);
+      if (j > 0) {
+        aus += AUF + tiefer(t.slice(i + 1, j), false) + ZU;
+        i = j + 1;
+        continue;
+      }
     }
     if (q !== "'" && q !== '"') {
       aus += q;
       i++;
       continue;
     }
+    // $'…' of bash knows the backslash
+    const ansi = !ps && q === "'" && t[i - 1] === "$";
     let j = i + 1;
     let inhalt = "";
     let zu = false;
     while (j < t.length) {
       const d = t[j];
-      if (q === '"' && (d === "`" || (d === "\\" && !ps)) && j + 1 < t.length) {
+      if ((q === '"' || ansi) && d === (ansi ? "\\" : flucht) && j + 1 < t.length) {
         inhalt += t[j + 1];
         j += 2;
         continue;
       }
       if (d === q) {
-        if (q === "'" && t[j + 1] === "'") {
+        if (q === "'" && !ansi && t[j + 1] === "'") {
           inhalt += "'";
           j += 2;
           continue;
@@ -210,9 +268,21 @@ function ohneDaten(text, daten = /\s/, anfuehrung = false, { innen = true, ps = 
       i++; // no string: drop the quote, read on
       continue;
     }
-    if (innen && SHELL_INNEN.test(aus)) aus += `(${ohneDaten(inhalt, daten, anfuehrung, { innen, ps: SHELL_PS.test(aus) })})`;
-    else aus += daten.test(inhalt) ? '""' : anfuehrung ? q + inhalt + q : inhalt;
     i = j + 1;
+    const shell = innen ? aus.slice(-BLICK).match(SHELL_INNEN) : null;
+    if (shell) {
+      aus += AUF + tiefer(inhalt, SHELL_PS.test(shell[0])) + ZU;
+      continue;
+    }
+    const programm = inhalt.match(PROGRAMM);
+    if (programm) aus += programm[1];
+    else if (daten.test(inhalt)) aus += '""';
+    else {
+      const wort = inhalt.replace(/[;&|()]/g, "_"); // braces stay: "${fn}" is a variable, and they scope nothing
+      aus += anfuehrung ? q + wort + q : wort;
+    }
+    // what a double-quoted string runs: a subshell in bash, the same scope in PowerShell
+    if (innen && q === '"') for (const e of ersetzungen(inhalt, ps)) aus += ps ? `(${tiefer(e, true)})` : AUF + tiefer(e, false) + ZU;
   }
   return aus;
 }
@@ -220,7 +290,7 @@ function ohneDaten(text, daten = /\s/, anfuehrung = false, { innen = true, ps = 
 // The lock CLI at command position (after env assignments, node by its path): its own arguments never
 // count as commands. Only there — a grep pattern or another command's argument naming it stays text.
 const CLI_RUMPF = String.raw`(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*[\\/])?node(?:\.exe)?\s+(?:\S*sperren\.mjs|"")`;
-const CLI_WEG = new RegExp(`(${VOR})${CLI_RUMPF}(?![\\w.-])[^\\n;&|]*`, "g");
+const CLI_WEG = new RegExp(`(${VOR})${CLI_RUMPF}(?![\\w.-])[^\\n;&|)${AUF}${ZU}]*`, "g");
 
 /**
  * The command text with everything removed that is data, not a command (see ohneDaten), and the lock
@@ -314,7 +384,7 @@ function variableWerte(n, q, besucht = []) {
 export function functionsNamen(bereinigt, text = null, ps = false) {
   const namen = [];
   let q = null;
-  for (const m of bereinigt.matchAll(new RegExp(String.raw`${SB}\s+functions\s+deploy\b([^\n;&|]*)`, "g"))) {
+  for (const m of bereinigt.matchAll(new RegExp(String.raw`${SB}\s+functions\s+deploy\b([^\n;&|${AUF}${ZU}]*)`, "g"))) {
     const teile = m[1].trim().split(/\s+/).filter(Boolean);
     const eigene = [];
     for (let i = 0; i < teile.length; i++) {
@@ -338,8 +408,10 @@ export function functionsNamen(bereinigt, text = null, ps = false) {
 
 // One git call at the start of a segment, after env assignments and whatever runs it as its argument: a
 // wrapper with its own options (timeout 120, nice -n 10, xargs -0) or a condition's keyword (if ! git …).
-const HUELLE = String.raw`(?:env|time|nice|command|xargs|sudo|nohup|exec|timeout|stdbuf|if|elif|while|until|!)`;
-const HUELLE_ARG = String.raw`(?:-[sk]\s+\S+|-\S+|\d[\w.]*)`; // an option, "-s KILL", a number or duration
+const HUELLE = String.raw`(?:env|time|nice|command|xargs|sudo|nohup|exec|eval|timeout|stdbuf|if|elif|while|until|!)`;
+// an option with its value (-s KILL, -u name), an option, a number or duration; the alternatives exclude
+// each other, or a long run of "-s 1" is read in ever more ways (review e144ec3)
+const HUELLE_ARG = String.raw`(?:-[sku]\s+\S+|-(?![sku]\s)\S+|\d[\w.]*)`;
 // global options of git before its subcommand; those with a value of their own first
 const GIT_GLOBAL = String.raw`(?:-C\s+\S+|-c\s+\S+|--(?:git-dir|work-tree|namespace)(?:=|\s+)\S+|--[\w-]+(?:=\S+)?)`;
 const GIT_AUFRUF = new RegExp(
@@ -350,7 +422,7 @@ const CD = /^\s*(?:cd|Set-Location|sl|pushd|Push-Location)(?:\s+-(?:Path|Literal
 const PUSHD = /^\s*(?:pushd|Push-Location)\b/i;
 const POPD = /^\s*(?:popd|Pop-Location)\b/i;
 // what ends a command; kept by the split, so "(" and ")" are seen
-const TRENNER = new RegExp(String.raw`(&&|\|\||[;&|\n(){}]|${WORT})`);
+const TRENNER = new RegExp(String.raw`(&&|\|\||[;&|\n(){}${AUF}${ZU}]|${WORT})`);
 
 /** A path as Git Bash or PowerShell writes it, absolute; null when it depends on the shell ($VAR, ~). */
 function pfadAus(p, basis) {
@@ -370,27 +442,34 @@ function innerhalb(pfad, wurzel) {
  * The git calls of a command that touch this repo: per segment, following `cd` and `-C`. A git call into
  * another repository (may-kit, the app repos) shares neither index nor working tree and stays free.
  *
- * A `cd` holds only as far as the shell lets it (review 2026-12-21, S6): in bash a subshell `( … )` and
- * `$( … )` give the directory back at their end (`(cd ../other && git status); git stash` stashes here).
- * PowerShell (`ps`) has no subshell, but the string of an inner shell is set in parentheses too
- * (ohneDaten): there the directory after a `cd` in parentheses counts as unknown, which means this repo.
- * `popd` gives back what `pushd` left, or the unknown.
+ * A `cd` holds only as far as the shell lets it (review 2026-12-21, S6). An inner shell and a command
+ * substitution (between AUF and ZU, see ohneDaten) give the directory back exactly at their end, whatever
+ * their text left open. After a `cd` inside plain parentheses, bash is back where it was before them
+ * (`(cd ../other && git status); git stash` stashes here) — taken as such only when that is inside this
+ * repo: a ")" may be a case pattern's or data, and then "back in another repo" would be a guess that
+ * unlocks. Otherwise, and always in PowerShell (`ps`, no subshell), the directory counts as unknown,
+ * which means this repo. `popd` gives back what `pushd` left, or the unknown.
  */
 export function gitBefehle(bereinigt, start = root, wurzel = root, ps = false) {
   const treffer = [];
   let hier = start;
-  const klammern = []; // per open "(": the directory before it, and whether a cd came inside
+  const klammern = []; // per open "(" or AUF: the directory before it, whether a cd came inside, whether it is a frame
   const stapel = []; // pushd
   const teile = bereinigt.split(TRENNER);
   for (let i = 0; i < teile.length; i++) {
     const segment = teile[i];
     if (i % 2) {
-      if (segment === "(") klammern.push({ hier, cd: false });
-      else if (segment === ")" && klammern.length) {
-        const k = klammern.pop();
-        if (!ps) hier = k.hier;
-        else if (k.cd) {
-          hier = null;
+      const oben = klammern[klammern.length - 1];
+      if (segment === "(" || segment === AUF) klammern.push({ hier, cd: false, fest: segment === AUF });
+      else if (segment === ZU) {
+        let k;
+        do k = klammern.pop();
+        while (k && !k.fest);
+        if (k) hier = k.hier;
+      } else if (segment === ")" && oben && !oben.fest) {
+        klammern.pop();
+        if (oben.cd) {
+          hier = !ps && innerhalb(oben.hier, wurzel) ? oben.hier : null;
           if (klammern.length) klammern[klammern.length - 1].cd = true;
         }
       }
@@ -1191,7 +1270,7 @@ function ende(event) {
  */
 // Before "node": variables set for the one command (FOO=1 node …), and node by its path. A call inside
 // another command's argument (bash -c "…", timeout 5 node …) is data and stays one.
-const CLI = new RegExp(`${VOR}(?:[A-Za-z_]\\w*=\\S*\\s+)*(?:\\S*[\\\\/])?node(?:\\.exe)?\\s+(?:\\S*sperren\\.mjs|"")\\s+(nehmen|freigeben)\\b[ \\t]*([\\w-]*)`);
+const CLI = new RegExp(`${VOR}(?:[A-Za-z_]\\w*=\\S*\\s+)*(?:\\S*[\\\\/])?node(?:\\.exe)?\\s+(?:\\S*sperren\\.mjs|"")\\s+(nehmen|freigeben)\\b[ \\t]*([^\\s;&|)]*)`);
 export function cliAufruf(text, ps = false) {
   const roh = String(text || "");
   if (!/sperren\.mjs/.test(roh)) return null;

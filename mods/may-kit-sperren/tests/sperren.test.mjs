@@ -119,6 +119,73 @@ test("a cd holds only as far as the shell lets it", () => {
   assert.deepEqual(lage(ps("cd /anderes/repo\\\ngit stash")), [[], false], "PowerShell: a backslash at the line's end joins nothing");
 });
 
+// Review of e144ec3: the first version dropped a comment's text and set an inner shell in parentheses.
+test("a '#' read as a comment by mistake hides nothing", () => {
+  for (const c of ["echo a\\ #b; git stash", "echo a\\;#b; git stash", "echo ${x:-a #b}; git stash", "echo `echo a #b`; git stash"]) {
+    assert.deepEqual(lage(bash(c)), [["git"], true], c);
+  }
+  assert.deepEqual(lage(ps("echo a` #b; git stash")), [["git"], true]);
+  assert.deepEqual(lage(bash("# note; echo ok\ngit status")), [[], false]);
+});
+
+test("a parenthesis in data or a case pattern lets no cd out of an inner shell or a subshell", () => {
+  for (const c of [
+    "bash -c \"grep -c ')' x && cd /anderes/repo && git log\"; git stash",
+    "bash -c \"cd /anderes/repo && grep -c 'f(' x\"; git stash",
+    'bash -c "case a in a) cd /anderes/repo;; esac"; git stash',
+    "sh -c 'test -f \")\" ; cd /anderes/repo' && git stash",
+    'bash -c "cd /anderes/repo; node x/sperren.mjs status"; git stash',
+    '(cd /anderes/repo && grep -c "fn(" x); git stash',
+  ]) {
+    assert.deepEqual(lage(bash(c)), [["git"], true], c);
+  }
+  assert.deepEqual(lage(ps("bash -c \"grep ')' x; cd /anderes/repo\"; git stash")), [["git"], true]);
+  assert.deepEqual(lage(ps("powershell -Command \"cd /anderes/repo; Select-String 'f(' x\"; git stash")), [["git"], true]);
+  // started in another repository: back there after ")" is a guess, so the call counts as this repo's
+  const hier = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+  const von = (command) => klassifizieren({ tool_name: "Bash", tool_input: { command }, cwd: "/anderes/repo" });
+  assert.deepEqual(lage(von(`(cd "${hier}"; case x in a) ;; esac; git stash)`)), [["git"], true]);
+  assert.deepEqual(lage(von("git stash")), [[], false]);
+  // the inner shell's own call into another repository stays free, and so does what follows it elsewhere
+  assert.deepEqual(lage(bash('bash -c "cd /anderes/repo && git stash"; git status')), [[], false]);
+});
+
+test("inner shells with options, command substitutions, a program by its quoted path", () => {
+  for (const c of [
+    'powershell -NoProfile -ExecutionPolicy Bypass -Command "git stash"',
+    'bash -ec "git stash"',
+    'bash -o pipefail -c "git stash"',
+    'cmd /c "git stash && echo a"',
+    '"C:/Program Files/Git/bin/bash.exe" -c "git stash"',
+    'wsl bash -c "git stash"',
+    'x="$(git stash pop 2>&1)"',
+    "echo `git stash`",
+    'gh pr create --body "uses `x`"; git checkout main; echo "done x"',
+    "echo $'it\\'s'; git stash; echo 'x y'",
+    "eval git stash",
+    "env -u X git stash",
+    "sudo -u me git stash",
+  ]) {
+    assert.deepEqual(lage(bash(c)), [["git"], true], c);
+  }
+  assert.deepEqual(lage(ps('Invoke-Expression -Command "git stash"')), [["git"], true]);
+  assert.deepEqual(lage(ps('Write-Host "$(git stash)"')), [["git"], true]);
+  assert.deepEqual(lage(ps("& 'C:\\Program Files\\Git\\cmd\\git.exe' stash")), [["git"], true]);
+  // free: a substitution in another repository, a script's own "-c", data
+  assert.deepEqual(lage(bash('x="$(cd /anderes/repo && git stash)"')), [[], false]);
+  assert.deepEqual(lage(bash('bash script.sh -c "git stash"')), [[], false]);
+  assert.deepEqual(lage(bash('git commit -m "fix (panel): a; b"')), [["git"], false]);
+  assert.deepEqual(bash('bash -c "npx supabase functions deploy foo"').bereiche, ["functions-foo"]);
+});
+
+test("a long run of wrapper options or strings is read in linear time", () => {
+  const t0 = Date.now();
+  // 26 repetitions took 2.3 s with overlapping alternatives; more would hang the suite instead of failing it
+  bash(`timeout ${"-s 1 ".repeat(26)}x`);
+  bash('bash -c "x" '.repeat(3000));
+  assert.ok(Date.now() - t0 < 1500, `${Date.now() - t0} ms`);
+});
+
 test("database: remote writes and the local stack are separate areas; reading is free", () => {
   assert.deepEqual(bash("npx supabase db push").bereiche, ["datenbank"]);
   assert.deepEqual(bash("npx supabase migration repair --status applied 2026").bereiche, ["datenbank"]);
@@ -494,8 +561,8 @@ test("a lock file nobody can read or remove stops work only while it is fresh; a
   assert.equal(sperre(d, "datenbank").sitzung, "aaaa");
 });
 
-// Review 2026-12-21, S7: "freigeben ../../x" read (and, expired, removed) a .json file outside the state
-// folder, and "warten" on a typo reported "frei" at once.
+// Review 2026-12-21, S7: "freigeben ../../../x" read (and, expired, removed) a .json file outside the state
+// folder ("bereich-.." counts as one level), and "warten" on a typo reported "frei" at once.
 test("the lock CLI takes an area by its name only, never a path or a typo", OPT, () => {
   const d = repo();
   const zustand = join(d, ".claude", "state", "sperren");
@@ -503,12 +570,22 @@ test("the lock CLI takes an area by its name only, never a path or a typo", OPT,
   const fremd = join(d, ".claude", "state", "x.json");
   writeFileSync(fremd, JSON.stringify({ bereich: "x", sitzung: "bbbb", seit: 1, bis: 2, grund: "alt" }));
   const cli = (...args) => spawnSync(process.execPath, [SKRIPT, ...args], { encoding: "utf8", env: umgebung(d), timeout: KIND_MS });
-  for (const args of [["freigeben", "../../x"], ["warten", "../../x", "1"], ["warten", "datenbnak", "1"], ["nehmen", "../../x"]]) {
+  for (const args of [["freigeben", "../../../x"], ["warten", "../../../x", "1"], ["warten", "datenbnak", "1"], ["nehmen", "../../../x"]]) {
     const r = cli(...args);
     assert.equal(r.status, 1, args.join(" "));
     assert.match(r.stdout, /Unbekannter Bereich/, args.join(" "));
   }
   assert.equal(existsSync(fremd), true);
+  // in a command, such a call frees nothing either (it used to count as "freigeben" without an area: all)
+  assert.equal(cliAufruf("node x/sperren.mjs freigeben ../../../x").bereich, "../../../x");
+  hook(d, "pre", "aaaa", "npx supabase db push");
+  hook(d, "post", "aaaa", "npx supabase db push");
+  hook(d, "pre", "aaaa", 'node x/sperren.mjs nehmen datenbank "Test"');
+  assert.equal(sperre(d, "datenbank").sitzung, "aaaa");
+  hook(d, "pre", "aaaa", "node x/sperren.mjs freigeben ../../../x");
+  assert.equal(sperre(d, "datenbank").sitzung, "aaaa");
+  hook(d, "pre", "aaaa", "node x/sperren.mjs freigeben datenbank");
+  assert.equal(sperre(d, "datenbank"), null);
   // the names that are areas still work
   assert.match(cli("warten", "datenbank", "1").stdout, /ist frei/);
   assert.equal(cli("freigeben", "datenbank").status, 0);
