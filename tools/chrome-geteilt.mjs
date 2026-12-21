@@ -21,8 +21,9 @@
  * CHROME_GETEILT_ZUSTAND (state folder, default ~/.claude/tools). Only for tests and diagnosis:
  * CHROME_GETEILT_MCP_BIN (another MCP server file), CHROME_GETEILT_LOG (file: why a session ended),
  * CHROME_GETEILT_NEU_WARTE_MS (how long new_page waits for another new_page, default 10000).
- * Rules for sessions: CLAUDE.md §7. Don't use this Chrome for private browsing: every program on the
- * machine can drive it over the port.
+ * Rules for sessions: the MCP server's instructions the proxy adds (tools/chrome-geteilt-kern.mjs). Don't use this
+ * Chrome for private browsing: every model in every session reaches the logins of its profile, and every program
+ * on the machine can drive it over the port.
  *
  * Write to stderr only: stdout belongs to the MCP protocol.
  */
@@ -176,6 +177,7 @@ if (!kern) {
     ordner: ZUSTAND,
     protokoll,
     kennung,
+    profil: PROFIL,
     neuWarteMs: Number(process.env.CHROME_GETEILT_NEU_WARTE_MS) || undefined,
   });
   // Tabs of sessions that died without cleaning up (killed, crashed). In the background: a slow Chrome must

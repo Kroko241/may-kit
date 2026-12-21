@@ -510,6 +510,29 @@ export function seitenIdsAus(antwort) {
   return { ausgewaehlt, geoeffnet, neuVerbunden: text.startsWith("Note: the browser was restarted or reconnected") };
 }
 
+/**
+ * The rules for sessions that use this shared Chrome, as the MCP server's `instructions` (they came from
+ * CLAUDE.md §7 until 2026-12-21). Only sessions where this server runs get them. English, short.
+ */
+export function anweisungen({ port, profil }) {
+  return [
+    `Shared Chrome (may-kit tools/chrome-geteilt.mjs): all Claude sessions on this machine drive this one Chrome (port ${port}, profile ${profil}). It is logged in with the person's accounts, and every session in every repository can use them.`,
+    "- Work only in a tab of your own: open it with new_page and pass its pageId to every page tool. Never select, operate or close another tab (list_pages shows them all); the proxy refuses a pageId this session did not open. A tab that an action in your tab opened counts as yours but is not closed for you. Close your tab at the end with close_page; a forgotten one closes when the session ends (chat or window closed; /clear and /compact keep it).",
+    '- Measuring (performance_start_trace, screencast_start, lighthouse_audit) needs the whole browser: while another session measures, the call is answered with "Browser belegt" and not run; try later or go on without it. A trace with autoStop: false and a screencast hold the lock until performance_stop_trace / screencast_stop: always end them.',
+    "- resize_page is refused (it resizes the window of every tab): use emulate with viewport, which changes your tab only.",
+    "- Don't log out or switch accounts; the login belongs to all sessions.",
+    "- If Chrome doesn't answer, usually another Chrome with the same profile but no debug port is still running: ask the person to close it, don't kill it.",
+  ].join("\n");
+}
+
+/** The `initialize` answer with `text` added to its `instructions` (after the server's own, if any); anything else unchanged. */
+export function mitAnweisungen(antwort, text) {
+  const result = antwort?.result;
+  if (!result || typeof result !== "object" || Array.isArray(result)) return antwort;
+  const vorhanden = typeof result.instructions === "string" ? result.instructions.trim() : "";
+  return { ...antwort, result: { ...result, instructions: (vorhanden ? vorhanden + "\n\n" : "") + text } };
+}
+
 function fremderTabText(pageId) {
   return (
     `Tab ${pageId} gehört nicht dieser Sitzung (der Proxy kennt nur Tabs, die sie mit new_page geöffnet hat oder die eine ` +
@@ -541,7 +564,8 @@ function belegtText(fremd) {
  * Options: `kind`, `ein`, `aus`, `port`, `ordner`; `pid` (for tests), `beiEnde(code)` (default process.exit),
  * `protokoll(text)`, `fehler(text)` (stderr), `signale`/`wachhund` (false in tests inside one process),
  * `elternPid`, `kennung` (names the register file: <pid>-<kennung>.json), `lebenszeichenMs`,
- * `neuWarteMs` (how long new_page waits for the lock of another one). Returns `beenden(grund, code)`, which runs once.
+ * `neuWarteMs` (how long new_page waits for the lock of another one), `profil` (the Chrome profile
+ * folder, named in the instructions the proxy adds to the MCP server's `initialize` answer). Returns `beenden(grund, code)`, which runs once.
  */
 export function starteProxy({
   kind,
@@ -559,6 +583,7 @@ export function starteProxy({
   kennung = Math.random().toString(36).slice(2, 10).padEnd(8, "0"),
   lebenszeichenMs = LEBENSZEICHEN_MS,
   neuWarteMs = NEU_WARTE_MS,
+  profil = "",
 }) {
   const d = dateien(ordner);
   /** key(id) → {art: "neu"|"fokus"|"stopp", ...}; only requests that need work after the answer. */
@@ -607,7 +632,9 @@ export function starteProxy({
     let freigabe = null;
     try {
       const msg = JSON.parse(zeile);
-      if (msg && !Array.isArray(msg) && msg.method === "notifications/cancelled") {
+      if (msg && !Array.isArray(msg) && msg.method === "initialize" && msg.id !== undefined && msg.id !== null) {
+        wartend.set(key(msg.id), { art: "init", seit: Date.now() });
+      } else if (msg && !Array.isArray(msg) && msg.method === "notifications/cancelled") {
         // The client gave up on a request: a new_page lock or a measurement lock must not wait for its answer.
         const e = wartend.get(key(msg.params?.requestId));
         if (e?.art === "neu") {
@@ -725,14 +752,26 @@ export function starteProxy({
       } catch {
         return schreibe(zeile);
       }
+      const istAntwort =
+        antwort && !Array.isArray(antwort) && antwort.method === undefined && ("result" in antwort || "error" in antwort);
+      const eintrag = istAntwort ? wartend.get(key(antwort.id)) : undefined;
+      if (eintrag?.art === "init") {
+        // The rules for sessions go into the instructions of the server's initialize answer.
+        wartend.delete(key(antwort.id));
+        try {
+          schreibe(JSON.stringify(mitAnweisungen(antwort, anweisungen({ port, profil }))));
+        } catch (e) {
+          meldeFehler(e, "Anweisungen");
+          schreibe(zeile);
+        }
+        return;
+      }
       schreibe(zeile);
-      if (!antwort || Array.isArray(antwort) || antwort.method !== undefined) return;
-      if (!("result" in antwort) && !("error" in antwort)) return;
+      if (!istAntwort) return;
       if (seitenIdsAus(antwort).neuVerbunden) {
         eigeneSeitenIds.clear();
         protokoll("seiten-ids verworfen");
       }
-      const eintrag = wartend.get(key(antwort.id));
       if (!eintrag) return;
       wartend.delete(key(antwort.id));
       const arbeit = nachAntwort(eintrag, antwort).catch((e) => meldeFehler(e, "Antwort"));

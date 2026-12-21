@@ -12,6 +12,7 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  anweisungen,
   aufraeumen,
   beruehre,
   dateien,
@@ -20,6 +21,7 @@ import {
   fokusPruefen,
   holeSeiten,
   istLebendig,
+  mitAnweisungen,
   neueTabs,
   nimmSperre,
   seitenIdsAus,
@@ -127,6 +129,32 @@ describe("seitenIdsAus", () => {
     assert.deepEqual(seitenIdsAus({ error: { code: 1 } }), leer);
     assert.deepEqual(seitenIdsAus({ result: { content: [{ type: "image", data: "x" }] } }), leer);
     assert.deepEqual(seitenIdsAus(null), leer);
+  });
+});
+
+describe("anweisungen, mitAnweisungen", () => {
+  it("anweisungen nennt new_page, „Browser belegt“, den Port und das Profil; höchstens 2000 Zeichen", () => {
+    const t = anweisungen({ port: 9333, profil: "C:/p" });
+    assert.match(t, /new_page/);
+    assert.match(t, /Browser belegt/);
+    assert.match(t, /9333/);
+    assert.match(t, /C:\/p/);
+    assert.match(t, /emulate/);
+    assert.ok(t.length <= 2000, `${t.length} Zeichen`);
+  });
+  it("mitAnweisungen: ohne result oder mit error unverändert", () => {
+    const err = { jsonrpc: "2.0", id: 1, error: { code: -1, message: "x" } };
+    assert.equal(mitAnweisungen(err, "T"), err);
+    const leer = { jsonrpc: "2.0", id: 1 };
+    assert.equal(mitAnweisungen(leer, "T"), leer);
+    const arr = { id: 1, result: [1] };
+    assert.equal(mitAnweisungen(arr, "T"), arr);
+  });
+  it("mitAnweisungen: setzt instructions, hängt an vorhandene nach einer Leerzeile an", () => {
+    assert.equal(mitAnweisungen({ id: 1, result: { a: 1 } }, "T").result.instructions, "T");
+    const r = mitAnweisungen({ id: 1, result: { a: 1, instructions: "vorher\n" } }, "T");
+    assert.equal(r.result.instructions, "vorher\n\nT");
+    assert.equal(r.result.a, 1);
   });
 });
 
@@ -872,6 +900,37 @@ describe("W2, W11, W12: eigene Tabs, resize_page, Warten und Abbruch", () => {
     a.ende();
     b.ende();
     await Promise.all([a.beendet, b.beendet]);
+  });
+});
+
+describe("MCP-Anweisungen im initialize", () => {
+  it("die Antwort trägt die Regeln; die eigenen instructions des Servers stehen davor", async () => {
+    const chrome = await starteFakeChrome();
+    const ordner = tempOrdner();
+    const sitzungen = [];
+    try {
+      const a = starteSitzung(chrome, ordner);
+      sitzungen.push(a);
+      const init = await a.bereit();
+      assert.match(init.result.instructions, /new_page/);
+      assert.match(init.result.instructions, new RegExp(String(chrome.port)));
+      assert.equal(init.result.serverInfo.name, "fake-mcp");
+      const b = starteSitzung(chrome, ordner, { FAKE_MCP_ANWEISUNG: "x" });
+      sitzungen.push(b);
+      const initB = await b.bereit();
+      assert.ok(initB.result.instructions.startsWith("x\n\n"), initB.result.instructions.slice(0, 20));
+      assert.match(initB.result.instructions, /new_page/);
+      // Mit dem Wrapper ohne Proxy bleiben die Antworten des Servers, wie sie sind.
+      const c = starteSitzung(chrome, ordner, { CHROME_GETEILT_PROXY: "aus", FAKE_MCP_ANWEISUNG: "nur x" });
+      sitzungen.push(c);
+      assert.equal((await c.bereit()).result.instructions, "nur x");
+      for (const x of sitzungen) x.ende();
+      await Promise.all(sitzungen.map((x) => x.beendet));
+    } finally {
+      for (const x of sitzungen) x.proc.kill();
+      await chrome.ende();
+      fs.rmSync(ordner, { recursive: true, force: true });
+    }
   });
 });
 

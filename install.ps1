@@ -11,9 +11,11 @@
 # The "language" setting is derived from the Windows display language, only if it is not set yet.
 # With CLAUDE_CONFIG_DIR set, everything that would go to ~/.claude goes there.
 #
-# Shared Chrome for browser tests (opt-in, CLAUDE.md section 7):
+# Shared Chrome for browser tests (opt-in; rules for sessions: the MCP server's instructions, tools/chrome-geteilt-kern.mjs):
 #   install.ps1 -Chrome         set it up (needs Google Chrome, Node and claude); later runs keep it up to date
 #   install.ps1 -RemoveChrome   remove the MCP server and the link again; the Chrome profile stays
+# Whatever accounts are logged in in that Chrome, every model in every session on the machine can use: log in there
+# only with accounts that may be used that way (test accounts).
 
 param([switch]$Chrome, [switch]$RemoveChrome)
 
