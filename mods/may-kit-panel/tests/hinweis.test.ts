@@ -1909,6 +1909,10 @@ test('beschaeftigtGilt and updateAufschub: a mark holds until its time, the paus
   expect(updateAufschub({ pause: true, fremdBeschaeftigt: 2 })).toBe('pause')
   expect(updateAufschub({ pause: false, fremdBeschaeftigt: 1 })).toBe('beschaeftigt')
   expect(updateAufschub({ pause: false, fremdBeschaeftigt: 0 })).toBe(null)
+  // this chat's own held or waiting orders, or a step of its own: the reload after the pull would lose them
+  expect(updateAufschub({ pause: false, fremdBeschaeftigt: 0, eigen: true })).toBe('beschaeftigt')
+  expect(updateAufschub({ pause: true, fremdBeschaeftigt: 0, eigen: true })).toBe('pause')
+  expect(updateAufschub({ pause: false, fremdBeschaeftigt: 0, eigen: false })).toBe(null)
 })
 
 test('the daily update waits during a pause and is asked again half an hour later (A2)', async () => {

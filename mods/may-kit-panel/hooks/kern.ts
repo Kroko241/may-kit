@@ -2374,10 +2374,13 @@ export function beschaeftigtGilt(wert: unknown, jetzt: number): boolean {
   return typeof bis === 'number' && bis > jetzt
 }
 
-/** What holds a due pull back: the pause, or another chat's panel at work; null: pull. */
-export function updateAufschub(l: { pause: boolean; fremdBeschaeftigt: number }): 'pause' | 'beschaeftigt' | null {
+/**
+ * What holds a due pull back: the pause, or a panel at work, another chat's or this one's (`eigen`: orders held
+ * or waiting here, a step under way; the reload after the pull would lose them); null: pull.
+ */
+export function updateAufschub(l: { pause: boolean; fremdBeschaeftigt: number; eigen?: boolean }): 'pause' | 'beschaeftigt' | null {
   if (l.pause) return 'pause'
-  return l.fremdBeschaeftigt > 0 ? 'beschaeftigt' : null
+  return l.fremdBeschaeftigt > 0 || l.eigen === true ? 'beschaeftigt' : null
 }
 
 /** What the installer runs out of the working copy: changed locally, it does not run unattended (A3). */

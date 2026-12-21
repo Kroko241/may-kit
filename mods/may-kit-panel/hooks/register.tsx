@@ -2025,8 +2025,14 @@ async function beschaeftigtMelden($: Dollar) {
   beschaeftigtBis = jetzt + BESCHAEFTIGT_MS
 }
 
-/** What holds a due pull back now (A2); marks of other chats that ran out are cleared on the way. */
+/**
+ * What holds a due pull back now (A2); marks of other chats that ran out are cleared on the way. This chat's own
+ * work counts too: the pull reloads this module, and orders held or waiting here would be lost with it. The turn's
+ * end hands its WORKER ORDER blocks over in the chain after the update began, so the chain is waited for first.
+ */
 async function updateAufschubLesen($: Dollar, jetzt: number) {
+  await verteilKette
+  const selbst = schrittLaeuft() || gehalten.length > 0 || wartend.length > 0
   const pause = pauseWert(await $.store.get(PAUSE_KEY).catch(() => undefined)).an
   const eigen = BESCHAEFTIGT_PRAEFIX + (await $.session.id().catch(() => ''))
   let fremdBeschaeftigt = 0
@@ -2036,7 +2042,7 @@ async function updateAufschubLesen($: Dollar, jetzt: number) {
     if (beschaeftigtGilt(wert, jetzt)) fremdBeschaeftigt++
     else await $.store.delete(k).catch(() => undefined)
   }
-  return updateAufschub({ pause, fremdBeschaeftigt })
+  return updateAufschub({ pause, fremdBeschaeftigt, eigen: selbst })
 }
 
 

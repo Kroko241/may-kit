@@ -2168,6 +2168,45 @@ test('controller: orders held for the button mark this chat as busy for the upda
   expect(b.speicher.has('beschaeftigt:c-1')).toBe(false)
 })
 
+test('controller: its own held orders hold its own update back at the turn end; once sent, the pull goes (A2)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  arbeiterSetzen(b, ['1', '2'])
+  const aufrufe: string[] = []
+  on('process.run', (_, e) => {
+    const { argv } = e as unknown as { argv: string[] }
+    const zeile = argv.filter((a, i) => a !== '-C' && argv[i - 1] !== '-C').join(' ')
+    aufrufe.push(zeile)
+    const stdout = argv.includes('--show-toplevel')
+      ? `${(argv[2] ?? '').replace(/[\\/]mods[\\/].*$/, '')}\n`
+      : zeile.startsWith('git rev-list') ? '0\t1\n' : zeile.startsWith('git rev-parse --abbrev-ref') ? 'main\n' : ''
+    return { value: { exitCode: 0, stdout, stderr: '' } } as never
+  })
+  await alsController(b, $)
+  await b.warten()
+  aufrufe.length = 0
+  const faellig = () => b.speicher.set('updateGeprueft', { at: 0 })
+  // auto off: the answer's orders are held for the button, a pull now would lose them with the reload
+  faellig()
+  b.antwortSetzen(ZWEI_AUFTRAEGE)
+  await b.beginn('t1')
+  await b.ende('t1')
+  // the claim on the update waits 2 s for another chat's
+  await b.pollen()
+  expect(aufrufe.some(z => z.startsWith('git fetch'))).toBe(true)
+  expect(aufrufe.some(z => z.startsWith('git merge'))).toBe(false)
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await ui.press({ key: 'auftraege' })
+  await b.warten()
+  await ui.unmount()
+  // sent: nothing of this chat's is left to lose
+  faellig()
+  b.antwortSetzen('Done.')
+  await b.beginn('t2')
+  await b.ende('t2')
+  await b.pollen()
+  expect(aufrufe.some(z => z.startsWith('git merge'))).toBe(true)
+})
+
 // ── Worker: takes over the controller's order ───────────────────────────────────────────────────────
 
 function arbeiterBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], sid: string | (() => string) = 'w-1') {
