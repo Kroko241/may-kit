@@ -793,16 +793,82 @@ const bereichAus = (f) => f.slice(8, -5);
 /** The tool calls of the holder that an automatic lock still covers (a lock from before knew one). */
 const werkzeugeVon = (s) => (Array.isArray(s.werkzeuge) ? s.werkzeuge : s.werkzeug ? [s.werkzeug] : []);
 
-/** The lock with only these calls left; `agenten` names the subagent of a call that came from one. */
+/**
+ * The end of each call a short area's lock covers (review 2026-12-21, S14): every call has its own
+ * TTL_KURZ from its start, the lock holds until the latest of them. A lock from before 1.4.0 has none:
+ * each of its calls ends where the lock's cap from its start was.
+ */
+const endenVon = (s) =>
+  s.enden && typeof s.enden === "object" ? { ...s.enden } : Object.fromEntries(werkzeugeVon(s).map((w) => [w, Math.min(s.bis, s.seit + TTL_KURZ)]));
+
+/**
+ * The lock with only these calls left; `agenten` names the subagent of a call that came from one. With
+ * `enden` (a short area), the lock holds until the latest end of the calls left: when that has passed,
+ * callers remove the lock instead of writing it back.
+ */
 function mitAufrufen(s, rest) {
   const neu = { ...s, werkzeuge: rest };
   delete neu.werkzeug;
-  for (const karte of ["agenten", "hintergrund"]) {
+  for (const karte of ["agenten", "hintergrund", "enden"]) {
     const bleibt = Object.fromEntries(Object.entries(s[karte] || {}).filter(([w]) => rest.includes(w)));
     if (Object.keys(bleibt).length) neu[karte] = bleibt;
     else delete neu[karte];
   }
+  if (neu.enden) neu.bis = Math.max(...Object.values(neu.enden));
   return neu;
+}
+
+/** Leaves a lock with only these calls: written back, or removed when no call is left or the rest has run out. */
+function aufAufrufe(f, s, rest) {
+  const neu = rest.length ? mitAufrufen(s, rest) : null;
+  if (!neu || neu.bis < Date.now()) return loeschenWenn(bereichAus(f), s);
+  return schreibenWenn(f, s, neu);
+}
+
+/** Whether a transcript shows a call ended: its tool_result is there, and the command did not move to the background. */
+function aufrufBeendet(zeilen, w) {
+  const marke = `"tool_use_id":${JSON.stringify(String(w))}`;
+  return zeilen.some((z) => z.includes(marke) && z.includes('"tool_result"') && !z.includes("backgroundTaskId"));
+}
+
+/**
+ * Whether a foreign automatic lock is left over (review 2026-12-21, S9): each call it lists has ended in
+ * its holder's transcript, and none belongs to a subagent (own transcript) or runs in the background.
+ * Without a known transcript the lock holds as before. Remembered per lock state for 5 s: a waiting
+ * hook asks every 400 ms.
+ */
+const verwaistGemerkt = new Map();
+function verwaist(s) {
+  const liste = werkzeugeVon(s);
+  if (!liste.length || liste.some((w) => s.agenten?.[w] || s.hintergrund?.[w])) return false;
+  const k = JSON.stringify(s);
+  const gemerkt = verwaistGemerkt.get(k);
+  if (gemerkt && Date.now() - gemerkt.at < 5000) return gemerkt.ja;
+  const pfad = sitzung(s.sitzung).transkript;
+  const zeilen = pfad ? transkriptEnde(pfad, TRANSKRIPT_AUFRUF) : null;
+  const ja = Boolean(zeilen) && liste.every((w) => aufrufBeendet(zeilen, w));
+  verwaistGemerkt.set(k, { at: Date.now(), ja });
+  return ja;
+}
+
+/**
+ * The session's own automatic locks whose calls have ended without a post hook (denied at the permission
+ * prompt; after Esc no Stop hook comes either): at the next prompt they go (review 2026-12-21, S9).
+ * Calls of subagents (their own transcript) and in the background stay.
+ */
+function eigeneVerwaisteFreigeben(id, pfad) {
+  let zeilen;
+  for (const f of existsSync(dir) ? readdirSync(dir) : []) {
+    if (!f.startsWith("bereich-")) continue;
+    const s = lesen(f);
+    if (!s || s.sitzung !== id || s.explizit) continue;
+    const liste = werkzeugeVon(s);
+    if (!liste.length) continue;
+    zeilen ??= transkriptEnde(pfad, TRANSKRIPT_AUFRUF);
+    if (!zeilen) return;
+    const rest = liste.filter((w) => s.agenten?.[w] || s.hintergrund?.[w] || !aufrufBeendet(zeilen, w));
+    if (rest.length < liste.length) aufAufrufe(f, s, rest);
+  }
 }
 
 const kurz = (id) => String(id || "ohne-id").slice(0, 8);
@@ -820,17 +886,34 @@ function sitzung(id) {
 // user set himself ("custom-title", format unconfirmed: accepted only as a string) beats it.
 // Reads only the tail, never throws: no title is no reason to stop.
 const TRANSKRIPT_ENDE = 512 * 1024;
-export function titelAusTranskript(pfad) {
+// what the check of a release reads of the transcript, and what the end of a call is looked for in
+const TRANSKRIPT_PRUEF = 4 * 1024 * 1024;
+const TRANSKRIPT_AUFRUF = 2 * 1024 * 1024;
+
+/** The lines of a transcript's last `bytes`, without the first line of the cut (it may be torn); null if unreadable. */
+function transkriptEnde(pfad, bytes) {
   let fd;
   try {
     if (!pfad || !existsSync(pfad)) return null;
     fd = openSync(pfad, "r");
     const groesse = fstatSync(fd).size;
-    const start = Math.max(0, groesse - TRANSKRIPT_ENDE);
+    const start = Math.max(0, groesse - bytes);
     const puffer = Buffer.alloc(groesse - start);
     readSync(fd, puffer, 0, puffer.length, start);
     const zeilen = puffer.toString("utf8").split("\n");
-    if (start > 0) zeilen.shift(); // the first line of the cut may be torn
+    if (start > 0) zeilen.shift();
+    return zeilen;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) try { closeSync(fd); } catch {}
+  }
+}
+
+export function titelAusTranskript(pfad) {
+  try {
+    const zeilen = transkriptEnde(pfad, TRANSKRIPT_ENDE);
+    if (!zeilen) return null;
     let ai = null;
     for (let i = zeilen.length - 1; i >= 0; i--) {
       const z = zeilen[i];
@@ -847,15 +930,19 @@ export function titelAusTranskript(pfad) {
     return ai;
   } catch {
     return null;
-  } finally {
-    if (fd !== undefined) try { closeSync(fd); } catch {}
   }
 }
 
-function lebenszeichen(id, aufgabe, transkript) {
+/**
+ * The session's heartbeat. `titel`: read the tab title from the transcript (the prompt hook only).
+ * `transkript`: the main loop's transcript, kept for the checks that read it from another hook (a
+ * subagent's call, a foreign session waiting for a lock); only from events without agent_id.
+ */
+function lebenszeichen(id, { aufgabe = null, transkript = null, titel = false } = {}) {
   const s = sitzung(id);
   s.zuletzt = Date.now();
-  const t = titelAusTranskript(transkript);
+  if (typeof transkript === "string" && transkript) s.transkript = transkript;
+  const t = titel ? titelAusTranskript(transkript) : null;
   if (t && (t.eigen || !s.titelEigen)) { s.titel = t.titel; s.titelEigen = t.eigen; }
   // keep the first meaningful prompt as label; "ja mach" says nothing about the task,
   // "<task-notification>" and similar system messages are not written by the user
@@ -916,6 +1003,7 @@ function nehmen(b, id, grund, werkzeug, explizit, dauer, agent = null) {
   const sperre = { bereich: b, sitzung: id, grund, werkzeuge: werkzeug ? [werkzeug] : [], explizit, seit: jetzt, bis: jetzt + dauer };
   if (explizit) sperre.leerlauf = dauer;
   if (werkzeug && agent) sperre.agenten = { [werkzeug]: agent };
+  if (werkzeug && KURZ.has(b) && !explizit) sperre.enden = { [werkzeug]: jetzt + dauer };
   const quer = fremdeImWeg(b, id);
   if (quer) return quer;
   for (let versuch = 0; versuch < 3; versuch++) {
@@ -927,17 +1015,29 @@ function nehmen(b, id, grund, werkzeug, explizit, dauer, agent = null) {
       schlafen(60);
       vorhanden = sperreLesen(b);
     }
-    if (vorhanden && vorhanden.sitzung !== id) return vorhanden;
+    if (vorhanden && vorhanden.sitzung !== id) {
+      // a foreign lock whose calls have all ended (denied at the permission prompt, interrupted: no post
+      // hook, and after Esc no Stop hook either) is gone, and this call reads again (review 2026-12-21, S9)
+      if (!vorhanden.unlesbar && !vorhanden.explizit && verwaist(vorhanden) && loeschenWenn(b, vorhanden)) continue;
+      return vorhanden;
+    }
     if (vorhanden) {
       // compared when written back: whatever changed it in between (the call's end, a foreign session
       // that took it after it ran out) wins, and this call reads again
       const alt = JSON.parse(JSON.stringify(vorhanden));
       // own lock: renew, never downgrade an explicit lock to an automatic one
-      vorhanden.bis = Math.max(vorhanden.bis, sperre.bis);
-      // A short area never outlives TTL_KURZ from its start: follow-up commands of the session must not
-      // push it on (an entry left without a post hook held git for 12 min while another session waited).
-      // Once it has run out, the next call takes it afresh (sperreLesen drops the file, "seit" starts anew).
-      if (KURZ.has(b)) vorhanden.bis = Math.min(vorhanden.bis, vorhanden.seit + TTL_KURZ);
+      if (KURZ.has(b) && werkzeug && !explizit && !vorhanden.explizit) {
+        // A short area: every call has its own TTL_KURZ from its start, and the lock goes with the latest
+        // end (review 2026-12-21, S14). An entry left without a post hook keeps only its own end, so it
+        // never holds git longer than 5 min from its start (2026-12-19: 12 min while another session waited).
+        const enden = { ...endenVon(vorhanden), [werkzeug]: jetzt + TTL_KURZ };
+        vorhanden.enden = enden;
+        vorhanden.bis = Math.max(...Object.values(enden));
+      } else {
+        vorhanden.bis = Math.max(vorhanden.bis, sperre.bis);
+        // without a call of its own, a short area never outlives TTL_KURZ from its start
+        if (KURZ.has(b)) vorhanden.bis = Math.min(vorhanden.bis, vorhanden.seit + TTL_KURZ);
+      }
       if (explizit) Object.assign(vorhanden, { explizit: true, grund, leerlauf: dauer });
       // Every call of the session in the area is listed, and the lock goes with the last of them:
       // two calls that overlap (a subagent beside the main loop) must not free it under each other.
@@ -991,9 +1091,7 @@ function auslaufen(id, werkzeug, nur = null) {
       // no id on either side: as before, the call's end releases the lock
       if (!nur || liste.length === 0) loeschenWenn(bereichAus(f), s);
     } else if (liste.includes(werkzeug)) {
-      const rest = liste.filter((w) => w !== werkzeug);
-      if (rest.length === 0) loeschenWenn(bereichAus(f), s);
-      else schreibenWenn(f, s, mitAufrufen(s, rest));
+      aufAufrufe(f, s, liste.filter((w) => w !== werkzeug));
     }
   }
 }
@@ -1147,7 +1245,7 @@ function pre(event, cfg) {
   const id = event.session_id;
   // Each phase on its own: an exception in one (a session file that cannot be written) must not cost the
   // protection of the others (review 2026-12-21, S12). Blocking ends the process from inside a phase.
-  sicher(() => lebenszeichen(id));
+  sicher(() => lebenszeichen(id, { transkript: event.agent_id ? null : event.transcript_path }));
   const { text, bereiche, baum } = klassifizieren(event);
 
   sicher(() => {
@@ -1263,7 +1361,7 @@ function datei(event) {
   const eigene = lesen(dateienDatei(id)) || {};
   eigene[k] = Date.now();
   schreiben(dateienDatei(id), eigene);
-  sicher(() => lebenszeichen(id));
+  sicher(() => lebenszeichen(id, { transkript: event.agent_id ? null : event.transcript_path }));
 
   const fremd = fremdeOffene(id).filter((d) => d.pfad === k);
   if (fremd.length === 0) return;
@@ -1283,7 +1381,8 @@ function datei(event) {
 function prompt(event) {
   const id = event.session_id;
   sicher(aufraeumen);
-  sicher(() => lebenszeichen(id, event.prompt, event.transcript_path));
+  sicher(() => lebenszeichen(id, { aufgabe: event.prompt, transkript: event.transcript_path, titel: true }));
+  sicher(() => eigeneVerwaisteFreigeben(id, event.transcript_path));
 
   const andere = andereAktive(id);
   if (andere.length === 0) return;
@@ -1321,26 +1420,32 @@ function stop(event) {
   const id = event.session_id;
   const subagent = event.hook_event_name === "SubagentStop";
   if (subagent && !event.agent_id) return;
-  // the background tasks still running; null where the input does not say (every such lock stays then)
-  const laufend = Array.isArray(event.background_tasks)
-    ? new Set(event.background_tasks.filter((t) => !BEENDET.test(t?.status)).map((t) => String(t?.id)))
-    : null;
+  // A background task's end must be shown (review 2026-12-21, S8): the list names it with a final status,
+  // or its task-notification stands in the transcript. Missing from the list proves nothing: the lock
+  // stays until its "bis" (20 min from its start at most).
+  const fertig = new Set(Array.isArray(event.background_tasks) ? event.background_tasks.filter((t) => BEENDET.test(t?.status)).map((t) => String(t?.id)) : []);
+  let zeilen;
+  const endeBelegt = (task) => {
+    if (fertig.has(task)) return true;
+    zeilen ??= transkriptEnde(event.transcript_path, TRANSKRIPT_AUFRUF) || [];
+    const marke = `<task-id>${task}</task-id>`;
+    return zeilen.some((z) => z.includes(marke) && /<status>(?:completed|failed|killed|stopped)<\/status>/.test(z));
+  };
   for (const f of existsSync(dir) ? readdirSync(dir) : []) {
     if (!f.startsWith("bereich-")) continue;
     const s = lesen(f);
     if (!s || s.sitzung !== id || s.explizit) continue;
     const liste = werkzeugeVon(s);
     const agenten = s.agenten || {};
-    // what stays: a call whose command runs in the background until that task has ended; of the others,
-    // at a turn's end the calls of subagents, at a subagent's end everything but its own
+    // what stays: a call whose command runs in the background until that task's end is shown; of the
+    // others, at a turn's end the calls of subagents, at a subagent's end everything but its own
     const rest = liste.filter((w) => {
       const task = s.hintergrund?.[w];
-      if (task) return !laufend || laufend.has(task);
+      if (task) return !endeBelegt(String(task));
       return subagent ? agenten[w] !== event.agent_id : Boolean(agenten[w]);
     });
     if (subagent && rest.length === liste.length) continue;
-    if (rest.length === 0) loeschenWenn(bereichAus(f), s);
-    else schreibenWenn(f, s, mitAufrufen(s, rest));
+    aufAufrufe(f, s, rest);
   }
 }
 

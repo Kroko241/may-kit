@@ -353,17 +353,19 @@ test("the git lock never outlives 5 min from its start, however many commands fo
     const s = JSON.parse(readFileSync(datei, "utf8"));
     s.seit -= ms;
     s.bis -= ms;
+    for (const w of Object.keys(s.enden || {})) s.enden[w] -= ms;
     writeFileSync(datei, JSON.stringify(s));
   };
   assert.equal(lauf("pre", "t1").status, 0); // no post hook: the entry stays
   const seit = sperre(d, "git").seit;
-  verschieben(4 * 60_000); // 4 min later: the follow-up command would renew it to 9 min from the start
+  verschieben(4 * 60_000); // 4 min later: the follow-up command has its own 5 min, the entry left over does not
   assert.equal(lauf("pre", "t2").status, 0);
   lauf("post", "t2");
   const s = sperre(d, "git");
   assert.equal(s.seit, seit - 4 * 60_000);
-  assert.ok(s.bis <= s.seit + 5 * 60_000, `bis ${s.bis - s.seit} ms ab Beginn`);
   assert.deepEqual(s.werkzeuge, ["t1"]);
+  assert.equal(s.bis, s.enden.t1);
+  assert.ok(s.bis <= s.seit + 5 * 60_000, `bis ${s.bis - s.seit} ms ab Beginn`);
   // the lock has run out (6 min from its start): the holder's next call takes it afresh, with a new start
   verschieben(2 * 60_000);
   assert.equal(lauf("pre", "t3").status, 0);
@@ -943,7 +945,11 @@ test("the turn's end frees a background lock once the task is no longer listed a
   start();
   ende([{ id: "b1", type: "shell", status: "running" }, { id: "a9", type: "subagent", status: "running" }]);
   assert.equal(sperre(d, "dbtest").sitzung, "aaaa");
+  // Review 2026-12-21, S8: missing from the list proves no end; without the list or the task's
+  // notification the lock stays until it runs out
   ende([{ id: "a9", type: "subagent", status: "running" }]);
+  assert.equal(sperre(d, "dbtest").sitzung, "aaaa");
+  ende([{ id: "b1", type: "shell", status: "completed" }]);
   assert.equal(sperre(d, "dbtest"), null);
   start();
   ende([{ id: "b1", type: "shell", status: "completed" }]);
@@ -1025,4 +1031,99 @@ test("a session file that cannot be written costs neither the tree's protection 
   assert.ok(gestoppt(hook(d, "pre", "aaaa", "git stash")));
   assert.equal(hook(d, "pre", "aaaa", "npx supabase db push").status, 0);
   assert.equal(sperre(d, "datenbank").sitzung, "aaaa");
+});
+
+// ---------- review 2026-12-21, S14, S9, S8: each call its own end; what the transcript shows ----------
+
+// transcripts lie beside the repo: inside it they would be untracked files of no session
+const verlauf = (d, name, eintraege) => {
+  const ordner = `${d}-verlauf`;
+  if (!existsSync(ordner)) {
+    mkdirSync(ordner);
+    angelegt.push(ordner);
+  }
+  const pfad = join(ordner, name);
+  writeFileSync(pfad, eintraege.map(zeile).join(""));
+  return pfad;
+};
+const stempel = () => new Date().toISOString();
+const getippt = (text) => ({ type: "user", origin: { kind: "human" }, timestamp: stempel(), message: { role: "user", content: [{ type: "text", text }] } });
+const vomPanel = (text) => ({ type: "user", origin: { kind: "plugin", name: "may-kit-panel", asUser: true }, timestamp: stempel(), message: { role: "user", content: [{ type: "text", text }] } });
+const abgelehnt = (w) => ({
+  type: "user",
+  timestamp: stempel(),
+  toolDenialKind: "user-rejected",
+  message: { role: "user", content: [{ type: "tool_result", tool_use_id: w, is_error: true, content: "The user doesn't want to proceed with this tool use." }] },
+});
+const notiz = (task, status) => ({ type: "user", timestamp: stempel(), message: { role: "user", content: `<task-notification>\n<task-id>${task}</task-id>\n<status>${status}</status>\n</task-notification>` } });
+const sperreAendern = (d, bereich, f) => {
+  const datei = join(zustandVon(d), `bereich-${bereich}.json`);
+  const s = JSON.parse(readFileSync(datei, "utf8"));
+  f(s);
+  writeFileSync(datei, JSON.stringify(s));
+};
+
+test("a follow-up git call keeps its own 5 minutes; its end leaves only what the call left over has", OPT, () => {
+  const d = repo();
+  const git = (modus, nr) => lauf(d, modus, { session_id: "aaaa", tool_use_id: nr, tool_input: { command: "git commit --only a.ts -m x" } });
+  assert.equal(git("pre", "t1").status, 0); // no post hook
+  sperreAendern(d, "git", (s) => {
+    s.seit -= 4.5 * MIN;
+    s.bis -= 4.5 * MIN;
+    s.enden.t1 -= 4.5 * MIN;
+  });
+  assert.equal(git("pre", "t2").status, 0);
+  assert.ok(restMin(d, "git") > 4.5, `Restlaufzeit ${restMin(d, "git")}`);
+  git("post", "t2");
+  assert.ok(restMin(d, "git") <= 0.5, `Restlaufzeit ${restMin(d, "git")}`);
+  assert.deepEqual(sperre(d, "git").werkzeuge, ["t1"]);
+});
+
+test("the turn's end frees a background lock when the task's notification stands in the transcript", OPT, () => {
+  const d = repo();
+  const felder = { session_id: "aaaa", tool_use_id: "t1", tool_input: { command: "npm run db:test", run_in_background: true } };
+  lauf(d, "pre", felder);
+  lauf(d, "post", { ...felder, tool_response: { backgroundTaskId: "b1" } });
+  lauf(d, "stop", { session_id: "aaaa", hook_event_name: "Stop", transcript_path: verlauf(d, "a.jsonl", [notiz("b2", "completed"), notiz("b1", "running")]) });
+  assert.equal(sperre(d, "dbtest").sitzung, "aaaa");
+  lauf(d, "stop", { session_id: "aaaa", hook_event_name: "Stop", transcript_path: verlauf(d, "a.jsonl", [notiz("b1", "completed")]) });
+  assert.equal(sperre(d, "dbtest"), null);
+});
+
+test("without the list and the notification a background lock holds until it runs out", OPT, () => {
+  const d = repo();
+  const felder = { session_id: "aaaa", tool_use_id: "t1", tool_input: { command: "npm run db:test", run_in_background: true } };
+  lauf(d, "pre", felder);
+  lauf(d, "post", { ...felder, tool_response: { backgroundTaskId: "b1" } });
+  lauf(d, "stop", { session_id: "aaaa", hook_event_name: "Stop" });
+  assert.equal(hook(d, "pre", "bbbb", "npm run db:test").status, 2);
+  sperreAendern(d, "dbtest", (s) => (s.bis = Date.now() - 1000));
+  assert.equal(hook(d, "pre", "bbbb", "npm run db:test").status, 0);
+  assert.equal(sperre(d, "dbtest").sitzung, "bbbb");
+});
+
+test("a call denied at the permission prompt frees its lock at the session's next prompt", OPT, () => {
+  const d = repo();
+  const felder = { session_id: "aaaa", tool_use_id: "t1", tool_input: { command: "npm run db:test" } };
+  assert.equal(lauf(d, "pre", felder).status, 0); // denied: no post, and after Esc no Stop
+  promptHook(d, "aaaa", "weiter", verlauf(d, "ohne.jsonl", [getippt("x")]));
+  assert.equal(sperre(d, "dbtest").sitzung, "aaaa", "no tool_result: the call may still run");
+  promptHook(d, "aaaa", "weiter", verlauf(d, "a.jsonl", [abgelehnt("t1")]));
+  assert.equal(sperre(d, "dbtest"), null);
+});
+
+test("a waiting session takes a lock whose calls have all ended in the holder's transcript", OPT, () => {
+  for (const [name, eintraege, aendern, frei] of [
+    ["abgelehnt", [abgelehnt("t1")], null, true],
+    ["ohne Ergebnis", [getippt("x")], null, false],
+    ["im Hintergrund", [abgelehnt("t1")], (s) => (s.hintergrund = { t1: "b1" }), false],
+    ["eines Subagenten", [abgelehnt("t1")], (s) => (s.agenten = { t1: "ag1" }), false],
+  ]) {
+    const d = repo();
+    const pfad = verlauf(d, "a.jsonl", eintraege);
+    assert.equal(lauf(d, "pre", { session_id: "aaaa", tool_use_id: "t1", transcript_path: pfad, tool_input: { command: "npm run db:test" } }).status, 0);
+    if (aendern) sperreAendern(d, "dbtest", aendern);
+    assert.equal(hook(d, "pre", "bbbb", "npm run db:test").status, frei ? 0 : 2, name);
+    assert.equal(sperre(d, "dbtest").sitzung, frei ? "bbbb" : "aaaa", name);
+  }
 });
