@@ -45,11 +45,6 @@ const FOKUS_WERKZEUGE = {
   screencast_start: () => "screencast_stop",
   lighthouse_audit: () => null,
 };
-/** Page tools whose answer may list tabs the action opened ("## Opened pages"): they count as ours. */
-const AKTION_WERKZEUGE = new Set([
-  "click", "click_at", "hover", "fill", "type_text", "drag", "fill_form", "upload_file", "press_key",
-  "evaluate_script", "navigate_page", "handle_dialog",
-]);
 const STOPP_WERKZEUGE = new Set(["performance_stop_trace", "screencast_stop"]);
 
 /** The three files of the state folder. */
@@ -476,38 +471,27 @@ export function fokusAbgeben(datei, pid = process.pid) {
 }
 
 /**
- * What an answer of chrome-devtools-mcp (1.12.0) says about page ids: `{ ausgewaehlt, geoeffnet, neuVerbunden }`.
+ * What an answer of chrome-devtools-mcp (1.12.0) says about page ids: `{ ausgewaehlt, neuVerbunden }`.
  * The text of all text parts is read as lines: `## Pages` lists `<id>: <title> (<url>)` with ` [selected]` on the
- * selected one, `## Opened pages` lists the tabs an action opened, and a first line "Note: the browser was
- * restarted or reconnected" says that every page id is void now.
+ * selected one, and a first line "Note: the browser was restarted or reconnected" says that every page id is void.
+ * The text can contain text of a page (a title with a line break, say), so it is never trusted by itself: more than
+ * one `[selected]` line anywhere in it means it was tampered with (or is unclear) and yields no `ausgewaehlt`.
+ * Only the answer of `new_page`, checked against the real new tab, ever adds an id to the own list.
  */
 export function seitenIdsAus(antwort) {
-  const leer = { ausgewaehlt: null, geoeffnet: [], neuVerbunden: false };
+  const leer = { ausgewaehlt: null, neuVerbunden: false };
   const teile = antwort?.result?.content;
   if (!Array.isArray(teile)) return leer;
   const text = teile.filter((t) => t && t.type === "text" && typeof t.text === "string").map((t) => t.text).join("\n");
   if (!text) return leer;
-  const zeilen = text.split("\n");
-  const unter = (kopf) => {
-    const von = zeilen.indexOf(kopf);
-    if (von < 0) return [];
-    const aus = [];
-    for (let i = von + 1; i < zeilen.length && !zeilen[i].startsWith("## "); i++) aus.push(zeilen[i]);
-    return aus;
-  };
-  let ausgewaehlt = null;
-  for (const z of unter("## Pages")) {
+  const gewaehlt = text.split("\n").flatMap((z) => {
     const m = /^(\d+): .* \[selected\](?: isolatedContext=\S+)?$/.exec(z);
-    if (m) {
-      ausgewaehlt = Number(m[1]);
-      break;
-    }
-  }
-  const geoeffnet = unter("## Opened pages").flatMap((z) => {
-    const m = /^(\d+): /.exec(z);
     return m ? [Number(m[1])] : [];
   });
-  return { ausgewaehlt, geoeffnet, neuVerbunden: text.startsWith("Note: the browser was restarted or reconnected") };
+  return {
+    ausgewaehlt: gewaehlt.length === 1 ? gewaehlt[0] : null,
+    neuVerbunden: text.startsWith("Note: the browser was restarted or reconnected"),
+  };
 }
 
 /**
@@ -517,7 +501,7 @@ export function seitenIdsAus(antwort) {
 export function anweisungen({ port, profil }) {
   return [
     `Shared Chrome (may-kit tools/chrome-geteilt.mjs): all Claude sessions on this machine drive this one Chrome (port ${port}, profile ${profil}). It is logged in with the person's accounts, and every session in every repository can use them.`,
-    "- Work only in a tab of your own: open it with new_page and pass its pageId to every page tool. Never select, operate or close another tab (list_pages shows them all); the proxy refuses a pageId this session did not open. A tab that an action in your tab opened counts as yours but is not closed for you. Close your tab at the end with close_page; a forgotten one closes when the session ends (chat or window closed; /clear and /compact keep it).",
+    "- Work only in a tab of your own: open it with new_page and pass its pageId to every page tool. Never select, operate or close another tab (list_pages shows them all); the proxy refuses a pageId this session did not open. A tab that an action in your tab opened is not yours: open its URL again with new_page. Close your tab at the end with close_page; a forgotten one closes when the session ends (chat or window closed; /clear and /compact keep it).",
     '- Measuring (performance_start_trace, screencast_start, lighthouse_audit) needs the whole browser: while another session measures, the call is answered with "Browser belegt" and not run; try later or go on without it. A trace with autoStop: false and a screencast hold the lock until performance_stop_trace / screencast_stop: always end them.',
     "- resize_page is refused (it resizes the window of every tab): use emulate with viewport, which changes your tab only.",
     "- Don't log out or switch accounts; the login belongs to all sessions.",
@@ -535,9 +519,9 @@ export function mitAnweisungen(antwort, text) {
 
 function fremderTabText(pageId) {
   return (
-    `Tab ${pageId} gehört nicht dieser Sitzung (der Proxy kennt nur Tabs, die sie mit new_page geöffnet hat oder die eine ` +
-    "Aktion in ihrem Tab öffnete). Mit new_page einen eigenen Tab öffnen und dessen pageId nutzen; fremde Tabs gehören " +
-    "anderen Sitzungen oder dem Menschen."
+    `Tab ${pageId} gehört nicht dieser Sitzung (der Proxy kennt nur Tabs, die sie mit new_page geöffnet hat). ` +
+    "Mit new_page einen eigenen Tab öffnen (auch für einen Tab, den eine Aktion geöffnet hat: dieselbe URL) und dessen " +
+    "pageId nutzen; fremde Tabs gehören anderen Sitzungen oder dem Menschen."
   );
 }
 
@@ -680,8 +664,6 @@ export function starteProxy({
           wartend.set(key(msg.id), { art: "stopp", name, seit: Date.now() });
         } else if (name === "close_page") {
           wartend.set(key(msg.id), { art: "zu", seite: Number(args?.pageId), seit: Date.now() });
-        } else if (AKTION_WERKZEUGE.has(name)) {
-          wartend.set(key(msg.id), { art: "aktion", seit: Date.now() });
         }
       }
     } catch (e) {
@@ -712,11 +694,12 @@ export function starteProxy({
       try {
         const nachher = await holeSeiten(port);
         // A failed call or one without the lock: a lone new tab may be a foreign popup, so be strict.
-        const ids = neueTabs(eintrag.vorher, nachher, eintrag.url, { streng: misslungen || !eintrag.gesperrt }).filter(
-          (id) => !eigene.includes(id),
-        );
-        // new_page selects the new page: that pageId is ours.
-        if (!misslungen) {
+        const neu = neueTabs(eintrag.vorher, nachher, eintrag.url, { streng: misslungen || !eintrag.gesperrt });
+        const ids = neu.filter((id) => !eigene.includes(id));
+        // new_page selects the new page: its pageId is ours, but only if the answer has exactly one selected page
+        // and the call demonstrably opened exactly one new tab (the same check as for the tab ids above). Anything
+        // unclear leaves the list as it is: that session cannot use page tools then, which is the safe side.
+        if (!misslungen && neu.length === 1) {
           const gewaehlt = seitenIdsAus(antwort).ausgewaehlt;
           if (gewaehlt !== null) eigeneSeitenIds.add(gewaehlt);
         }
@@ -734,9 +717,6 @@ export function starteProxy({
     } else if (eintrag.art === "stopp") {
       gehalten.delete(eintrag.name);
       fokusLoesen();
-    } else if (eintrag.art === "aktion") {
-      // A tab an action in our tab opened (a link with target=_blank, window.open) is ours to work in.
-      if (!misslungen) for (const id of seitenIdsAus(antwort).geoeffnet) eigeneSeitenIds.add(id);
     } else if (eintrag.art === "zu") {
       if (!misslungen) eigeneSeitenIds.delete(eintrag.seite);
     }

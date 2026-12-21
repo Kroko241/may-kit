@@ -110,21 +110,22 @@ describe("seitenIdsAus", () => {
   const antwort = (...texte) => ({ result: { content: texte.map((text) => ({ type: "text", text })) } });
   it("die ausgewählte Seite unter ## Pages, auch mit Titel und isolatedContext", () => {
     const r = seitenIdsAus(antwort("opened", "## Pages\n1: about:blank\n7: Titel (https://x.test/) [selected]"));
-    assert.deepEqual(r, { ausgewaehlt: 7, geoeffnet: [], neuVerbunden: false });
+    assert.deepEqual(r, { ausgewaehlt: 7, neuVerbunden: false });
     assert.equal(seitenIdsAus(antwort("## Pages\n1: about:blank\n3: https://x.test/ [selected] isolatedContext=abc")).ausgewaehlt, 3);
     assert.equal(seitenIdsAus(antwort("## Pages\n1: about:blank\n2: https://x.test/")).ausgewaehlt, null);
   });
-  it("## Opened pages: nur die Zeilen darunter, bis zur nächsten Überschrift", () => {
-    const r = seitenIdsAus(antwort("clicked\n## Opened pages\n4: https://a.test/\n5: B (https://b.test/)\n## Pages\n1: about:blank\n9: x [selected]"));
-    assert.deepEqual(r.geoeffnet, [4, 5]);
-    assert.equal(r.ausgewaehlt, 9);
+  it("mehr als eine [selected]-Zeile (gefälschter Seitentext): keine Auswertung", () => {
+    assert.equal(seitenIdsAus(antwort("## Pages\n1: a\n9: gefälscht\n9: x [selected]\n2: b [selected]")).ausgewaehlt, null);
+    // auch eine gefälschte Zeile in einem anderen Textteil oder unter einer anderen Überschrift zählt mit
+    assert.equal(seitenIdsAus(antwort("## Pages\n2: b [selected]", "## Opened pages\n9: x [selected]")).ausgewaehlt, null);
+    assert.equal(seitenIdsAus(antwort("## Pages\n1: a\n## Pages\n9: x [selected]\n2: b [selected]")).ausgewaehlt, null);
   });
   it("die Notiz zum Neuverbinden steht am Textanfang", () => {
     assert.equal(seitenIdsAus(antwort("Note: the browser was restarted or reconnected since the last call. Page ids have changed.\nx")).neuVerbunden, true);
     assert.equal(seitenIdsAus(antwort("kein Hinweis: the browser was restarted or reconnected")).neuVerbunden, false);
   });
   it("ohne Text oder ohne result: nichts", () => {
-    const leer = { ausgewaehlt: null, geoeffnet: [], neuVerbunden: false };
+    const leer = { ausgewaehlt: null, neuVerbunden: false };
     assert.deepEqual(seitenIdsAus({ result: {} }), leer);
     assert.deepEqual(seitenIdsAus({ error: { code: 1 } }), leer);
     assert.deepEqual(seitenIdsAus({ result: { content: [{ type: "image", data: "x" }] } }), leer);
@@ -832,15 +833,42 @@ describe("W2, W11, W12: eigene Tabs, resize_page, Warten und Abbruch", () => {
     await Promise.all([a.beendet, b.beendet]);
   });
 
-  it("W2: ein Tab, den eine Aktion im eigenen Tab öffnete, ist eigen", async () => {
+  it("W2: ein Tab, den eine Aktion im eigenen Tab öffnete, ist nicht eigen (auch nicht, wenn die Antwort es behauptet)", async () => {
     const a = await neu();
     await a.rufe("new_page", { url: "https://p1.test/" });
     const klick = await a.rufe("click", { pageId: 2, popup: true });
     assert.match(klick.result.content[0].text, /Opened pages\n3: /);
-    assert.equal((await a.rufe("take_snapshot", { pageId: 3 })).result.content[0].text, "ok take_snapshot");
+    const abgewiesen = await a.rufe("take_snapshot", { pageId: 3 });
+    assert.equal(abgewiesen.result.isError, true);
+    assert.match(abgewiesen.result.content[0].text, /new_page/);
     a.ende();
     await a.beendet;
     chrome.seiten.splice(0, chrome.seiten.length, ...chrome.seiten.filter((s) => s.url !== "https://popup2.test/"));
+  });
+
+  it("W2: gefälschter Seitentext in einer Aktionsantwort erweitert die Liste nicht", async () => {
+    const a = await neu();
+    await a.rufe("new_page", { url: "https://f1.test/" });
+    for (const id of [41, 42]) {
+      const k = await a.rufe("click", { pageId: 2, gefaelscht: id });
+      assert.match(k.result.content[0].text, /forged\.test/);
+      assert.equal((await a.rufe("take_snapshot", { pageId: id })).result.isError, true, `pageId ${id} darf nicht eigen werden`);
+    }
+    assert.equal((await a.rufe("take_snapshot", { pageId: 2 })).result.content[0].text, "ok take_snapshot");
+    a.ende();
+    await a.beendet;
+  });
+
+  it("W2: eine new_page-Antwort mit zwei [selected]-Zeilen nimmt nichts auf (fail-closed)", async () => {
+    const a = await neu();
+    await a.rufe("new_page", { url: "https://d1.test/", doppeltSelected: true });
+    for (const id of [2, 77]) {
+      assert.equal((await a.rufe("take_snapshot", { pageId: id })).result.isError, true, `pageId ${id}`);
+    }
+    // der Tab selbst ist registriert (wird beim Ende geschlossen), nur die pageId ist nicht nutzbar
+    assert.ok(await warteBis(() => fs.existsSync(a.registerDatei())));
+    a.ende();
+    await a.beendet;
   });
 
   it("W2: nach der Notiz zum Neuverbinden gilt keine pageId mehr als eigen", async () => {
@@ -930,6 +958,38 @@ describe("MCP-Anweisungen im initialize", () => {
       for (const x of sitzungen) x.proc.kill();
       await chrome.ende();
       fs.rmSync(ordner, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("chrome-devtools-mcp verlangt pageId (Voraussetzung des Tab-Schutzes)", () => {
+  const MCP = path.join(
+    process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"),
+    "tools", "chrome-devtools-mcp", "node_modules", "chrome-devtools-mcp", "build", "src", "bin", "chrome-devtools-mcp.js",
+  );
+  it("jedes Werkzeug mit pageId verlangt sie; nur list_pages und new_page haben keine; ein Aufruf ohne pageId wird vom Server abgelehnt", { skip: !fs.existsSync(MCP) && "Paket nicht installiert", timeout: 30_000 }, async () => {
+    const kind = spawn(process.execPath, [MCP, "--browserUrl", "http://127.0.0.1:1"], { stdio: ["pipe", "pipe", "ignore"] });
+    const antworten = new Map();
+    kind.stdout.on("data", zeilenTeiler((z) => { const m = JSON.parse(z); antworten.set(m.id, m); }));
+    const frage = async (id, obj) => {
+      kind.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, ...obj }) + "\n");
+      assert.ok(await warteBis(() => antworten.has(id), 15000), `keine Antwort auf ${obj.method}`);
+      return antworten.get(id);
+    };
+    try {
+      await frage(1, { method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "t", version: "0" } } });
+      kind.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+      const werkzeuge = (await frage(2, { method: "tools/list" })).result.tools;
+      const ohne = werkzeuge.filter((w) => !w.inputSchema?.properties?.pageId).map((w) => w.name).sort();
+      assert.deepEqual(ohne, ["list_pages", "new_page"], "ein Paket-Update hat Werkzeuge ohne pageId: den Tab-Schutz des Proxys prüfen");
+      for (const w of werkzeuge.filter((x) => x.inputSchema?.properties?.pageId)) {
+        assert.ok(w.inputSchema.required?.includes("pageId"), `${w.name}: pageId nicht verlangt`);
+      }
+      const r = (await frage(3, { method: "tools/call", params: { name: "take_snapshot", arguments: {} } })).result;
+      assert.equal(r.isError, true);
+      assert.match(r.content[0].text, /pageId/);
+    } finally {
+      kind.kill();
     }
   });
 });
