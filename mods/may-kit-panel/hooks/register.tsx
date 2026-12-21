@@ -57,6 +57,7 @@ import {
   istReviewAuftrag,
   annehmen,
   auftragText,
+  ahmtKennungNach,
   antwortFelder,
   personWortDazu,
   vorherFuerPrompt,
@@ -2469,6 +2470,12 @@ async function auftraegeZustellen($: Dollar, liste: Gehalten[], spr: Sprache, st
     if (a.antwort && a.ziel === 'free') {
       $.ui.toast(t.antwortFrei)
       verwerfen(g, 'antwort-free')
+      continue
+    }
+    // a text with something like the panel's mark is not sent (K5): the worker's frame would hold it, but no honest order needs one
+    if (ahmtKennungNach(a.text)) {
+      $.ui.toast(t.auftragKennung(a.ziel))
+      verwerfen(g, 'kennung')
       continue
     }
     const offen = await befehleLesen($)
