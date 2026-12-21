@@ -228,3 +228,15 @@ Marius: Agenten schnell fertig werden lassen, dann startet er die Extension neu 
 3. **P6 (A20, reines Verschieben) erst nach dem Release.**
 
 **Nachreview (Sperr-Hook, Werkzeuge, Regeln, may-code): nichts hält das Release auf.** In Arbeit: neuer Zweig nur ohne aktive andere Sitzung, `checkout <datei>` mit Umleitung. Bekannt, nicht neu: Wörter hinter einer gequoteten Ersetzung fallen in `gitBefehle` weg (späterer Punkt).
+
+## Stand vor dem Neustart der Extension (21.12.)
+
+Keine Agenten laufen mehr. Panel-Funde behoben (`08d22a7`, `129ace8`, `6509c42`, `8ef967c`; 393 Tests; L4 verworfen), Sperr-Hook bis `c991822` (123 Tests). Security-Hinweis zu den Umleitungen in `checkoutPfade` verworfen: Der Hook hat Shell-Umleitungen nie geprüft.
+
+**Weiter nach dem Neustart, in dieser Reihenfolge (Wort von Marius: Release schnellstmöglich):**
+1. Ein Opus-Review der vier Panel-Korrekturen (noch ungeprüft, Sicherheitslogik); Funde beheben.
+2. Doku: `README.md`, `INSTALL.md` (englisch), neu `README.de.md`, `INSTALL.de.md`; `TODO.md`.
+3. Gesamtprüfung, PR #24 Titel und Text, Merge-Commit nach `main`, Klon `may-kit` vorspulen, Installation prüfen.
+4. Danach P6.
+
+Offen für Marius (kein Release-Hindernis): Code-Blöcke, Maschinenzeilen und `- `-Zeilen der Review-Empfehlung fallen aus dem „Davor“, obwohl die Person sie sieht (bisheriger Entwurf).
