@@ -2,7 +2,7 @@
 // Why did the may-kit-panel's auto mode act, or not, at a turn's end? Two sources:
 //
 //   node tools/auto-analyse.cjs transkripte [<projects-dir>] [<since, ISO date>]
-//     Reads the transcripts (~/.claude/projects/*/*.jsonl by default) and lists every turn's end of the
+//     Reads the transcripts (~/.claude/projects/*/*.jsonl by default), line by line, and lists every turn's end of the
 //     main loop whose answer carried a hint auto mode acts on (review recommendation, compact hint,
 //     "**Next:**" switch, escalation), and what came next: the panel's order, a compaction, the
 //     person's own prompt. "fragt" marks an answer that asks the person something (auto mode then
@@ -13,23 +13,30 @@
 //     with the reason it acted or not, the session and the panel version. It lives in the panel's store,
 //     ~/.claude/plugins/store/may-kit-panel_*.json, on each machine its own.
 //
+// With CLAUDE_CONFIG_DIR set, everything that would be read from ~/.claude is read from there.
 // Reads only; writes nothing.
 
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+const readline = require('readline')
 
+const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')
 const [modus = 'transkripte', ...rest] = process.argv.slice(2)
 
 if (modus === 'protokoll') protokoll()
-else if (modus === 'transkripte') transkripte(rest[0] || path.join(os.homedir(), '.claude', 'projects'), rest[1] || '2026-11-19')
+else if (modus === 'transkripte')
+  transkripte(rest[0] || path.join(CLAUDE_DIR, 'projects'), rest[1] || '2026-11-19').catch(e => {
+    console.error(e)
+    process.exit(1)
+  })
 else {
   console.error('Usage: node tools/auto-analyse.cjs transkripte [<projects-dir>] [<since>] | protokoll')
   process.exit(2)
 }
 
 function protokoll() {
-  const dir = path.join(os.homedir(), '.claude', 'plugins', 'store')
+  const dir = path.join(CLAUDE_DIR, 'plugins', 'store')
   const dateien = fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => /^may-kit-panel_.*\.json$/.test(f)) : []
   if (dateien.length === 0) return console.log(`No panel store in ${dir}`)
   for (const f of dateien) {
@@ -52,7 +59,7 @@ function protokoll() {
   }
 }
 
-function transkripte(root, seitText) {
+async function transkripte(root, seitText) {
   const seit = new Date(seitText).getTime()
   if (!Number.isFinite(seit)) {
     console.error(`Not a date: ${seitText}`)
@@ -103,29 +110,43 @@ function transkripte(root, seitText) {
   const stats = {}
   const faelle = []
   for (const datei of dateien) {
-    const L = fs
-      .readFileSync(datei, 'utf8')
-      .split('\n')
-      .filter(Boolean)
-      .map(l => {
-        try {
-          return JSON.parse(l)
-        } catch {
-          return null
-        }
+    // line by line, and only the fields the loop below reads: a transcript can be hundreds of MB
+    const L = []
+    const rl = readline.createInterface({ input: fs.createReadStream(datei), crlfDelay: Infinity })
+    for await (const zeile of rl) {
+      if (!zeile) continue
+      let o
+      try {
+        o = JSON.parse(zeile)
+      } catch {
+        continue
+      }
+      if (!o || o.isSidechain || !['user', 'assistant', 'system'].includes(o.type)) continue
+      L.push({
+        type: o.type,
+        timestamp: o.timestamp,
+        subtype: o.subtype,
+        compactMetadata: o.compactMetadata,
+        isMeta: o.isMeta,
+        isCompactSummary: o.isCompactSummary,
+        origin: o.origin,
+        entrypoint: o.entrypoint,
+        text: text(o),
+        tool: hatTool(o),
+        toolResult: istToolResult(o),
       })
-      .filter(o => o && !o.isSidechain && ['user', 'assistant', 'system'].includes(o.type))
+    }
     for (let i = 0; i < L.length; i++) {
       const o = L[i]
-      if (o.type !== 'assistant' || hatTool(o) || !text(o).trim()) continue
+      if (o.type !== 'assistant' || o.tool || !o.text.trim()) continue
       if (new Date(o.timestamp).getTime() < seit) continue
       // a turn's end: what follows is no tool result and no further assistant message
       let j = i + 1
-      while (j < L.length && L[j].type === 'assistant' && !text(L[j]).trim() && !hatTool(L[j])) j++
+      while (j < L.length && L[j].type === 'assistant' && !L[j].text.trim() && !L[j].tool) j++
       const nx = L[j]
       if (nx && nx.type === 'assistant') continue
-      if (nx && nx.type === 'user' && istToolResult(nx)) continue
-      const a = art(text(o))
+      if (nx && nx.type === 'user' && nx.toolResult) continue
+      const a = art(o.text)
       if (!a) continue
       // what came next: the first prompt, a local command, or a compaction
       let folgt = 'nothing (transcript ends)'
@@ -136,8 +157,8 @@ function transkripte(root, seitText) {
           folgt = `compact(${r.compactMetadata?.trigger}, start +${Math.round((start - new Date(o.timestamp)) / 1000)}s)`
           break
         }
-        if (r.type !== 'user' || istToolResult(r) || r.isMeta || r.isCompactSummary) continue
-        const t = text(r)
+        if (r.type !== 'user' || r.toolResult || r.isMeta || r.isCompactSummary) continue
+        const t = r.text
         if (!t.trim() || /^<(local-command|command-name|system-reminder)/.test(t.trim())) {
           const befehl = t.match(/<command-name>\/?(compact|model|effort)/)
           if (befehl) {
@@ -150,7 +171,7 @@ function transkripte(root, seitText) {
         folgt = `${von} +${sekunden(r.timestamp, o.timestamp)}s: ${t.slice(0, 50).replace(/\n/g, ' ')}`
         break
       }
-      const f = fragt(text(o))
+      const f = fragt(o.text)
       const panel = /^(panel|cmd:.*\(panel\)|compact)/.test(folgt)
       const k = `${a} | ${panel ? 'auto/panel' : 'person'}${f ? ' | fragt' : ''}`
       stats[k] = (stats[k] || 0) + 1
