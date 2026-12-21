@@ -1058,11 +1058,13 @@ export function haikuProtokollNeu(alt: unknown, eintrag: HaikuEintrag): HaikuEin
  * prompt cache stays. Since 2026-12-05 it names the planning and both directions: it spoke only of
  * Opus → Sonnet, and a session switched down planned the next task on Sonnet. It also says that the panel's
  * own order has settled the choice: it carries this line too, and without that two models could hand the
- * phase back and forth. Since 0.19.0 a switch of the settings window adds one sentence (`einst`).
+ * phase back and forth. Since 0.19.0 a switch of the settings window adds one sentence (`einst`). Since 0.20.0 only
+ * model, effort, the switches and a pointer: the rules stand in CLAUDE.md, while the line stays in the history with every
+ * prompt (557 characters then, about 100 now; review 2026-12-21, C12).
  */
 export function kontextZeile(aktuell: Vorher | null, einst: Einstellungen | null = null): string {
   const lauf = aktuell ? `running ${modellKurz(aktuell.modell)}${aktuell.effort ? ` ${aktuell.effort}` : ''}. ` : ''
-  return `may-kit: ${lauf}A new task that needs planning (CLAUDE.md §1) and every turn that changes files start with the model choice (§3, for planning §2): pick by the criteria as if nothing ran, then compare — same model → **Model:** line and carry on; other model, either way → **Next:** (before planning with the line Phase: planning). The panel's order "… (now <model> <effort>)." has settled the choice for its phase. At a cut point end with **Compact now:** (§3a); a review recommendation or an open question does not block it.${einstellungsSatz(einst)}`
+  return `may-kit: ${lauf}Model choice per CLAUDE.md §3 (choose, then compare), compact hint per §3a.${einstellungsSatz(einst)}`
 }
 
 // ── Controller and workers (plan docs/plans/2026-12-15-controller-und-arbeiter.md) ──────────────────
