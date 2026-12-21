@@ -20,17 +20,28 @@
  *               words locks too — that costs little).
  *   pakete      npm install and friends (node_modules).
  *   schwerlast  type check and full test suite (memory only; usually off on big machines).
- *   baum        no lock: blocks commands that rewrite other sessions' uncommitted files
- *               (git stash, checkout, switch, restore, reset --hard, pull, clean) while another
- *               session is active.
+ *   baum        no lock: protects other sessions' work (1.4.0). Blocks a git command that would hit a file
+ *               another session edited (Edit/Write) and nobody has committed or reset since, whether
+ *               that session is active, idle or ended: rewriting the tree (stash, checkout, switch,
+ *               restore, reset --hard, pull, clean; untracked files only for clean and stash -u/-a;
+ *               named paths only for themselves), staging or committing it (add -A/./-u, commit -a, a
+ *               commit of what is staged), and rewriting a commit another session made (commit --amend,
+ *               reset to an earlier commit). Files changed outside Edit/Write count while another
+ *               session is active. Without git: blocked while another session is active (as before).
+ *               Only the person releases it: `baum frei` as the first line of a prompt in that chat, for
+ *               what was foreign then, until the answer's end (at most 30 min). "ohne: baum" switches
+ *               it off.
  *
  * No lock runs longer than 20 minutes from its last renewal, a command's start or end (2026-12-16;
  * before: 30).
  * An automatic lock lives for one command, at most its "timeout" plus one minute; without a timeout
- * or with run_in_background 20 minutes (git: 5). A command that still runs when its call returns (run
+ * or with run_in_background 20 minutes (git: 5 per call; the lock holds until the latest of its calls'
+ * ends). A command that still runs when its call returns (run
  * in the background, or moved there at its timeout: the result carries "backgroundTaskId") keeps its
- * lock up to 20 minutes from its start; the first turn's end whose "background_tasks" no longer list
- * it frees it, as do "freigeben" and the session's end. An explicit lock ("nehmen") lapses 15 minutes after
+ * lock up to 20 minutes from its start; a turn's end frees it once its end is shown ("background_tasks"
+ * names it with a final status, or its task-notification stands in the transcript), as do "freigeben"
+ * and the session's end. A call denied at the permission prompt leaves its lock until the session's next
+ * prompt, or until a waiting session finds it ended in the holder's transcript. An explicit lock ("nehmen") lapses 15 minutes after
  * it was taken, or after "--min N" (1-20); a command of the holder in its area renews it for that
  * command's duration (a run in the background reports its end at once, and must stay covered) and,
  * at its end, to the 15 or N minutes again. Taking it again never shortens what is left; its last
@@ -53,12 +64,15 @@
  *           renews the explicit ones, warns when a deploy bundled foreign uncommitted code
  *   datei   PostToolUse Edit|Write|NotebookEdit — records the edited file, warns about foreign changes in it
  *   prompt  UserPromptSubmit — heartbeat, name (tab title from the transcript, else the first prompt),
- *           lists other active sessions
+ *           lists other sessions when that changed; notes the person's words as the whole first line:
+ *           `baum frei` (releases the protection of other sessions' work) and `sperren aufheben` (lifts
+ *           all locks); the pre and Stop hooks confirm them against the transcript
  *   stop    Stop — releases the automatic locks the main loop left over in this turn and those of
- *           background commands that have ended;
+ *           background commands that have ended; `baum frei` ends here;
  *           SubagentStop — those a subagent's calls left over
  *   ende    SessionEnd — releases all locks of the session
- *   CLI     status | warten <bereich> [sekunden] | alle-aufheben (user only)
+ *           The modes run only from Claude Code: a command that calls one is blocked.
+ *   CLI     status | warten <bereich> [sekunden]   (alle-aufheben is refused: only `sperren aufheben`)
  *           nehmen <bereich> "<grund>" [--min 1-20] | freigeben [bereich]  (executed by the pre hook, which knows
  *           the session id; the CLI itself only prints)
  *

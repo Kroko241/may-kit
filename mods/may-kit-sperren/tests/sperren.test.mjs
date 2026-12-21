@@ -1,4 +1,4 @@
-// node --test mods/may-kit-sperren/tests
+// node --test mods/may-kit-sperren/tests/sperren.test.mjs
 // Which command takes which lock: the classification decides who waits, so a false match blocks
 // a session for nothing (2026-11-13: "git pull" inside a grep pattern) and a missed one lets two
 // sessions collide.
