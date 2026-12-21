@@ -494,14 +494,18 @@ function autoBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an:
   // with `zeilen` set, the transcript as the engine gives it: rows with a uuid, `last` and `after` honoured, a
   // gone `after` refused; else the plain two rows of the older tests
   let zeilen: { role: string; text: string; uuid: string }[] | null = null
+  // a test may let the conversation grow right after a read (the next turn writing while the end of this one reads)
+  let beiNachrichten: ((a: { last?: number; after?: string }) => void) | null = null
   on('session.messages', (_, e) => {
     if (!zeilen) return { value: [{ role: 'user', text: 'go' }, { role: 'assistant', text: antwort }] } as never
     const a = (e ?? {}) as { last?: number; after?: string }
+    let r: unknown
     if (a.after !== undefined) {
       const i = zeilen.findIndex(z => z.uuid === a.after)
-      return { value: i < 0 ? { deny: 'gone' } : zeilen.slice(i + 1) } as never
-    }
-    return { value: a.last ? zeilen.slice(-a.last) : zeilen.map(({ role, text }) => ({ role, text })) } as never
+      r = i < 0 ? { deny: 'gone' } : zeilen.slice(i + 1)
+    } else r = a.last ? zeilen.slice(-a.last) : zeilen.map(({ role, text }) => ({ role, text }))
+    beiNachrichten?.(a)
+    return { value: r } as never
   })
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
@@ -545,6 +549,7 @@ function autoBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an:
     beiSubmitSetzen: (f: typeof beiSubmit) => void (beiSubmit = f),
     beiLesenSetzen: (f: typeof beiLesen) => void (beiLesen = f),
     beiAgentenSetzen: (f: typeof beiAgenten) => void (beiAgenten = f),
+    beiNachrichtenSetzen: (f: typeof beiNachrichten) => void (beiNachrichten = f),
   }
 }
 
@@ -2694,6 +2699,79 @@ test('controller: blocks written before the chat became controller are not sent 
   await b.ende('t1')
   await b.warten()
   expect(b.speicher.has('befehl:w1')).toBe(false)
+})
+
+test('controller: a compaction turn sends no order its summary quotes (C3)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  on('session.compact', () => ZUSAMMENFASSUNG as never)
+  arbeiterSetzen(b, ['1'])
+  const block = (text: string) => ['WORKER ORDER → 1 · Sonnet high', '```', text, '```'].join('\n')
+  const liste = [zeile('user', 'earlier', 'u0'), zeile('assistant', 'Hello.', 'a0')]
+  b.zeilenSetzen(liste)
+  await alsController(b, $)
+  liste.push(zeile('assistant', block('Part one.'), 'a1'))
+  b.antwortSetzen(block('Part one.'))
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ text: 'Part one.' })
+  b.speicher.delete('befehl:w1')
+  // a typed /compact: its turn holds the compaction, and its answer is a summary that quotes the block
+  await b.beginn('t2', '/compact')
+  // as the engine raises it for the person's /compact
+  await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'earlier', toolUses: [] }] } as never)
+  liste.splice(0, liste.length, zeile('user', `Summary: ${block('Part one.')}`, 's1'), zeile('assistant', block('Part one.'), 'a2'))
+  b.antwortSetzen(block('Part one.'))
+  await b.ende('t2')
+  await b.warten()
+  expect(b.speicher.has('befehl:w1')).toBe(false)
+  // the turn after it sends again
+  liste.push(zeile('assistant', block('Part two.'), 'a3'))
+  b.antwortSetzen(block('Part two.'))
+  await b.beginn('t3')
+  await b.ende('t3')
+  await b.warten()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ text: 'Part two.' })
+})
+
+test('controller: blocks of the next turn do not go out with this answer, nor after that turn is cut off (C6)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['1', '2'])
+  const block = (ziel: string, text: string) => [`WORKER ORDER → ${ziel} · Sonnet high`, '```', text, '```'].join('\n')
+  const liste = [zeile('user', 'earlier', 'u0'), zeile('assistant', 'Hello.', 'a0')]
+  b.zeilenSetzen(liste)
+  // the next turn writes while the end of this one reads: its block appears in the list once the first read is made
+  let wachsen = false
+  let gefeuert = 0
+  b.beiNachrichtenSetzen(a => {
+    if (a.last === 1 && wachsen) {
+      wachsen = false
+      gefeuert++
+      liste.push(zeile('assistant', block('2', 'Part for two.'), 'a2'))
+    }
+  })
+  await alsController(b, $)
+  liste.push(zeile('assistant', block('1', 'Part for one.'), 'a1'))
+  b.antwortSetzen(block('1', 'Part for one.'))
+  await b.beginn('t1')
+  wachsen = true
+  await b.ende('t1')
+  await b.warten()
+  expect(gefeuert).toBe(1)
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ text: 'Part for one.' })
+  expect(b.speicher.has('befehl:w2')).toBe(false)
+  // that next turn is cut off: what it wrote is passed over
+  await b.beginn('t2')
+  await b.ende('t2', { reason: 'interrupted', isAborted: true })
+  await b.warten()
+  await b.beginn('t3')
+  b.antwortSetzen('Nothing more.')
+  liste.push(zeile('assistant', 'Nothing more.', 'a3'))
+  await b.ende('t3')
+  await b.warten()
+  expect(b.speicher.has('befehl:w2')).toBe(false)
 })
 
 test('worker: the same text as the order run last, under a new id, runs again by itself (16.12., was held in Befund 6)', async ($, on) => {

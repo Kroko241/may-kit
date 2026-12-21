@@ -2003,6 +2003,13 @@ const verdichtungLaeuft = () => verdichtung !== null && Date.now() < verdichtung
 /** Compactions the engine reports in the main loop: begun and finished (A6), and whether a turn of the /compact command ended without an answer. */
 let kompaktBegonnen = 0
 let kompaktFertig = 0
+/**
+ * The `folge` count at which the last compaction of the person's `/compact` or of a plugin began (C3). One that began after the
+ * turn it falls in began (`kompaktBei > rundeBei`) is that turn: its answer is a summary that quotes what was written
+ * before, and the controller reads no `WORKER ORDER` block in it. The engine's own `auto` compaction runs in the middle of a
+ * turn that goes on, and `precompute` installs nothing: neither counts.
+ */
+let kompaktBei = 0
 let verdichtungAbbruch = false
 /**
  * When the main loop's last turn ended, and the uuid of the conversation's newest message then (null: not known
@@ -2520,14 +2527,26 @@ function inVerteilKette(f: () => Promise<void>): Promise<void> {
  * What the ending turn knew when it ended (review of cc3456d, M-d): the person may type and start the next turn
  * while the orders are read, and then the module's variables already belong to that turn.
  */
-type RundenLage = { personTippZeit: number; personWorte: PersonWort[] }
+type RundenLage = {
+  personTippZeit: number
+  personWorte: PersonWort[]
+  /** A compaction ran in this turn (C3): the turn is the summary's, it sends no order. */
+  verdichtung: boolean
+  /** The uuid of the newest message when the turn ended (C6): the end of what this turn's answer may read. */
+  bis: Promise<string | null>
+}
 
 async function auftraegeVerteilenJetzt($: Dollar, schluss: string, antwort: boolean, lage: RundenLage) {
   const rolle = await read($, team).catch(() => null)
   if (rolle?.rolle !== 'controller') return
+  // a compaction's turn: its summary quotes the blocks of the turns before it, and no order of this turn is meant (C3)
+  if (lage.verdichtung) {
+    await verteiltBisSetzen($).catch(() => undefined)
+    return
+  }
   // read at every end of a main turn, also an interrupted one: what such a turn wrote is passed over, never
   // sent with a later answer (review bc3a4ff, High)
-  const text = await neueBloeckeLesen($, schluss)
+  const text = await neueBloeckeLesen($, schluss, await lage.bis.catch(() => null))
   if (!antwort) return
   const { auftraege: liste, verworfen } = auftraegeLesen(text)
   const spr = await read($, sprache).catch((): Sprache => 'en')
@@ -2599,9 +2618,11 @@ const NACHRICHTEN_MAX = 4096
  * /clear, a host without uuids) the last turn as before, `{ last: 400 }` (a turn longer than that loses its
  * earliest blocks there).
  */
-async function neueBloeckeLesen($: Dollar, schluss: string): Promise<string> {
+async function neueBloeckeLesen($: Dollar, schluss: string, bis: string | null = null): Promise<string> {
   type Zeile = { role: string; text: string; toolResults?: readonly unknown[]; uuid?: string }
   if (verteiltBis !== null) {
+    // nothing came after the newest message the turn's end saw (C6)
+    if (bis !== null && bis === verteiltBis) return ''
     const teile: string[] = []
     for (;;) {
       const neu = (await $.session.messages({ after: verteiltBis }).catch(() => null)) as Zeile[] | { deny: string } | null
@@ -2609,7 +2630,14 @@ async function neueBloeckeLesen($: Dollar, schluss: string): Promise<string> {
         await verteiltBisSetzen($).catch(() => undefined)
         return [...teile, schluss].join('\n')
       }
-      teile.push(...neu.filter(m => m.role === 'assistant' && m.text.trim()).map(m => m.text))
+      // up to the message this turn ended with: what the next turn already wrote is read at that turn's own end (C6)
+      const i = bis !== null ? neu.findIndex(m => m.uuid === bis) : -1
+      const stueck = i >= 0 ? neu.slice(0, i + 1) : neu
+      teile.push(...stueck.filter(m => m.role === 'assistant' && m.text.trim()).map(m => m.text))
+      if (i >= 0) {
+        verteiltBis = bis
+        return teile.join('\n')
+      }
       const letzte = neu.at(-1)?.uuid
       if (!letzte || neu.length < NACHRICHTEN_MAX) {
         if (letzte) verteiltBis = letzte
@@ -3154,7 +3182,10 @@ export const register: Register = on => {
       const ab = rundeAbUuid
       const stand: KettenStand = { person: personBei, andere: andereBei, pause: pauseFolge }
       // taken first: what the controller's orders are judged by (M-d), and the order's end is not decided while this runs (M-a)
-      const lage: RundenLage = { personTippZeit, personWorte }
+      // where the conversation ends now (C6): the controller reads no further than this, whatever a next turn adds while
+      // the orders are read; started first, so a short wait is no later than the turn's end
+      const uuidJetzt = letzteUuid($)
+      const lage: RundenLage = { personTippZeit, personWorte, verdichtung: kompaktBei > rundeBei, bis: uuidJetzt }
       // what the person reads before their next prompt (review e6c8479, H1): every turn counts, an interrupted one
       // as unknown text (L2); the panel's compaction, while it runs, does not (M2). A typed /compact, or a compaction
       // turn that ends after the panel's call returned, counts: then no text goes along (fails closed).
@@ -3166,7 +3197,7 @@ export const register: Register = on => {
       rundeEndeUhr = Date.now()
       const endeNr = ++endeFolge
       endeUuid = null
-      void letzteUuid($).then(u => {
+      void uuidJetzt.then(u => {
         if (endeNr === endeFolge) endeUuid = u
       })
       rundeEndet = true
@@ -3294,6 +3325,7 @@ export const register: Register = on => {
   // that stands starts the row over, a skipped or failed one leaves the hint as it was.
   on('session.compact', async ($, e, next) => {
     if (e.trigger === 'precompute' || e.agentId !== undefined) return next(e)
+    if (e.trigger === 'manual' || e.trigger === 'plugin') kompaktBei = ++folge
     kompaktBegonnen++
     await update($, komprimiert, () => true).catch(() => undefined)
     try {
