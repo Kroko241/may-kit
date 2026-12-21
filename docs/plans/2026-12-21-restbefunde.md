@@ -169,3 +169,17 @@ Alles auf `dev`, nichts live, Arbeitsbaum sauber, 39 Commits seit dem Plan (`015
 - P2: Hervorhebung des 🏋-Knopfes unverändert (leuchtet jetzt bei „○“, Sperre aus): Marius soll das ansehen. Texte für `CLAUDE.md`/README zu C1, C4, C10, C11 stehen noch aus (R, D).
 
 **Weitermachen:** `git fetch`, `git status -sb` (sauber, gleich `origin/dev`); dann P3 als Sonnet-Subagent nach dem Ablauf oben, P4 danach mit Opus high. Vor dem Release weiter offen: PR #24, may-code `guard.ts`, die gelisteten Gerätetests.
+
+## Review findings 8d143ff 9b9407d e83a6e1 44f4e75 5aa10a3 863fcca 49a31fe 510fb7d 1ac9098 6fbbe7a (Sperr-Hook, Opus high)
+
+Kein Critical. Behebung durch Opus high.
+
+| Fund | Stelle (`sperren.mjs`) | Fehlerfall |
+|---|---|---|
+| H1 `git clean -x/-X` wieder ungeschützt | 689-696, 1530, 1606-1607 | ignorierte Datei einer aktiven Sitzung wird gelöscht; 1.3.5 hat gestoppt |
+| H2 `git status` des Hooks nimmt `index.lock` | 1494-1506 | fremder `git commit` scheitert; `--no-optional-locks` fehlt |
+| M1 `baum frei` überlebt Esc | 2211-2237, 1815-1817, 2335 | Freigabe gilt in einer Runde, die nicht die Person begonnen hat |
+| M2 Fehlalarme ohne Frist | 605, 631-633 | `checkout -b`, `switch -c`, `checkout eigene.ts` gestoppt |
+| L1–L4, Reset-Ziel in Backticks | 2072, 1937, 1815, 1487 | Hook-Timeout, `koepfe` nach rebase, Compact-Summary zählt als Person, Projektordner ≠ git-Wurzel |
+
+Nicht umgesetzt (Restrisiko laut Plan): Ein Modell kann eine Zeile mit `origin human` an seinen Verlauf anhängen. Härtung wäre ein PreToolUse auf Verlauf und Sperr-Zustand; Entscheidung liegt bei Marius.
