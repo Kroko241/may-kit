@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, w
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { klassifizieren, bereinigen, functionsNamen, cliAufruf, gueltigerBereich, titelAusTranskript, autoDauer, minuten, statusAus, freigabeWort, personPruefen, hookModusAufruf, pfadZiele, baumKonflikte, indexZiele, resetZiel, schreibtKopf } from "../hooks/sperren.mjs";
+import { klassifizieren, bereinigen, functionsNamen, cliAufruf, gueltigerBereich, titelAusTranskript, autoDauer, minuten, statusAus, freigabeWort, personPruefen, hookModusAufruf, pfadZiele, baumKonflikte, indexZiele, resetZiel, schreibtKopf, schreibtBaum } from "../hooks/sperren.mjs";
 
 const bash = (command) => klassifizieren({ tool_name: "Bash", tool_input: { command } });
 
@@ -1639,6 +1639,42 @@ test("a forged note with a transcript path of the model's choice releases nothin
   assert.ok(gestoppt(preMit(d, "aaaa", "git reset --hard", { transcript_path: join(d, "gibt-es-nicht.jsonl") })));
   assert.ok(gestoppt(preMit(d, "aaaa", "git reset --hard", { agent_id: "ag1", transcript_path: join(d, "gibt-es-nicht.jsonl") })));
   assert.ok(gestoppt(preMit(d, "aaaa", "git reset --hard")));
+});
+
+// security review of 5aa10a3: git takes any unambiguous prefix of a long option; a reset target the hook
+// cannot resolve may still drop foreign commits
+test("long options count by their prefix, as git reads them", () => {
+  const g = (command) => klassifizieren({ tool_name: "Bash", tool_input: { command } }).gits[0];
+  assert.equal(schreibtKopf(g("git commit --amen --no-edit")), "amend");
+  assert.equal(schreibtKopf(g("git commit --am -m x")), "amend");
+  assert.equal(indexZiele(g("git add --al")).art, "breit");
+  assert.equal(indexZiele(g("git add --no-ignore-r")).art, "breit");
+  assert.equal(indexZiele(g("git add --upd")).art, "tracked");
+  assert.equal(indexZiele(g("git commit --al -m x")).art, "tracked");
+  assert.equal(indexZiele(g("git add --dry -A")).art, "keine");
+  assert.equal(indexZiele(g("git commit --mess x a.ts")).art, "pfade");
+  assert.equal(indexZiele(g("git commit --mess x a.ts")).pfade.has("x"), false);
+  assert.equal(schreibtBaum(g("git reset --ha")), true);
+  assert.equal(schreibtBaum(g("git reset --kee HEAD")), true);
+  assert.equal(schreibtBaum(g("git reset --soft HEAD~1")), false);
+  assert.equal(schreibtBaum(g("git restore --staged --work a.ts")), true);
+  assert.equal(schreibtBaum(g("git restore --staged -W a.ts")), true);
+  assert.equal(schreibtBaum(g("git restore --stag a.ts")), false);
+  const lage = { eintraege: [{ sitzung: "bbbb", pfad: "neu.ts", t: 1, xy: "??" }], eigene: new Set(), unbekannt: [] };
+  assert.equal(baumKonflikte([g("git stash --include-u")], lage, "aaaa", false).length, 1);
+  assert.equal(baumKonflikte([g("git stash push --al")], lage, "aaaa", false).length, 1);
+});
+
+test("an amend by a prefix, and a reset to a target the hook cannot resolve, spare foreign commits", MIT_GIT, () => {
+  const d = gitRepo();
+  committen(d, "bbbb", "a.ts", "c1");
+  assert.ok(gestoppt(preMit(d, "aaaa", "git commit --amen --no-edit")));
+  // (a target in backticks is cut out of the command before, `git reset --hard` alone keeps HEAD: a known limit)
+  for (const c of ["git reset --soft $ZIEL", "git reset --hard $(cat ziel)", "git reset --soft nicht-da", 'git reset --soft "HEAD~1 "']) {
+    assert.ok(gestoppt(preMit(d, "aaaa", c)), c);
+  }
+  assert.ok(laeuft(preMit(d, "aaaa", "git reset a.ts")));
+  assert.ok(laeuft(preMit(d, "aaaa", "git reset -q b.ts")));
 });
 
 test("resetZiel and schreibtKopf", () => {

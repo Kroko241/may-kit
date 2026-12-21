@@ -498,15 +498,31 @@ export function gitBefehle(bereinigt, start = root, wurzel = root, ps = false) {
   return treffer;
 }
 
+const woerterVon = (rest) => String(rest || "").trim().split(/\s+/).filter(Boolean);
+
+/**
+ * Whether a word is the long option `name`, or a prefix of it: git takes any unambiguous prefix
+ * (`--amen`, `--al`, `--ha`), and an ambiguous one makes git refuse the command (security review of 5aa10a3).
+ */
+const langOpt = (w, name) => {
+  const n = String(w).split("=")[0];
+  return n.length >= 3 && n.startsWith("--") && name.startsWith(n);
+};
+/** Whether a short option group (`-Wq`) holds the letter. */
+const kurzOpt = (w, c) => /^-[A-Za-z]+$/.test(w) && w.includes(c);
+
 /** Whether a git call rewrites files of other sessions (area "baum"). */
 export function schreibtBaum({ sub, rest }) {
+  const woerter = woerterVon(rest);
   if (sub === "stash") return !/^\s+(?:list|show)\b/.test(rest);
-  if (sub === "reset") return /--(?:hard|merge|keep)\b/.test(rest);
-  if (sub === "restore") return !(/--staged\b/.test(rest) && !/--worktree\b/.test(rest));
+  if (sub === "reset") return woerter.some((w) => ["--hard", "--merge", "--keep"].some((n) => langOpt(w, n)));
+  if (sub === "restore") {
+    const staged = woerter.some((w) => langOpt(w, "--staged") || kurzOpt(w, "S"));
+    const worktree = woerter.some((w) => langOpt(w, "--worktree") || kurzOpt(w, "W"));
+    return !staged || worktree;
+  }
   return ["checkout", "switch", "pull", "clean"].includes(sub);
 }
-
-const woerterVon = (rest) => String(rest || "").trim().split(/\s+/).filter(Boolean);
 
 /**
  * The key of a path a git call names, or null when it may stand for more than one file: empty, ".", "..",
@@ -545,8 +561,8 @@ export function pfadZiele({ sub, rest, ziel = null }) {
           strich = true;
           continue;
         }
-        if (w.startsWith("--pathspec-from-file")) return null;
-        if (w === "-s" || w === "--source") {
+        if (langOpt(w, "--pathspec-from-file")) return null;
+        if (w === "-s" || (langOpt(w, "--source") && !w.includes("="))) {
           i++;
           continue;
         }
@@ -569,7 +585,7 @@ export function pfadZiele({ sub, rest, ziel = null }) {
 function stashUngetrackt(rest) {
   for (const w of woerterVon(rest)) {
     if (w === "--") break;
-    if (w === "--include-untracked" || w === "--all") return true;
+    if (langOpt(w, "--include-untracked") || langOpt(w, "--all")) return true;
     if (/^-[A-Za-z]+$/.test(w)) {
       for (const c of w.slice(1)) {
         if (c === "m") break; // the rest is the message
@@ -625,16 +641,16 @@ export function indexZiele({ sub, rest, ziel = null }) {
       break;
     }
     if (w.startsWith("--")) {
-      const name = w.split("=")[0];
-      if (sub === "add" && (name === "--all" || name === "--no-ignore-removal")) breit = true;
-      else if (sub === "add" && name === "--update") tracked = true;
-      else if (sub === "add" && name === "--dry-run") trocken = true;
-      else if (sub === "commit" && name === "--all") tracked = true;
-      else if (sub === "commit" && name === "--include") mitIndex = true;
-      else if (name === "--pathspec-from-file") {
+      // by prefix, as git reads them; a prefix that fits several makes git refuse the command
+      if (sub === "add" && (langOpt(w, "--all") || langOpt(w, "--no-ignore-removal"))) breit = true;
+      if (sub === "add" && langOpt(w, "--update")) tracked = true;
+      if (sub === "add" && langOpt(w, "--dry-run")) trocken = true;
+      if (sub === "commit" && langOpt(w, "--all")) tracked = true;
+      if (sub === "commit" && langOpt(w, "--include")) mitIndex = true;
+      if (langOpt(w, "--pathspec-from-file")) {
         breit = true;
         if (!w.includes("=")) i++;
-      } else if (sub === "commit" && COMMIT_WERT.has(name) && !w.includes("=")) i++;
+      } else if (sub === "commit" && !w.includes("=") && [...COMMIT_WERT].some((n) => langOpt(w, n))) i++;
       continue;
     }
     if (/^-[A-Za-z]+$/.test(w)) {
@@ -704,7 +720,7 @@ export function indexKonflikte(aufrufe, lage, id) {
 /** The commit a `git reset` moves HEAD to, or null when it resets paths (or names no commit). */
 export function resetZiel(rest) {
   const woerter = woerterVon(rest);
-  if (woerter.some((w) => w.startsWith("--pathspec-from-file"))) return null;
+  if (woerter.some((w) => langOpt(w, "--pathspec-from-file"))) return null;
   const vor = [];
   for (let i = 0; i < woerter.length; i++) {
     const w = woerter[i];
@@ -719,7 +735,7 @@ export function resetZiel(rest) {
 
 /** Whether a git call rewrites a commit (review 2026-12-21, S11): "amend", "reset" (HEAD moves back) or null. */
 export function schreibtKopf({ sub, rest }) {
-  if (sub === "commit" && /(?:^|\s)--amend(?![\w-])/.test(rest)) return "amend";
+  if (sub === "commit" && woerterVon(rest).some((w) => langOpt(w, "--amend"))) return "amend";
   if (sub === "reset") {
     const z = resetZiel(rest);
     if (z && z !== "HEAD" && z !== "@") return "reset";
@@ -1855,6 +1871,17 @@ function kopfKonflikte(aufrufe, id, koepfe) {
     const h = gitAus(["rev-parse", "HEAD"], 5000);
     return h ? [h.trim()] : [];
   };
+  const zeilen = (out) => out.split("\n").map((x) => x.trim()).filter(Boolean);
+  // the last 50 commits of HEAD: what a reset to a target we cannot resolve may drop
+  const letzte = () => {
+    const out = gitAus(["rev-list", "--max-count=50", "HEAD"], 5000);
+    return out === null ? kopf() : zeilen(out);
+  };
+  // a path a `git reset <path>` unstages: a file there, in the index or in HEAD
+  const istPfad = (z, basis) =>
+    existsSync(resolve(basis ?? root, z)) ||
+    Boolean(gitAus(["ls-files", "--", `:(literal)${z}`], 5000)?.trim()) ||
+    gitAus(["cat-file", "-e", `HEAD:${z}`], 5000) !== null;
   const aus = new Map();
   for (const a of aufrufe) {
     const art = schreibtKopf(a);
@@ -1862,11 +1889,14 @@ function kopfKonflikte(aufrufe, id, koepfe) {
     if (art === "amend") shas = kopf();
     else if (art === "reset") {
       const z = resetZiel(a.rest);
-      if (/[$`*?]/.test(z)) shas = kopf();
-      else if (gitAus(["rev-parse", "--verify", "--quiet", `${z}^{commit}`], 5000) === null) continue; // a path
-      else {
+      // a variable, a glob or a quoted target is read by the shell, not here (security review of 5aa10a3)
+      if (/[$`*?"']/.test(z)) shas = letzte();
+      else if (gitAus(["rev-parse", "--verify", "--quiet", `${z}^{commit}`], 5000) === null) {
+        if (istPfad(z, a.ziel)) continue; // `git reset <path>` moves no HEAD
+        shas = letzte();
+      } else {
         const liste = gitAus(["rev-list", "--max-count=50", `${z}..HEAD`], 5000);
-        shas = liste === null ? kopf() : liste.split("\n").map((x) => x.trim()).filter(Boolean);
+        shas = liste === null ? letzte() : zeilen(liste);
       }
     }
     for (const sha of shas) {
