@@ -269,3 +269,5 @@ Kein Blocker, nichts schlechter als `main`; 403 Tests grün. Vier alte Lücken, 
 | Medium 2 | `kern.ts:1831` (`VERSTELLT`) | TeX (`\(…\)`, `\[…\]`, `$…$`) versteckt im Webview Text | `''` bei `\(`, `\[` oder `$…$` mit Backslash |
 | Low 3 | `kern.ts:1921-1945` | geschütztes Leerzeichen umgeht Tabellen- und Listenprüfung | `''` bei jedem Unicode-Leerraum außer dem normalen |
 | Low 4 | `register.tsx:1736-1739` | Weiter-Auftrag kann neben einer Kette des Auto-Modus rausgehen | bei `schrittLaeuft()` auslassen |
+
+**Stand Abschluss (21.12.):** Alle vier behoben (`d4347ef`), Diff von der Hauptsitzung gelesen, keine weitere Review-Runde. Gesamtprüfung grün (Panel 409, Sperr-Hook 123, Werkzeuge, beide Validierungen). PR #24 wird mit Merge-Commit nach `main` gemergt (Wort von Marius, „Auftrag zum Abschluss“). Danach offen: P6, Gerätetests.
