@@ -1153,7 +1153,7 @@ export type Auftrag = { ziel: string; modell: Befehl['modell']; effort: Befehl['
 
 export const AUFTRAG_MAX = 8000
 /** A worker counts as alive for this long after its last sign of life. */
-export const LEBT_MS = 180_000
+const LEBT_MS = 180_000
 /** An order older than this is turned down (a leftover from a closed session). */
 export const BEFEHL_ALT_MS = 6 * 3_600_000
 
@@ -1855,7 +1855,7 @@ export const zeitpunkt = (ms: number, bezug: number): string => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${uhr(ms)}`
 }
 const QUITTUNG_MAX_MS = 2 * 3_600_000
-export const MELDUNG_MAX = 200
+const MELDUNG_MAX = 200
 
 /**
  * The core line of an answer, what a worker reports to its controller after an order: the first line that
@@ -2038,7 +2038,7 @@ export const UEBERGABE_ORDNER = '.claude/uebergabe'
 /** A claim on a handover file lapses after this long. */
 export const UEBERGABE_BELEGT_MS = 60 * 60_000
 /** A machine-switch pause older than this, met by a new interactive process, is the person coming back to this machine. */
-export const RECHNER_ZURUECK_MS = 60 * 60_000
+const RECHNER_ZURUECK_MS = 60 * 60_000
 
 /** Whether a prompt text is the machine-switch order (it carries a path, so it is recognised by its start). */
 export const istRechnerBefehl = (text: string) => text.startsWith(RECHNER_START.de) || text.startsWith(RECHNER_START.en)

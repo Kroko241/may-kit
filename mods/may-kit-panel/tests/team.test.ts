@@ -16,6 +16,12 @@ import {
   WIEDERHOLBAR,
   wartendeTeilen,
   ruhtFuerTeam,
+  AUFTRAG_MAX,
+  PERSON_WORTE_MAX,
+  modellKurz,
+  gehoertZumWechsel,
+  teamAnzeige,
+  lebendig,
   zweiterDruck,
   BESTAETIGEN_MS,
   zustellMeldung,
@@ -404,7 +410,8 @@ test('annehmen: ungültige Felder', () => {
   expect(annehmen(befehl({ modell: 'haiku' }), ich, alle, JETZT)).toBe(true)
   expect(annehmen(befehl({ effort: 'max' as never }), ich, alle, JETZT)).toBe('ungueltig')
   expect(annehmen(befehl({ text: '  ' }), ich, alle, JETZT)).toBe('ungueltig')
-  expect(annehmen(befehl({ text: 'x'.repeat(8001) }), ich, alle, JETZT)).toBe('ungueltig')
+  expect(annehmen(befehl({ text: 'x'.repeat(AUFTRAG_MAX) }), ich, alle, JETZT)).toBe(true)
+  expect(annehmen(befehl({ text: 'x'.repeat(AUFTRAG_MAX + 1) }), ich, alle, JETZT)).toBe('ungueltig')
 })
 
 // ── auftragText / teamZeile ─────────────────────────────────────────────────────────────────────
@@ -871,7 +878,8 @@ test('personWortDazu: die letzten 8 getippten Prompts, keiner älter als 6 h, ke
   expect(worte).toHaveLength(1)
   worte = personWortDazu(worte, { at: JETZT, text: '   ' }, JETZT)
   expect(worte).toEqual([])
-  for (let i = 1; i <= 10; i++) worte = personWortDazu(worte, { at: JETZT + i, text: `p${i}` }, JETZT + i)
+  for (let i = 1; i <= PERSON_WORTE_MAX + 2; i++) worte = personWortDazu(worte, { at: JETZT + i, text: `p${i}` }, JETZT + i)
+  expect(worte).toHaveLength(PERSON_WORTE_MAX)
   expect(worte.map(w => w.text)).toEqual(['p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9', 'p10'])
 })
 
@@ -1041,4 +1049,31 @@ test('auftragText (K14): liegen Schreiben und Einreichen an verschiedenen Tagen,
   const gleich = auftragText(befehl({ at: geschrieben, antwort: -1, wortlaut: [{ at: wort, text: 'ja' }] }), 'en', null, new Date(2026, 11, 21, 23, 55).getTime(), 'W-0123456789ab')
   expect(gleich).toContain('Written 23:50, submitted here 23:55.')
   expect(gleich).toContain('> [23:45] ja')
+})
+
+// ── Kleine Hilfen, die bisher nur über andere Tests liefen (tote Exporte, Gesamtreview) ───────────────────
+
+test('modellKurz: der Anzeigename aus einer Modell-ID, Unbekanntes bleibt wie es ist', () => {
+  expect(modellKurz('claude-opus-5-5')).toBe('Opus')
+  expect(modellKurz('claude-sonnet-5-5[1m]')).toBe('Sonnet')
+  expect(modellKurz('HAIKU')).toBe('Haiku')
+  expect(modellKurz('gpt-x')).toBe('gpt-x')
+})
+
+test('gehoertZumWechsel: /compact, /model und /effort gehören zu einem Wechsel, ein Review nicht', () => {
+  for (const b of ['compact', 'model', 'effort']) expect(gehoertZumWechsel(b)).toBe(true)
+  expect(gehoertZumWechsel('code-review')).toBe(false)
+  expect(gehoertZumWechsel('review')).toBe(false)
+  expect(gehoertZumWechsel(undefined)).toBe(false)
+})
+
+test('teamAnzeige: der Teamname, sonst der Ordner des Repos', () => {
+  expect(teamAnzeige('c:/repo/planner#api')).toBe('api')
+  expect(teamAnzeige('c:/repo/planner#')).toBe('planner')
+  expect(teamAnzeige('c:/repo/planner')).toBe('planner')
+})
+
+test('lebendig: weniger als 180 s seit dem letzten Lebenszeichen', () => {
+  expect(lebendig(mitglied({ lebt: JETZT - 179_999 }), JETZT)).toBe(true)
+  expect(lebendig(mitglied({ lebt: JETZT - 180_000 }), JETZT)).toBe(false)
 })
