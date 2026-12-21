@@ -66,7 +66,7 @@ Evidence and findings with file:line, error messages, numbers, restrictions and 
 
 ## Hints about model, compaction, review
 
-**The markers are fixed.** They stay verbatim in every answer language, because the `may-kit-panel` mod reads exactly them: `**Model:**`, `**Next:**`, `**Compact now:**`, `Plan:`, `Phase: planning`, `/model` → …, `REVIEW RECOMMENDATION` with its field names, and the table headers `| Finding | Result |`. Translate everything around them, never the markers.
+**The markers are fixed.** They stay verbatim in every answer language, because the `may-kit-panel` mod reads exactly them: `**Model:**`, `**Next:**`, `**Compact now:**`, `Plan:`, `Phase: planning`, `/model` → …, `REVIEW RECOMMENDATION` with its field names, `WORKER ORDER → <target> · <Model> <effort>[ · compact][ · answer]`, and the table headers `| Finding | Result |`. Translate everything around them, never the markers.
 
 **The model stays** — first line before every implementation and before the planning of a new task, then the work goes on (CLAUDE.md §2, §3). Also the right line when the recommended model is already selected, even if only the effort differs; no `**Next:**`, no waiting.
 
@@ -98,6 +98,22 @@ REVIEW RECOMMENDATION
 - Parallel: No
 - Commits: 3f2a1b9 7c0d4e2
 ```
+
+**Worker order** — only in a controller chat (CLAUDE.md §3c, the context line starts with `may-kit team`). The header line stands alone, the order text follows at once in a code fence; one block per worker, written in the answer, not sent by message. The panel carries it out; the answer says in one line which worker gets what, nothing else about the mechanics:
+
+````
+**Done:** Stage 3 goes to worker „1“, stage 4 to the next free one.
+
+WORKER ORDER → 1 · Sonnet high · compact
+```
+Implement stage 3 per docs/plans/2026-12-15-x.md §3; checks: npm run test:changed; commit with --only; report with one line.
+```
+
+WORKER ORDER → free · Sonnet high
+```
+Implement stage 4 per docs/plans/2026-12-15-x.md §4; …
+```
+````
 
 ## Language
 

@@ -1,0 +1,644 @@
+/**
+ * Tests of chrome-geteilt-kern.mjs and, end to end, of chrome-geteilt.mjs with a fake Chrome (node:http) and a
+ * fake MCP server. Run: node --test tools/tests
+ * Never touches a real Chrome: every port here belongs to a fake Chrome of this file.
+ */
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { after, before, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  aufraeumen,
+  dateien,
+  fokusAbgeben,
+  fokusNehmen,
+  fokusPruefen,
+  holeSeiten,
+  istLebendig,
+  neueTabs,
+  nimmSperre,
+  registriere,
+  schliesseTabs,
+  zeilenTeiler,
+} from "../chrome-geteilt-kern.mjs";
+
+const HIER = path.dirname(fileURLToPath(import.meta.url));
+const WRAPPER = path.join(HIER, "..", "chrome-geteilt.mjs");
+const FAKE_MCP = path.join(HIER, "fake-mcp.mjs");
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function warteBis(bedingung, ms = 8000) {
+  const ende = Date.now() + ms;
+  while (Date.now() < ende) {
+    if (await bedingung()) return true;
+    await pause(50);
+  }
+  return false;
+}
+
+function tempOrdner() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "chrome-geteilt-test-"));
+}
+
+/** A pid that is certainly dead. */
+function totePid() {
+  return spawnSync(process.execPath, ["-e", ""]).pid;
+}
+
+/** A process that lives until the test kills it. */
+function lebender() {
+  return spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+}
+
+/** Fake Chrome: /json/version, /json/list, PUT /json/new?<url>, /json/close/<id>. Starts with one about:blank. */
+async function starteFakeChrome() {
+  let zaehler = 0;
+  const seiten = [{ id: "start-0", type: "page", url: "about:blank", title: "" }];
+  const sonstige = [{ id: "ext-0", type: "background_page", url: "chrome-extension://x/", title: "" }];
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    const json = (code, body) => {
+      res.writeHead(code, { "content-type": "application/json" });
+      res.end(JSON.stringify(body));
+    };
+    if (url.pathname === "/json/version") return json(200, { Browser: "Fake/1" });
+    if (url.pathname === "/json/list") return json(200, [...seiten, ...sonstige]);
+    if (url.pathname === "/json/new") {
+      if (req.method !== "PUT") return json(405, { error: "PUT required" });
+      const seite = { id: `neu-${++zaehler}`, type: "page", url: req.url.slice(req.url.indexOf("?") + 1), title: "" };
+      seiten.push(seite);
+      return json(200, seite);
+    }
+    if (url.pathname.startsWith("/json/close/")) {
+      const id = decodeURIComponent(url.pathname.slice("/json/close/".length));
+      const i = seiten.findIndex((s) => s.id === id);
+      if (i < 0) return json(404, { error: "No such target id" });
+      seiten.splice(i, 1);
+      return json(200, "Target is closing");
+    }
+    return json(404, {});
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return {
+    port: server.address().port,
+    seiten,
+    urls: () => seiten.map((s) => s.url),
+    ids: () => seiten.map((s) => s.id),
+    oeffne: (url) => {
+      const seite = { id: `neu-${++zaehler}`, type: "page", url, title: "" };
+      seiten.push(seite);
+      return seite.id;
+    },
+    ende: () => new Promise((r) => (server.closeAllConnections?.(), server.close(r))),
+  };
+}
+
+describe("zeilenTeiler", () => {
+  it("setzt Zeilen über Chunk-Grenzen zusammen", () => {
+    const zeilen = [];
+    const t = zeilenTeiler((z) => zeilen.push(z));
+    t(Buffer.from('{"a":1}\n{"b"'));
+    t(Buffer.from(":2}\n\n"));
+    t(Buffer.from("letzte"));
+    assert.deepEqual(zeilen, ['{"a":1}', '{"b":2}', ""]);
+  });
+
+  it("zerreißt kein UTF-8-Zeichen an der Chunk-Grenze", () => {
+    const zeilen = [];
+    const t = zeilenTeiler((z) => zeilen.push(z));
+    const bytes = Buffer.from("Grüße ä€\n", "utf8");
+    for (const b of bytes) t(Buffer.from([b]));
+    assert.deepEqual(zeilen, ["Grüße ä€"]);
+  });
+
+  it("verarbeitet eine Zeile von 5 MB in kleinen Chunks unverändert", () => {
+    const zeilen = [];
+    const t = zeilenTeiler((z) => zeilen.push(z));
+    const gross = "ä".repeat(2_500_000) + "x".repeat(2_500_000);
+    const bytes = Buffer.from(gross + "\n", "utf8");
+    for (let i = 0; i < bytes.length; i += 65_537) t(bytes.subarray(i, i + 65_537));
+    assert.equal(zeilen.length, 1);
+    assert.equal(zeilen[0], gross);
+  });
+
+  it("eine Ausnahme in beiZeile stoppt die übrigen Zeilen nicht", () => {
+    const zeilen = [];
+    const fehler = [];
+    const t = zeilenTeiler(
+      (z) => {
+        if (z === "b") throw new Error("kaputt");
+        zeilen.push(z);
+      },
+      (e) => fehler.push(e.message),
+    );
+    t("a\nb\nc\n");
+    assert.deepEqual(zeilen, ["a", "c"]);
+    assert.deepEqual(fehler, ["kaputt"]);
+  });
+});
+
+describe("neueTabs", () => {
+  const seite = (id, url = "about:blank") => ({ id, type: "page", url });
+  it("genau eine neue Seite wird zugeordnet", () => {
+    assert.deepEqual(neueTabs([seite("a")], [seite("a"), seite("b")], "https://x.test/"), ["b"]);
+  });
+  it("keine neue Seite → nichts", () => {
+    assert.deepEqual(neueTabs([seite("a")], [seite("a")], "https://x.test/"), []);
+  });
+  it("zwei neue: nur die mit gleicher URL", () => {
+    const nachher = [seite("a"), seite("b", "https://x.test/seite"), seite("c", "https://y.test/")];
+    assert.deepEqual(neueTabs([seite("a")], nachher, "https://x.test/seite"), ["b"]);
+  });
+  it("zwei neue: gleicher Origin und Pfad zählt, auch mit anderer Query", () => {
+    const nachher = [seite("a"), seite("b", "https://x.test/p?z=1"), seite("c", "https://y.test/")];
+    assert.deepEqual(neueTabs([seite("a")], nachher, "https://x.test/p"), ["b"]);
+  });
+  it("zwei neue, mehrdeutig → nichts schließen", () => {
+    const nachher = [seite("a"), seite("b", "https://x.test/"), seite("c", "https://x.test/")];
+    assert.deepEqual(neueTabs([seite("a")], nachher, "https://x.test/"), []);
+    assert.deepEqual(neueTabs([seite("a")], [seite("a"), seite("b"), seite("c")], "https://x.test/"), []);
+  });
+  it("streng: eine einzelne neue Seite zählt nur mit der erfragten URL", () => {
+    const nachher = [seite("a"), seite("b", "https://popup.test/")];
+    assert.deepEqual(neueTabs([seite("a")], nachher, "https://x.test/", { streng: true }), []);
+    assert.deepEqual(neueTabs([seite("a")], nachher, "https://popup.test/", { streng: true }), ["b"]);
+    assert.deepEqual(neueTabs([seite("a")], nachher, "https://x.test/"), ["b"], "nicht streng: genau eine genügt");
+  });
+  it("ohne Vorher-Liste (Chrome antwortete nicht) → nichts", () => {
+    assert.deepEqual(neueTabs(null, [seite("a")], "https://x.test/"), []);
+    assert.deepEqual(neueTabs([seite("a")], null, "https://x.test/"), []);
+  });
+});
+
+describe("nimmSperre", () => {
+  let ordner;
+  before(() => (ordner = tempOrdner()));
+  after(() => fs.rmSync(ordner, { recursive: true, force: true }));
+
+  it("zwei gleichzeitig: der zweite bekommt sie erst nach der Freigabe", async () => {
+    const datei = path.join(ordner, "a.lock");
+    const a = await nimmSperre(datei);
+    assert.equal(typeof a, "function");
+    let bFertig = false;
+    const b = nimmSperre(datei, { warteMs: 3000 }).then((f) => ((bFertig = true), f));
+    await pause(300);
+    assert.equal(bFertig, false);
+    a();
+    const freigabeB = await b;
+    assert.equal(typeof freigabeB, "function");
+    freigabeB();
+    assert.equal(fs.existsSync(datei), false);
+  });
+
+  it("Zeitlimit → null", async () => {
+    const datei = path.join(ordner, "b.lock");
+    const a = await nimmSperre(datei);
+    const t0 = Date.now();
+    assert.equal(await nimmSperre(datei, { warteMs: 300 }), null);
+    assert.ok(Date.now() - t0 >= 250);
+    a();
+  });
+
+  it("Halter tot → wird übernommen", async () => {
+    const datei = path.join(ordner, "c.lock");
+    fs.writeFileSync(datei, `${totePid()} ${Date.now()}`);
+    const f = await nimmSperre(datei, { warteMs: 1000 });
+    assert.equal(typeof f, "function");
+    f();
+  });
+
+  it("Halter lebt, aber die Sperre ist zu alt → wird übernommen", async () => {
+    const datei = path.join(ordner, "d.lock");
+    fs.writeFileSync(datei, `${process.pid} ${Date.now() - 200_000}`);
+    const f = await nimmSperre(datei, { warteMs: 1000, altMs: 120_000 });
+    assert.equal(typeof f, "function");
+    f();
+  });
+
+  it("Halter lebt und ist jung → nicht übernommen", async () => {
+    const datei = path.join(ordner, "e.lock");
+    fs.writeFileSync(datei, `${process.pid} ${Date.now()}`);
+    assert.equal(await nimmSperre(datei, { warteMs: 300 }), null);
+    assert.ok(fs.existsSync(datei));
+  });
+
+  it("die Freigabe löscht nur die eigene Sperre", async () => {
+    const datei = path.join(ordner, "f.lock");
+    const f = await nimmSperre(datei);
+    fs.writeFileSync(datei, `${process.pid} 1`);
+    f();
+    assert.ok(fs.existsSync(datei));
+  });
+});
+
+describe("istLebendig", () => {
+  it("erkennt lebende und tote Prozesse", () => {
+    assert.equal(istLebendig(process.pid), true);
+    assert.equal(istLebendig(totePid()), false);
+    assert.equal(istLebendig(0), false);
+    assert.equal(istLebendig("abc"), false);
+  });
+});
+
+describe("holeSeiten, schliesseTabs", () => {
+  let chrome;
+  before(async () => (chrome = await starteFakeChrome()));
+  after(() => chrome.ende());
+
+  it("holeSeiten liefert nur type page; ohne Chrome null", async () => {
+    const seiten = await holeSeiten(chrome.port);
+    assert.deepEqual(seiten.map((s) => s.id), ["start-0"]);
+    const tot = await starteFakeChrome();
+    const port = tot.port;
+    await tot.ende();
+    assert.equal(await holeSeiten(port), null);
+  });
+
+  it("schließt nur die genannten, noch offenen Tabs; 404/unbekannt wird übergangen", async () => {
+    const a = chrome.oeffne("https://a.test/");
+    const b = chrome.oeffne("https://b.test/");
+    const zu = await schliesseTabs(chrome.port, [a, "gibt-es-nicht"]);
+    assert.deepEqual(zu, [a]);
+    assert.ok(chrome.ids().includes(b));
+    assert.ok(chrome.ids().includes("start-0"));
+    assert.deepEqual(await schliesseTabs(chrome.port, [a]), [], "zweites Mal: schon zu");
+    await schliesseTabs(chrome.port, [b]);
+  });
+
+  it("die letzte Seite schließt nie: erst about:blank, dann zu", async () => {
+    const zu = await schliesseTabs(chrome.port, ["start-0"]);
+    assert.deepEqual(zu, ["start-0"]);
+    assert.equal(chrome.seiten.length, 1);
+    assert.equal(chrome.seiten[0].url, "about:blank");
+    assert.notEqual(chrome.seiten[0].id, "start-0");
+    // Alle Tabs, die es gibt, in einem Zug: es bleibt eine Seite.
+    const neu = chrome.oeffne("https://c.test/");
+    await schliesseTabs(chrome.port, [neu, chrome.seiten[0].id]);
+    assert.equal(chrome.seiten.length, 1);
+  });
+
+  it("zwei Sitzungen, die zugleich enden, lassen eine Seite übrig (Sperre um die Schutzregel)", async () => {
+    const ordnerS = tempOrdner();
+    try {
+      const sperre = dateien(ordnerS).sperre;
+      chrome.seiten.splice(0, chrome.seiten.length);
+      const t1 = chrome.oeffne("https://t1.test/");
+      const t2 = chrome.oeffne("https://t2.test/");
+      const [x, y] = await Promise.all([
+        schliesseTabs(chrome.port, [t1], { sperre }),
+        schliesseTabs(chrome.port, [t2], { sperre }),
+      ]);
+      assert.equal(x.length + y.length, 2);
+      assert.ok(chrome.seiten.length >= 1, "Chrome braucht mindestens eine Seite");
+      assert.equal(fs.existsSync(sperre), false, "Sperre zurückgegeben");
+    } finally {
+      fs.rmSync(ordnerS, { recursive: true, force: true });
+    }
+  });
+
+  it("ohne Chrome oder ohne ids passiert nichts (kein Fehler)", async () => {
+    assert.deepEqual(await schliesseTabs(chrome.port, []), []);
+    const tot = await starteFakeChrome();
+    const port = tot.port;
+    await tot.ende();
+    assert.deepEqual(await schliesseTabs(port, ["x"]), []);
+  });
+});
+
+describe("aufraeumen, registriere", () => {
+  let chrome;
+  let ordner;
+  before(async () => {
+    chrome = await starteFakeChrome();
+    ordner = tempOrdner();
+  });
+  after(async () => {
+    await chrome.ende();
+    fs.rmSync(ordner, { recursive: true, force: true });
+  });
+
+  it("tote Session: ihre Tabs gehen zu, die Datei verschwindet; lebende und eigene bleiben", async () => {
+    const tot = totePid();
+    const lebt = lebender();
+    try {
+      const idTot = chrome.oeffne("https://tot.test/");
+      const idLebt = chrome.oeffne("https://lebt.test/");
+      const idEigen = chrome.oeffne("https://eigen.test/");
+      registriere(ordner, chrome.port, [idTot], tot);
+      registriere(ordner, chrome.port, [idLebt], lebt.pid);
+      registriere(ordner, chrome.port, [idEigen], process.pid);
+      const bereinigt = await aufraeumen(ordner, chrome.port);
+      assert.deepEqual(bereinigt, [tot]);
+      assert.ok(!chrome.ids().includes(idTot));
+      assert.ok(chrome.ids().includes(idLebt));
+      assert.ok(chrome.ids().includes(idEigen));
+      const rest = fs.readdirSync(dateien(ordner).tabs).sort();
+      assert.deepEqual(rest, [`${lebt.pid}.json`, `${process.pid}.json`].sort());
+    } finally {
+      lebt.kill();
+    }
+  });
+
+  it("Chrome antwortet nicht: die Datei bleibt (Chrome kann nur beschäftigt sein)", async () => {
+    // Die Datei der vorigen Probe (lebender Prozess, inzwischen beendet) soll nicht mitzählen.
+    fs.rmSync(dateien(ordner).tabs, { recursive: true, force: true });
+    const tot = totePid();
+    const stumm = await starteFakeChrome();
+    const port = stumm.port;
+    await stumm.ende();
+    registriere(ordner, port, ["x"], tot);
+    assert.deepEqual(await aufraeumen(ordner, chrome.port), []);
+    assert.ok(fs.existsSync(path.join(dateien(ordner).tabs, `${tot}.json`)));
+  });
+
+  it("ohne Ordner kein Fehler", async () => {
+    assert.deepEqual(await aufraeumen(path.join(ordner, "gibt-es-nicht"), chrome.port), []);
+  });
+});
+
+describe("Messsperre", () => {
+  let ordner;
+  let fremder;
+  before(() => {
+    ordner = tempOrdner();
+    fremder = lebender();
+  });
+  after(() => {
+    fremder.kill();
+    fs.rmSync(ordner, { recursive: true, force: true });
+  });
+  const datei = () => dateien(ordner).fokus;
+
+  it("frei → nehmen → eigen; ein anderer bekommt fremd", () => {
+    assert.equal(fokusPruefen(datei()), "frei");
+    assert.equal(fokusNehmen(datei(), "lighthouse_audit"), true);
+    assert.equal(fokusPruefen(datei()), "eigen");
+    assert.equal(fokusNehmen(datei(), "resize_page"), true, "wer sie hält, nimmt sie wieder");
+    const andere = fokusNehmen(datei(), "performance_start_trace", { pid: fremder.pid });
+    assert.equal(andere.fremd.werkzeug, "lighthouse_audit");
+    assert.equal(fokusPruefen(datei(), { pid: fremder.pid }).fremd.werkzeug, "lighthouse_audit");
+  });
+
+  it("abgeben löscht nur die eigene Sperre", () => {
+    fokusAbgeben(datei(), fremder.pid);
+    assert.ok(fs.existsSync(datei()));
+    fokusAbgeben(datei());
+    assert.equal(fs.existsSync(datei()), false);
+    assert.equal(fokusPruefen(datei()), "frei");
+  });
+
+  it("Halter tot → frei und übernehmbar", () => {
+    fs.writeFileSync(datei(), JSON.stringify({ pid: totePid(), seit: Date.now(), werkzeug: "lighthouse_audit" }));
+    assert.equal(fokusPruefen(datei()), "frei");
+    assert.equal(fokusNehmen(datei(), "resize_page"), true);
+    fokusAbgeben(datei());
+  });
+
+  it("Halter lebt, aber älter als 30 min → frei", () => {
+    const alt = Date.now() - 31 * 60 * 1000;
+    fs.writeFileSync(datei(), JSON.stringify({ pid: fremder.pid, seit: alt, werkzeug: "screencast_start" }));
+    assert.equal(fokusPruefen(datei()), "frei");
+    assert.equal(fokusNehmen(datei(), "resize_page"), true);
+    fokusAbgeben(datei());
+  });
+
+  it("Müll in der Datei zählt als frei", () => {
+    fs.writeFileSync(datei(), "kein json");
+    assert.equal(fokusPruefen(datei()), "frei");
+    assert.equal(fokusNehmen(datei(), "resize_page"), true);
+    fokusAbgeben(datei());
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// Ende zu Ende: echter Wrapper-Prozess, falsches MCP, falsches Chrome.
+
+/** Starts chrome-geteilt.mjs against the fake Chrome; returns a handle to talk JSON-RPC to it. */
+function starteSitzung(chrome, ordner, extraEnv = {}, wrapper = WRAPPER) {
+  const log = path.join(ordner, `log-${Math.random().toString(36).slice(2)}.txt`);
+  const proc = spawn(process.execPath, [wrapper], {
+    env: {
+      ...process.env,
+      CHROME_GETEILT_PORT: String(chrome.port),
+      CHROME_GETEILT_MCP_BIN: FAKE_MCP,
+      CHROME_GETEILT_ZUSTAND: ordner,
+      CHROME_GETEILT_LOG: log,
+      ...extraEnv,
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const antworten = new Map();
+  const zeilen = [];
+  proc.stdout.on("data", zeilenTeiler((zeile) => {
+    zeilen.push(zeile);
+    const msg = JSON.parse(zeile);
+    antworten.set(msg.id, msg);
+  }));
+  let stderr = "";
+  proc.stderr.on("data", (c) => (stderr += c));
+  const beendet = new Promise((r) => proc.once("exit", (code) => r(code)));
+  let zaehler = 0;
+  const sitzung = {
+    proc,
+    zeilen,
+    log: () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8") : ""),
+    stderr: () => stderr,
+    beendet,
+    async rufe(name, args = {}) {
+      const id = ++zaehler;
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }) + "\n");
+      assert.ok(await warteBis(() => antworten.has(id), 15000), `keine Antwort auf ${name} (stderr: ${stderr})`);
+      return antworten.get(id);
+    },
+    async bereit() {
+      const id = ++zaehler;
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "initialize", params: {} }) + "\n");
+      assert.ok(await warteBis(() => antworten.has(id), 15000), `kein initialize (stderr: ${stderr})`);
+    },
+    registerDatei: () => path.join(dateien(ordner).tabs, `${proc.pid}.json`),
+    ende: () => proc.stdin.end(),
+  };
+  return sitzung;
+}
+
+describe("Ende zu Ende", () => {
+  let chrome;
+  let ordner;
+  const sitzungen = [];
+  before(async () => {
+    chrome = await starteFakeChrome();
+    ordner = tempOrdner();
+  });
+  after(async () => {
+    for (const s of sitzungen) s.proc.kill();
+    await chrome.ende();
+    fs.rmSync(ordner, { recursive: true, force: true });
+  });
+  const neu = async (extraEnv, wrapper) => {
+    const s = starteSitzung(chrome, ordner, extraEnv, wrapper);
+    sitzungen.push(s);
+    await s.bereit();
+    return s;
+  };
+
+  it("zwei Sitzungen öffnen gleichzeitig je einen Tab; endet eine, geht nur ihr Tab zu", async () => {
+    const a = await neu();
+    const b = await neu();
+    const [ra, rb] = await Promise.all([
+      a.rufe("new_page", { url: "https://a.test/" }),
+      b.rufe("new_page", { url: "https://b.test/" }),
+    ]);
+    assert.equal(ra.result.content[0].text, "opened");
+    assert.equal(rb.result.content[0].text, "opened");
+    assert.ok(await warteBis(() => fs.existsSync(a.registerDatei()) && fs.existsSync(b.registerDatei())));
+    const regA = JSON.parse(fs.readFileSync(a.registerDatei(), "utf8"));
+    const regB = JSON.parse(fs.readFileSync(b.registerDatei(), "utf8"));
+    const idVon = (url) => chrome.seiten.find((s) => s.url === url).id;
+    assert.deepEqual(regA.ziele, [idVon("https://a.test/")]);
+    assert.deepEqual(regB.ziele, [idVon("https://b.test/")]);
+
+    a.ende();
+    await a.beendet;
+    assert.ok(await warteBis(() => !chrome.urls().includes("https://a.test/")), "Tab von A ist noch offen");
+    assert.ok(chrome.urls().includes("https://b.test/"), "Tab von B darf nicht zugehen");
+    assert.ok(chrome.urls().includes("about:blank"), "Startseite bleibt");
+    assert.equal(fs.existsSync(a.registerDatei()), false);
+    assert.match(a.log(), /ende: stdin-ende/);
+    assert.match(a.log(), /geschlossen:/);
+
+    b.ende();
+    await b.beendet;
+    assert.ok(await warteBis(() => !chrome.urls().includes("https://b.test/")));
+  });
+
+  it("Messsperre: A misst, B bekommt „Browser belegt“, nach dem Stopp kommt B durch", async () => {
+    const a = await neu();
+    const b = await neu();
+    const start = await a.rufe("performance_start_trace", { autoStop: false });
+    assert.ok(!start.result.isError);
+    const belegt = await b.rufe("lighthouse_audit", {});
+    assert.equal(belegt.result.isError, true);
+    assert.match(belegt.result.content[0].text, /^Browser belegt: Eine andere Session misst gerade \(performance_start_trace seit \d\d:\d\d\)/);
+    const frei = await b.rufe("take_snapshot", {});
+    assert.equal(frei.result.content[0].text, "ok take_snapshot", "andere Werkzeuge bleiben frei");
+    const resize = await b.rufe("resize_page", { width: 800 });
+    assert.equal(resize.result.isError, true);
+    await a.rufe("performance_stop_trace", {});
+    const jetzt = await b.rufe("lighthouse_audit", {});
+    assert.equal(jetzt.result.content[0].text, "ok lighthouse_audit");
+    assert.equal(fs.existsSync(dateien(ordner).fokus), false, "nach dem Einzelaufruf ist die Sperre zurück");
+    a.ende();
+    b.ende();
+    await Promise.all([a.beendet, b.beendet]);
+  });
+
+  it("performance_start_trace ohne autoStop sperrt nur den Aufruf selbst", async () => {
+    const a = await neu();
+    const b = await neu();
+    await a.rufe("performance_start_trace", {});
+    const ok = await b.rufe("lighthouse_audit", {});
+    assert.equal(ok.result.content[0].text, "ok lighthouse_audit");
+    a.ende();
+    b.ende();
+    await Promise.all([a.beendet, b.beendet]);
+  });
+
+  it("endet die messende Sitzung, ist die Sperre frei", async () => {
+    const a = await neu();
+    const b = await neu();
+    await a.rufe("screencast_start", {});
+    assert.equal((await b.rufe("lighthouse_audit", {})).result.isError, true);
+    a.ende();
+    await a.beendet;
+    assert.equal((await b.rufe("lighthouse_audit", {})).result.content[0].text, "ok lighthouse_audit");
+    b.ende();
+    await b.beendet;
+  });
+
+  it("parallele Messaufrufe einer Sitzung: die erste Antwort gibt die Sperre nicht frei", async () => {
+    const a = await neu();
+    const b = await neu();
+    const lang = a.rufe("lighthouse_audit", {});
+    await pause(100);
+    const kurz = await a.rufe("resize_page", { width: 800 });
+    assert.ok(!kurz.result.isError);
+    const belegt = await b.rufe("lighthouse_audit", {});
+    assert.equal(belegt.result.isError, true, "Lighthouse läuft noch, die Sperre muss halten");
+    await lang;
+    assert.equal((await b.rufe("resize_page", {})).result.content[0].text, "ok resize_page");
+    a.ende();
+    b.ende();
+    await Promise.all([a.beendet, b.beendet]);
+  });
+
+  it("new_page schlägt fehl und ein fremdes Popup erscheint: es wird nicht als eigener Tab geführt", async () => {
+    const a = await neu();
+    const antwort = await a.rufe("new_page", { url: "https://x.test/", fehler: true });
+    assert.equal(antwort.result.isError, true);
+    await pause(500);
+    assert.equal(fs.existsSync(a.registerDatei()), false, "nichts registriert");
+    a.ende();
+    await a.beendet;
+    assert.ok(chrome.urls().includes("https://popup.test/"), "das Popup darf nicht zugehen");
+    chrome.seiten.splice(0, chrome.seiten.length, ...chrome.seiten.filter((s) => s.url !== "https://popup.test/"));
+  });
+
+  it("eine Antwortzeile von 5 MB kommt unverändert an", async () => {
+    const a = await neu();
+    // Während etwas wartet, parst der Proxy jede Zeile: der schwere Weg.
+    const neuSeite = a.rufe("new_page", { url: "https://gross.test/" });
+    const gross = await a.rufe("gross", {});
+    await neuSeite;
+    const text = gross.result.content[0].text;
+    assert.equal(text.length, 5_000_000);
+    assert.equal(text, "ä".repeat(2_500_000) + "x".repeat(2_500_000));
+    a.ende();
+    await a.beendet;
+  });
+
+  it("A hart beendet: der nächste Start räumt A's Tab auf", async () => {
+    const a = await neu();
+    await a.rufe("new_page", { url: "https://hart.test/" });
+    assert.ok(await warteBis(() => fs.existsSync(a.registerDatei())));
+    a.proc.kill("SIGKILL");
+    await a.beendet;
+    assert.ok(chrome.urls().includes("https://hart.test/"), "nach dem harten Ende ist der Tab noch offen");
+    const b = await neu();
+    assert.ok(await warteBis(() => !chrome.urls().includes("https://hart.test/")), "Tab von A wurde nicht aufgeräumt");
+    assert.equal(fs.existsSync(a.registerDatei()), false);
+    assert.match(b.log(), /aufgeraeumt: /);
+    b.ende();
+    await b.beendet;
+  });
+
+  it("CHROME_GETEILT_PROXY=aus: der alte Weg, kein Tab wird geschlossen", async () => {
+    const a = await neu({ CHROME_GETEILT_PROXY: "aus" });
+    await a.rufe("new_page", { url: "https://pur.test/" });
+    assert.equal(fs.existsSync(a.registerDatei()), false, "ohne Proxy kein Register");
+    a.ende();
+    assert.equal(await a.beendet, 0);
+    await pause(300);
+    assert.ok(chrome.urls().includes("https://pur.test/"));
+    chrome.seiten.splice(0, chrome.seiten.length, ...chrome.seiten.filter((s) => s.url !== "https://pur.test/"));
+  });
+
+  it("fehlt das Kern-Modul, startet der Wrapper ohne Proxy und das MCP läuft", async () => {
+    const allein = tempOrdner();
+    try {
+      const kopie = path.join(allein, "chrome-geteilt.mjs");
+      fs.copyFileSync(WRAPPER, kopie);
+      const a = await neu({}, kopie);
+      const antwort = await a.rufe("take_snapshot", {});
+      assert.equal(antwort.result.content[0].text, "ok take_snapshot");
+      assert.match(a.stderr(), /proxy not loaded/);
+      a.ende();
+      assert.equal(await a.beendet, 0);
+    } finally {
+      fs.rmSync(allein, { recursive: true, force: true });
+    }
+  });
+});

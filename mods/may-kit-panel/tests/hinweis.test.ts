@@ -3,6 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import {
   aktualisieren,
   antwortDerRunde,
+  textDerRunde,
   AUTO_MAX,
   autoAusfuehren,
   autoNeu,
@@ -25,7 +26,7 @@ import {
   updateFaellig,
   UPDATE_ABSTAND_MS,
   modellWechseln,
-  modellRang,
+  modellStufe,
   modusAus,
   rechnerModus,
   kontoKnopfAn,
@@ -51,7 +52,21 @@ import {
   reviewerFestlegen,
   nachParallelStart,
   pauseWert,
+  uebergabeSchluessel,
+  uebergabeWaehlen,
+  uebergabeDateien,
+  uebergabeBelegen,
+  uebergabeBelegtAus,
+  uebergabeRolle,
+  uebergabeDateiname,
+  uebergabeBasis,
+  uebergabeBelegtZurueck,
+  uebergabeId8,
+  rolleZeile,
+  rechnerPauseAlt,
+  istRechnerBefehl,
 } from '../hooks/register'
+import { DE, EN, einstellungenAus, einstellungsSatz, haikuProtokollAus, haikuProtokollNeu, HAIKU_PROTOKOLL_MAX, modellName } from '../hooks/kern.ts'
 
 const REVIEW = [
   'Done: E12.c on dev.',
@@ -173,6 +188,19 @@ test('after the review ran, a compact hint makes compact due with review ticked'
     expect(h?.phase).toBe('compact')
     expect(h?.reviewErledigt).toBe(true)
   }
+})
+
+// 2026-12-17: the review's own turn ended with a new recommendation for its fixes; it kept review due and held the Compact button back.
+test('a recommendation at the end of a running review is ignored, the row goes on to compact', async () => {
+  const laeuft = { phase: 'review-laeuft' as const, reviewBefehl: 'Start review: commits 3f2a1b9', compactBefehl: null, reviewErledigt: false }
+  for (const [review, compact] of [[REVIEW, COMPACT], [REVIEW_DE, COMPACT_DE]] as const) {
+    const h = nachAntwort(laeuft, `${compact}\n\n${review}`)
+    expect(h?.phase).toBe('compact')
+    expect(h?.reviewErledigt).toBe(true)
+    expect(h?.compactBefehl).toBe(compactAus(compact))
+  }
+  // without a running review the same recommendation still counts
+  expect(nachAntwort(null, REVIEW)?.phase).toBe('review')
 })
 
 test('the result table of a running review ticks it off, even without a compact hint', async () => {
@@ -475,6 +503,7 @@ test('the prompt line names the running model and effort, or only the rule', () 
   const regel = 'A new task that needs planning (CLAUDE.md §1) and every turn that changes files start with the model choice (§3, for planning §2): pick by the criteria as if nothing ran, then compare — same model → **Model:** line and carry on; other model, either way → **Next:** (before planning with the line Phase: planning). The panel\'s order "… (now <model> <effort>)." has settled the choice for its phase. At a cut point end with **Compact now:** (§3a); a review recommendation or an open question does not block it.'
   expect(kontextZeile({ modell: 'claude-opus-5-5', effort: 'high' })).toBe(`may-kit: running Opus high. ${regel}`)
   expect(kontextZeile({ modell: 'sonnet', effort: null })).toBe(`may-kit: running Sonnet. ${regel}`)
+  expect(kontextZeile({ modell: 'haiku', effort: 'medium' })).toBe(`may-kit: running Haiku medium. ${regel}`)
   expect(kontextZeile(null)).toBe(`may-kit: ${regel}`)
 })
 
@@ -813,7 +842,7 @@ test('auto mode: an escalation goes back up with an order; on the stronger model
 
 // What the chain runs on: the switch attrappe, with commands and compactions that can fail, a clock
 // for the retry, and the writes to the plugin's state.
-function autoAttrappe(opts: { modellFehler?: string; compactFehler?: string[]; vorher?: unknown } = {}) {
+function autoAttrappe(opts: { modellFehler?: string; effortFehler?: string; compactFehler?: string[]; vorher?: unknown } = {}) {
   const schritte: unknown[] = []
   const toasts: string[] = []
   const geschrieben: string[] = []
@@ -829,6 +858,7 @@ function autoAttrappe(opts: { modellFehler?: string; compactFehler?: string[]; v
     command: {
       run: (a: { command: string }) => {
         schritte.push(a)
+        if (a.command === 'effort' && opts.effortFehler) return Promise.reject(new Error(opts.effortFehler))
         return a.command === 'model' && opts.modellFehler ? Promise.reject(new Error(opts.modellFehler)) : Promise.resolve({ text: '' })
       },
       list: () => Promise.resolve([{ name: 'model' }, { name: 'effort' }]),
@@ -1104,9 +1134,9 @@ test('a first switch up saves nothing: there is no way back down', async () => {
   expect(a.schritte.at(-1)).toEqual({ submit: 'Plan the task (now Opus xhigh).' })
   expect(a.vorher()).toBe(null)
   expect(a.geschrieben.filter(k => k === 'vorher')).toHaveLength(0)
-  expect(modellRang('claude-opus-5-5')).toBeGreaterThan(modellRang('sonnet'))
-  expect(modellRang('fable')).toBe(modellRang('opus'))
-  expect(modellRang('sonnet')).toBeGreaterThan(modellRang('claude-haiku-5-5'))
+  expect(modellStufe('claude-opus-5-5')).toBeGreaterThan(modellStufe('sonnet'))
+  expect(modellStufe('fable')).toBe(modellStufe('opus'))
+  expect(modellStufe('sonnet')).toBeGreaterThan(modellStufe('claude-haiku-5-5'))
 })
 
 test('a switch whose /model fails leaves nothing saved to go back to', async () => {
@@ -1137,9 +1167,9 @@ test('the machine mode: store switch, else env MAY_KIT_WORKING_MODE, else carefu
 
 test('the prompt line names fast mode and where it comes from, careful goes unnamed', () => {
   const ohne = kontextZeile({ modell: 'sonnet', effort: 'high' })
-  expect(kontextZeile({ modell: 'sonnet', effort: 'high' }, null)).toBe(ohne)
-  expect(kontextZeile({ modell: 'sonnet', effort: 'high' }, 'rechner')).toBe(`${ohne} Working mode fast (this machine).`)
-  expect(kontextZeile({ modell: 'sonnet', effort: 'high' }, 'repo')).toBe(`${ohne} Working mode fast (repo).`)
+  expect(kontextZeile({ modell: 'sonnet', effort: 'high' }, null, null)).toBe(ohne)
+  expect(kontextZeile({ modell: 'sonnet', effort: 'high' }, null, 'rechner')).toBe(`${ohne} Working mode fast (this machine).`)
+  expect(kontextZeile({ modell: 'sonnet', effort: 'high' }, null, 'repo')).toBe(`${ohne} Working mode fast (repo).`)
 })
 
 // 2026-12-09: "Parallel: Yes" in the block runs the review in the background while the next stage goes on.
@@ -1236,12 +1266,237 @@ test('parallel review: the field counts inside the block only', () => {
   expect(reviewInfo(`${REVIEW}\n\n- Parallel: Yes`)?.parallel).toBe(false)
 })
 
-test('the pause switch: kind and account read from the store; a value of an older panel is a pause for the internet', () => {
-  expect(pauseWert({ an: true, seit: 1 })).toEqual({ an: true, art: 'netz', konto: null, datei: null })
-  expect(pauseWert({ an: true, seit: 1, art: 'konto', konto: ' c\n', datei: 'C:/u/.claude-accounts/current' })).toEqual({ an: true, art: 'konto', konto: 'c', datei: 'C:/u/.claude-accounts/current' })
-  expect(pauseWert({ an: true, art: 'konto', konto: '  ' })).toEqual({ an: true, art: 'konto', konto: null, datei: null })
-  expect(pauseWert({ an: 'yes', art: 'other' })).toEqual({ an: false, art: 'netz', konto: null, datei: null })
-  expect(pauseWert(undefined)).toEqual({ an: false, art: 'netz', konto: null, datei: null })
+test('the pause switch: kind, start and account read from the store; a value of an older panel is a pause for the internet', () => {
+  expect(pauseWert({ an: true, seit: 1 })).toEqual({ an: true, art: 'netz', seit: 1, konto: null, datei: null })
+  expect(pauseWert({ an: true, seit: 1, art: 'konto', konto: ' c\n', datei: 'C:/u/.claude-accounts/current' })).toEqual({ an: true, art: 'konto', seit: 1, konto: 'c', datei: 'C:/u/.claude-accounts/current' })
+  expect(pauseWert({ an: true, art: 'konto', konto: '  ' })).toEqual({ an: true, art: 'konto', seit: null, konto: null, datei: null })
+  expect(pauseWert({ an: 'yes', art: 'other' })).toEqual({ an: false, art: 'netz', seit: null, konto: null, datei: null })
+  expect(pauseWert(undefined)).toEqual({ an: false, art: 'netz', seit: null, konto: null, datei: null })
+  // the machine switch (2026-12-15); a start that is no positive number reads as unknown
+  expect(pauseWert({ an: true, seit: 1_700_000_000_000, art: 'rechner' })).toEqual({ an: true, art: 'rechner', seit: 1_700_000_000_000, konto: null, datei: null })
+  expect(pauseWert({ an: true, seit: 0, art: 'rechner' }).seit).toBeNull()
+  expect(pauseWert({ an: true, seit: '5', art: 'rechner' }).seit).toBeNull()
+})
+
+test('machine switch: the file key out of the tab title', () => {
+  expect(uebergabeSchluessel('„4“')).toBe('4')
+  expect(uebergabeSchluessel('Controller')).toBe('controller')
+  expect(uebergabeSchluessel('Übergabe Prüfrunde')).toBe('übergabe-prüfrunde')
+  expect(uebergabeSchluessel('Straße: M4 / HVQuadrat!')).toBe('straße-m4-hvquadrat')
+  expect(uebergabeSchluessel('  --a--  b-- ')).toBe('a-b')
+  expect(uebergabeSchluessel('„“')).toBeNull()
+  expect(uebergabeSchluessel('')).toBeNull()
+  expect(uebergabeSchluessel(null)).toBeNull()
+})
+
+test('machine switch: the handover files of a folder are *.md without README.md, in name order', () => {
+  expect(uebergabeDateien(['controller.md', 'README.md', '4.md', 'notiz.txt', '2.MD', 'readme.md'])).toEqual(['2.MD', '4.md', 'controller.md'])
+  expect(uebergabeDateien([])).toEqual([])
+})
+
+test('machine switch: which handover a chat gets', () => {
+  const jetzt = 10_000_000
+  const min = 60_000
+  const dateien = ['1.md', '4.md', 'controller.md']
+  // the title's file, free
+  expect(uebergabeWaehlen(dateien, '4', {}, 'aaaaaaaa', jetzt)).toEqual({ datei: '4.md', grund: 'titel' })
+  // the title's file, held by this very chat: still its own
+  expect(uebergabeWaehlen(dateien, '4', { '4.md': { sitzung: 'aaaaaaaa', at: jetzt - 5 * min } }, 'aaaaaaaa', jetzt)).toEqual({ datei: '4.md', grund: 'titel' })
+  // held by another chat for less than 60 minutes: taken
+  expect(uebergabeWaehlen(dateien, '4', { '4.md': { sitzung: 'bbbbbbbb', at: jetzt - 59 * min } }, 'aaaaaaaa', jetzt)).toEqual({ datei: null, grund: 'belegt' })
+  // a claim older than 60 minutes lapsed
+  expect(uebergabeWaehlen(dateien, '4', { '4.md': { sitzung: 'bbbbbbbb', at: jetzt - 61 * min } }, 'aaaaaaaa', jetzt)).toEqual({ datei: '4.md', grund: 'titel' })
+  // no title: the first free one in name order, skipping the held ones
+  expect(uebergabeWaehlen(dateien, null, { '1.md': { sitzung: 'bbbbbbbb', at: jetzt - min } }, 'aaaaaaaa', jetzt)).toEqual({ datei: '4.md', grund: 'frei' })
+  // a title without a file: the first free one
+  expect(uebergabeWaehlen(dateien, 'unbekannt', {}, 'aaaaaaaa', jetzt)).toEqual({ datei: '1.md', grund: 'frei' })
+  // all held by others
+  const alle = Object.fromEntries(dateien.map(d => [d, { sitzung: 'bbbbbbbb', at: jetzt - min }]))
+  expect(uebergabeWaehlen(dateien, null, alle, 'aaaaaaaa', jetzt)).toEqual({ datei: null, grund: 'belegt' })
+  // none at all
+  expect(uebergabeWaehlen([], '4', {}, 'aaaaaaaa', jetzt)).toEqual({ datei: null, grund: 'keine' })
+})
+
+test('machine switch: the claim keeps the live ones and drops the lapsed; a store value of another shape reads as none', () => {
+  const jetzt = 10_000_000
+  const neu = uebergabeBelegen({ 'alt.md': { sitzung: 'x', at: jetzt - 61 * 60_000 }, 'frisch.md': { sitzung: 'y', at: jetzt - 1000 } }, '4.md', 'aaaaaaaa', jetzt)
+  expect(neu).toEqual({ 'frisch.md': { sitzung: 'y', at: jetzt - 1000 }, '4.md': { sitzung: 'aaaaaaaa', at: jetzt } })
+  expect(uebergabeBelegtAus({ 'a.md': { sitzung: 'x', at: 5 }, 'b.md': { sitzung: 1 }, 'c.md': null })).toEqual({ 'a.md': { sitzung: 'x', at: 5 } })
+  expect(uebergabeBelegtAus('x')).toEqual({})
+  expect(uebergabeBelegtAus(null)).toEqual({})
+})
+
+test('machine switch: a pause counts as "the person is back" only when it is old enough', () => {
+  const jetzt = 100_000_000
+  const min = 60_000
+  const rechner = (vor: number | null) => ({ an: true, art: 'rechner', seit: vor === null ? null : jetzt - vor * min })
+  expect(rechnerPauseAlt(rechner(59), jetzt)).toBe(false)
+  expect(rechnerPauseAlt(rechner(61), jetzt)).toBe(true)
+  expect(rechnerPauseAlt(rechner(null), jetzt)).toBe(false)
+  expect(rechnerPauseAlt({ an: true, art: 'konto', seit: jetzt - 120 * min }, jetzt)).toBe(false)
+  expect(rechnerPauseAlt({ an: false, art: 'rechner', seit: jetzt - 120 * min }, jetzt)).toBe(false)
+})
+
+test('machine switch: the file name carries the chat (key and 8 characters of its id); the key of a file is read back without them', () => {
+  expect(uebergabeDateiname('„4“', 'a1b2c3d4')).toBe('4-a1b2c3d4.md')
+  expect(uebergabeDateiname('Straße: M4', 'a1b2c3d4')).toBe('straße-m4-a1b2c3d4.md')
+  // no title: the id alone; two chats of one title get two files
+  expect(uebergabeDateiname(null, 'a1b2c3d4')).toBe('a1b2c3d4.md')
+  expect(uebergabeDateiname('Review', 'aaaaaaaa')).not.toBe(uebergabeDateiname('Review', 'bbbbbbbb'))
+  expect(uebergabeBasis('4-a1b2c3d4.md')).toBe('4')
+  expect(uebergabeBasis('straße-m4-a1b2c3d4.md')).toBe('straße-m4')
+  expect(uebergabeBasis('4.md')).toBe('4')
+  expect(uebergabeBasis('a1b2c3d4.md')).toBe('a1b2c3d4')
+  // the name never is a Windows device name: the id always follows the key
+  expect(uebergabeDateiname('CON', 'a1b2c3d4')).toBe('con-a1b2c3d4.md')
+  // the id: its own first 8 characters when hex, a stable hash of anything else, none without
+  expect(uebergabeId8('A1B2C3D4-0000-4000-8000-123456789abc')).toBe('a1b2c3d4')
+  expect(uebergabeId8('s-1')).toMatch(/^[0-9a-f]{8}$/)
+  expect(uebergabeId8('s-1')).toBe(uebergabeId8('s-1'))
+  expect(uebergabeId8('s-1')).not.toBe(uebergabeId8('s-2'))
+  expect(uebergabeId8('')).toBeNull()
+})
+
+test('machine switch: a title takes the files of its key; of several the first free one; a decomposed umlaut is the same key', () => {
+  const jetzt = 100_000_000
+  const min = 60_000
+  const dateien = ['review-aaaaaaaa.md', 'review-bbbbbbbb.md', 'review-extra-cccccccc.md', 'x-dddddddd.md']
+  expect(uebergabeWaehlen(dateien, 'review', {}, 's1', jetzt)).toEqual({ datei: 'review-aaaaaaaa.md', grund: 'titel' })
+  // the first is held by another chat: the second one is this chat's
+  const erste = { 'review-aaaaaaaa.md': { sitzung: 's2', at: jetzt - min } }
+  expect(uebergabeWaehlen(dateien, 'review', erste, 's1', jetzt)).toEqual({ datei: 'review-bbbbbbbb.md', grund: 'titel' })
+  // both held: told, and no file of another title instead
+  const beide = { ...erste, 'review-bbbbbbbb.md': { sitzung: 's3', at: jetzt - min } }
+  expect(uebergabeWaehlen(dateien, 'review', beide, 's1', jetzt)).toEqual({ datei: null, grund: 'belegt' })
+  // "review" is not the key of "review-extra"
+  expect(uebergabeWaehlen(['review-extra-cccccccc.md'], 'review', {}, 's1', jetzt)).toEqual({ datei: 'review-extra-cccccccc.md', grund: 'frei' })
+  // an umlaut typed as a base letter and a combining mark is the same key
+  expect(uebergabeSchluessel('Pru\u0308fung')).toBe(uebergabeSchluessel('Prüfung'))
+})
+
+test('machine switch: a claim is taken back only where it is this chat\'s own', () => {
+  const b = { 'a.md': { sitzung: 'x', at: 5 }, 'b.md': { sitzung: 'y', at: 6 } }
+  expect(uebergabeBelegtZurueck(b, 'a.md', 'x')).toEqual({ 'b.md': { sitzung: 'y', at: 6 } })
+  // a foreign claim, or none, stays as it is (null: nothing to write)
+  expect(uebergabeBelegtZurueck(b, 'a.md', 'y')).toBeNull()
+  expect(uebergabeBelegtZurueck(b, 'c.md', 'x')).toBeNull()
+  // the input is not changed
+  expect(Object.keys(b)).toEqual(['a.md', 'b.md'])
+})
+
+test('machine switch: the role line is read as models write it (list item, quote, bold, backticks), names in NFC', () => {
+  const arbeiter = { rolle: 'arbeiter', name: 'M4', teamName: null }
+  expect(uebergabeRolle('- Panel-Rolle: arbeiter „M4“')).toEqual(arbeiter)
+  expect(uebergabeRolle('> Panel-Rolle: arbeiter „M4“')).toEqual(arbeiter)
+  expect(uebergabeRolle('**Panel-Rolle:** arbeiter „M4“')).toEqual(arbeiter)
+  expect(uebergabeRolle('`Panel-Rolle: arbeiter „M4“`')).toEqual(arbeiter)
+  expect(uebergabeRolle('  * `Panel-Rolle: controller`')).toEqual({ rolle: 'controller', name: null, teamName: null })
+  expect(uebergabeRolle('Panel-Rolle: controller**')).toEqual({ rolle: 'controller', name: null, teamName: null })
+  // still only at the start of a line
+  expect(uebergabeRolle('Aufgabe - Panel-Rolle: controller')).toBeNull()
+  // a name typed with a combining mark is the precomposed one
+  expect(uebergabeRolle('Panel-Rolle: arbeiter „Pru\u0308fung“')?.name).toBe('Prüfung')
+})
+
+test('machine switch: the role line of a handover file, written and read', () => {
+  expect(uebergabeRolle('# Übergabe 4\nPanel-Rolle: controller\n\nAufgabe: …')).toEqual({ rolle: 'controller', name: null, teamName: null })
+  expect(uebergabeRolle('# Übergabe 4\nPanel-Rolle: arbeiter „4“\n')).toEqual({ rolle: 'arbeiter', name: '4', teamName: null })
+  expect(uebergabeRolle('Panel-Rolle: Arbeiter "M4 Import"')).toEqual({ rolle: 'arbeiter', name: 'M4 Import', teamName: null })
+  expect(uebergabeRolle('Panel-Rolle: arbeiter\r\nrest')).toEqual({ rolle: 'arbeiter', name: null, teamName: null })
+  expect(uebergabeRolle('# Übergabe 4\nAufgabe: Panel-Rolle: controller')).toBeNull()
+  expect(uebergabeRolle('# Übergabe ohne Rolle')).toBeNull()
+  expect(uebergabeRolle('Panel-Rolle: chef')).toBeNull()
+  // what the order asks for reads back as the same role
+  expect(uebergabeRolle(rolleZeile({ rolle: 'arbeiter', name: 'M4', teamName: null }))).toEqual({ rolle: 'arbeiter', name: 'M4', teamName: null })
+  expect(uebergabeRolle(rolleZeile({ rolle: 'controller', name: null, teamName: null }))?.rolle).toBe('controller')
+  expect(rolleZeile(null)).toBe('')
+})
+
+test('machine switch: the order names the file and the role, and is recognised by its start in both languages', () => {
+  const de = DE.rechnerBefehl('.claude/uebergabe/4.md', 'Panel-Rolle: arbeiter „4“')
+  expect(de).toContain('.claude/uebergabe/4.md')
+  expect(de).toContain('Panel-Rolle: arbeiter „4“')
+  expect(DE.rechnerBefehl('x.md', '')).not.toContain('Panel-Rolle')
+  expect(istRechnerBefehl(de)).toBe(true)
+  expect(istRechnerBefehl(EN.rechnerBefehl('x.md', ''))).toBe(true)
+  expect(istRechnerBefehl(DE.kontoBefehl)).toBe(false)
+  expect(DE.rechnerWeiter('.claude/uebergabe/4.md', '4')).toContain('.claude/uebergabe/4.md')
+  // the stand has to have arrived: fetch first, then the status against origin
+  expect(DE.rechnerWeiter('x.md', '4')).toMatch(/git fetch.*git status -sb/)
+  expect(EN.rechnerWeiter('x.md', '4')).toMatch(/git fetch.*git status -sb/)
+})
+
+test('textDerRunde: alle Texte des Turns, nicht der vorherigen Runde, Tool-Ergebnisse stören nicht', () => {
+  const runde = [
+    { role: 'user', text: 'old prompt' },
+    { role: 'assistant', text: 'old answer' },
+    { role: 'user', text: 'go' },
+    { role: 'assistant', text: 'WORKER ORDER → 1 · Sonnet high' },
+    { role: 'user', text: '', toolResults: [{}] },
+    { role: 'assistant', text: 'closing text' },
+  ]
+  expect(textDerRunde(runde)).toBe('WORKER ORDER → 1 · Sonnet high\nclosing text')
+  expect(textDerRunde([])).toBe('')
+})
+
+// ── Einstellungsfenster und Haiku (0.19.0, plan docs/plans/2026-12-21-einstellungen-und-haiku.md) ─────────────
+
+test('Haiku: a **Next:** hint to Haiku is read, the name is spelled right', () => {
+  const w = modellAus('**Next:** `/model` → Haiku, Effort medium. Mechanical.')
+  expect(w).toMatchObject({ modell: 'haiku', effort: 'medium' })
+  expect(modellName('haiku')).toBe('Haiku')
+  expect(umsetzBefehl(w!)).toContain('Haiku medium')
+  expect(modellAus('**Next:** `/model` → Gpt, Effort high.')).toBe(null)
+})
+
+test('the prompt line carries the settings sentence only while a switch is on; all off it is the old line, character for character', () => {
+  const alt = kontextZeile({ modell: 'sonnet', effort: 'high' })
+  const aus = { haiku: false, sonnetXhigh: false, at: 1 }
+  expect(kontextZeile({ modell: 'sonnet', effort: 'high' }, aus)).toBe(alt)
+  expect(kontextZeile({ modell: 'sonnet', effort: 'high' }, null)).toBe(alt)
+  expect(kontextZeile(null, aus)).toBe(kontextZeile(null))
+  expect(kontextZeile({ modell: 'sonnet', effort: 'high' }, { ...aus, haiku: true })).toBe(`${alt} Settings: Haiku on.`)
+  expect(kontextZeile({ modell: 'sonnet', effort: 'high' }, { ...aus, sonnetXhigh: true })).toBe(`${alt} Settings: Sonnet xhigh on.`)
+  expect(einstellungsSatz({ haiku: true, sonnetXhigh: true, at: 1 })).toBe(' Settings: Haiku on, Sonnet xhigh on.')
+})
+
+test('einstellungenAus: broken or foreign store values count as off', () => {
+  const aus = { haiku: false, sonnetXhigh: false, at: 0 }
+  for (const x of [undefined, null, 'ja', 7, [], { haiku: 'true' }, { haiku: 1, sonnetXhigh: 'x' }]) expect(einstellungenAus(x)).toEqual(aus)
+  expect(einstellungenAus({ haiku: true, sonnetXhigh: false, at: 5 })).toEqual({ haiku: true, sonnetXhigh: false, at: 5 })
+  expect(einstellungenAus({ haiku: true, at: Infinity })).toEqual({ haiku: true, sonnetXhigh: false, at: 0 })
+})
+
+test('haikuProtokollNeu: at most 50 entries, the oldest drop, junk in the store starts over', () => {
+  const e = (at: number) => ({ at, titel: 't', ordner: 'o', kern: 'k', art: '' })
+  let liste: unknown = undefined
+  for (let i = 0; i < HAIKU_PROTOKOLL_MAX + 5; i++) liste = haikuProtokollNeu(liste, e(i))
+  expect(liste).toHaveLength(HAIKU_PROTOKOLL_MAX)
+  expect((liste as { at: number }[])[0]?.at).toBe(5)
+  expect(haikuProtokollNeu('kaputt', e(1))).toEqual([e(1)])
+  expect(haikuProtokollAus([e(1), null, { at: 'x', kern: 'k' }, 3, e(2)])).toEqual([e(1), e(2)])
+  // every field is drawn: an object or an endless time would break the window (review 9e4af7e, L4)
+  expect(haikuProtokollAus([{ ...e(3), titel: { x: 1 } }, { ...e(4), at: Infinity }, { ...e(5), art: undefined }, e(6)])).toEqual([e(6)])
+})
+
+// Review 9e4af7e, M1: Sonnet high → Haiku saves Sonnet as "before"; Haiku's escalation block must reach Opus, not Sonnet.
+test('an escalation from below Opus rank goes to Opus xhigh, from Opus or Fable back to that model', () => {
+  const eskalation = 'OPUS ESCALATION RECOMMENDED\n- Problem: x'
+  expect(autoSchritte(lage(eskalation, { vorher: { modell: 'claude-sonnet-5-5', effort: 'high' } })).schritte[0]).toEqual({ art: 'zurueck', auf: { modell: 'opus', effort: 'xhigh' } })
+  expect(autoSchritte(lage(eskalation, { vorher: VORHER })).schritte[0]).toEqual({ art: 'zurueck', auf: VORHER })
+})
+
+// Review 9e4af7e, L8: the one changed branch of the switch chain.
+test('a refused /effort on Haiku keeps the switch and sends the order; on Sonnet it still stops it', async () => {
+  const haiku = autoAttrappe({ effortFehler: 'effort not supported' })
+  await modellWechseln(haiku.$, modellAus('**Next:** `/model` → Haiku, Effort medium. Mechanical.')!, undefined, { modell: 'claude-sonnet-5-5', effort: 'high' })
+  expect(haiku.schritte.slice(0, 2)).toEqual([{ command: 'model', args: 'haiku' }, { command: 'effort', args: 'medium' }])
+  expect(haiku.schritte.at(-1)).toHaveProperty('submit')
+  expect(haiku.toasts.join()).toContain('Effort not set: medium')
+
+  const sonnet = autoAttrappe({ effortFehler: 'effort not supported' })
+  await modellWechseln(sonnet.$, modellAus('**Next:** `/model` → Sonnet, Effort medium. Mechanical.')!, undefined, { modell: 'claude-opus-5-5', effort: 'xhigh' })
+  expect(sonnet.schritte.some(s => typeof s === 'object' && s !== null && 'submit' in s)).toBe(false)
 })
 
 // 2026-12-10 (Phil): ⇄ only where the user setting does not switch it off.

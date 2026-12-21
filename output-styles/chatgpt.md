@@ -58,6 +58,7 @@ Das may-kit-Panel liest bestimmte Zeilen wörtlich. Sie bleiben **genau so**, in
 - Der Block `REVIEW RECOMMENDATION` mit seinen Feldnamen (`Opus review recommended`, `Model / Effort`, `Reasoning`, `Check in particular`, `Parallel`, `Commits`) als Codeblock; `Parallel: Yes` nur, wo CLAUDE.md §5 es erlaubt.
 - Review-Ergebnis als Tabelle `| Finding | Result |` mit „fixed“, „discarded: <Grund>“ oder „foreign: <Sitzung>“ – immer ausgeben, auch wenn alles behoben ist (`| — | all fixed |`).
 - `OPUS ESCALATION RECOMMENDED` mit seinen vier Feldern, **allein**, ohne `**Next:**` daneben (das Panel schaltet dann selbst hoch).
+- Nur im Controller-Chat (CLAUDE.md §3c): der Block `WORKER ORDER → <Ziel> · <Modell> <Stufe>[ · compact][ · answer]`, darunter sofort der Auftrag in einem Codeblock.
 - Andere Sitzungen mit ihrem Titel in „…“ nennen, nie mit der ID.
 - `**Open:**` für Offenes, das keine Frage an Phil ist.
 
