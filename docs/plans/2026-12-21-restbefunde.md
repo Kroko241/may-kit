@@ -214,3 +214,5 @@ Nicht von hier prüfbar und deshalb nach dem Release offen: die Gerätetests (`T
 **Stand zu Schritt 1, Werkzeuge und Regeln:** erledigt (`267bf1a`, `87905a1`, alle 12 Funde). Ins Opus-Review aus Schritt 4: `267bf1a` – gegen einen Titel mit Zeilenumbruch in `new_page` schützt jetzt nur noch Chromes Titelprüfung (Test angepasst).
 
 **Automatisches Security-Review zu `267bf1a` (Medium, fürs Opus-Review aus Schritt 4):** `tools/chrome-geteilt-kern.mjs` überspringt nicht parsbare Seitenzeilen ohne `[selected]`. Vorschlag: nur bekannt harmlose Formen überspringen (leere URL, `data:`-URL mit Leerzeichen). Gegen das Bedrohungsmodell prüfen: Eine übersprungene Zeile liefert nie eine gewählte ID, ihre Nummer kann die Übernahme nur verhindern.
+
+**Stand zu Schritt 1, Sperr-Hook:** erledigt (`c629911`, `156629c`, 122 Tests; alle Review- und Security-Funde, ein Teilvorschlag begründet verworfen). Opus-Review aus Schritt 4 läuft für Sperr-Hook, Werkzeuge, Regeln und may-code; die Panel-Korrekturen folgen getrennt.
