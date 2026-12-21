@@ -65,7 +65,7 @@
  * Fail-open on purpose: a broken lock hook must never stop work.
  */
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync, renameSync } from "node:fs";
-import { join, relative, isAbsolute, resolve, dirname } from "node:path";
+import { join, relative, isAbsolute, resolve, dirname, basename } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -1725,16 +1725,12 @@ function freigabeAusPrompt(event, id) {
   const art = freigabeWort(event.prompt);
   if (!art) return null;
   const wortlaut = WORTLAUT[art];
-  // The hook input names no origin today; where it does, it decides at once (unconfirmed, guarded).
-  if (event.origin && typeof event.origin === "object") {
-    if (!PERSON.has(event.origin.kind ?? null)) {
-      loeschen(freigabeDatei(art, id));
-      return { kontext: `may-kit-sperren: „${wortlaut}“ kam nicht aus einem getippten Prompt des Users und gilt nicht.` };
-    }
-    if (art === "alle") {
-      const bericht = alleAufheben();
-      return { system: `may-kit-sperren: ${bericht}`, kontext: `may-kit-sperren: Der User hat alle Sperren aufgehoben (${bericht}). Nur tun, worum er gebeten hat.` };
-    }
+  // The hook input names no origin today. Where it names one that is no person's, the word is refused at
+  // once. A person's origin is never enough on its own: this mode can be run with a forged input (a
+  // script the model wrote), so the transcript confirms every release (security review of 44f4e75).
+  if (event.origin && typeof event.origin === "object" && !PERSON.has(event.origin.kind ?? null)) {
+    loeschen(freigabeDatei(art, id));
+    return { kontext: `may-kit-sperren: „${wortlaut}“ kam nicht aus einem getippten Prompt des Users und gilt nicht.` };
   }
   const at = Date.now();
   schreiben(freigabeDatei(art, id), { art, at, bis: at + FREIGABE_MS });
@@ -1752,16 +1748,30 @@ function freigabeAusPrompt(event, id) {
 }
 
 /**
+ * The main loop's transcript, from the event alone (never from a state file a model can write: security
+ * review of 44f4e75). A subagent's own transcript lies in a folder named after the session, beside the
+ * main loop's `<session>.jsonl`.
+ */
+function hauptTranskript(event) {
+  const p = event.transcript_path;
+  if (typeof p !== "string" || !p) return null;
+  const id = String(event.session_id);
+  if (basename(p) === `${id}.jsonl`) return p;
+  for (let d = dirname(p); d !== dirname(d); d = dirname(d)) if (basename(d) === id) return join(dirname(d), `${id}.jsonl`);
+  return p;
+}
+
+/**
  * The release `baum frei` for a conflict of the pre hook: { gilt, at } when the person typed it, else
  * { gilt: false, verworfen } (a release file that the transcript does not confirm goes). A subagent reads
- * the main loop's transcript. An unreadable transcript lets it count (fail-open).
+ * the main loop's transcript. An unreadable transcript releases nothing (the block is the safe side).
  */
 function freigabeLesen(id, event) {
   const f = freigabeDa("baum", id);
   if (!f) return { gilt: false, verworfen: false };
-  const pfad = event.agent_id ? (sitzung(id).transkript ?? event.transcript_path) : event.transcript_path;
-  const ergebnis = personPruefen(pfad, "baum", f.at - 2 * MIN);
-  if (ergebnis === "ja" || ergebnis === "unlesbar") return { gilt: true, at: f.at };
+  const ergebnis = personPruefen(hauptTranskript(event), "baum", f.at - 2 * MIN);
+  if (ergebnis === "ja") return { gilt: true, at: f.at };
+  if (ergebnis === "unlesbar") return { gilt: false, verworfen: false };
   if (!event.agent_id) loeschen(freigabeDatei("baum", id));
   return { gilt: false, verworfen: true };
 }
@@ -1771,8 +1781,7 @@ function alleAufloesen(id, pfad) {
   const f = freigabeDa("alle", id);
   if (!f) return null;
   loeschen(freigabeDatei("alle", id));
-  const ergebnis = personPruefen(pfad, "alle", f.at - 2 * MIN);
-  return ergebnis === "ja" || ergebnis === "unlesbar" ? alleAufheben() : null;
+  return personPruefen(pfad, "alle", f.at - 2 * MIN) === "ja" ? alleAufheben() : null;
 }
 
 /** Removes every lock file, the unreadable ones too (debris of a crash, a directory of that name). The report. */

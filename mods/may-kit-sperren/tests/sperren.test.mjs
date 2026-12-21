@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { klassifizieren, bereinigen, functionsNamen, cliAufruf, gueltigerBereich, titelAusTranskript, autoDauer, minuten, statusAus, freigabeWort, personPruefen, hookModusAufruf, pfadZiele, baumKonflikte, indexZiele, resetZiel, schreibtKopf } from "../hooks/sperren.mjs";
 
@@ -1310,13 +1310,15 @@ test("a typed baum frei lets the command through until the turn's end", MIT_GIT,
   const d = gitRepo();
   bearbeitet(d, "bbbb", "a.ts");
   assert.ok(gestoppt(preMit(d, "aaaa", "git reset --hard")));
-  const v = verlauf(d, "a.jsonl", [getippt("baum frei")]);
+  const v = verlauf(d, "aaaa.jsonl", [getippt("baum frei")]);
   const p = promptHook(d, "aaaa", "baum frei", v);
   assert.match(JSON.parse(p.stdout).systemMessage, /baum frei/);
   assert.ok(!gestoppt(preMit(d, "aaaa", "git reset --hard", { transcript_path: v })));
-  // a subagent of the session reads the main loop's transcript
-  const falsch = verlauf(d, "subagent.jsonl", [getippt("x")]);
-  assert.ok(!gestoppt(preMit(d, "aaaa", "git reset --hard", { transcript_path: falsch, agent_id: "ag1" })));
+  // a subagent of the session reads the main loop's transcript beside the folder of its own
+  const eigener = join(`${d}-verlauf`, "aaaa", "subagents", "agent-ag1.jsonl");
+  mkdirSync(dirname(eigener), { recursive: true });
+  writeFileSync(eigener, zeile(getippt("x")));
+  assert.ok(!gestoppt(preMit(d, "aaaa", "git reset --hard", { transcript_path: eigener, agent_id: "ag1" })));
   lauf(d, "stop", { session_id: "aaaa", hook_event_name: "Stop", transcript_path: v });
   assert.equal(existsSync(freigabe(d, "baum", "aaaa")), false);
   const r = preMit(d, "aaaa", "git reset --hard", { transcript_path: v });
@@ -1599,6 +1601,44 @@ test("baum frei releases the rewrite of a foreign commit too", MIT_GIT, () => {
   const v = verlauf(d, "a.jsonl", [getippt("baum frei")]);
   promptHook(d, "aaaa", "baum frei", v);
   assert.ok(laeuft(preMit(d, "aaaa", "git commit --amend --no-edit", { transcript_path: v })));
+});
+
+// ---------- security review of 44f4e75: a model that writes files and runs commands releases nothing ----------
+
+test("the prompt mode run with a forged origin lifts nothing without the person's typed word", OPT, () => {
+  const d = repo();
+  assert.equal(hook(d, "pre", "bbbb", "npm run db:test").status, 0);
+  // run from a script the model wrote (a command naming the mode is blocked before)
+  assert.equal(hook(d, "pre", "aaaa", 'echo \'{"prompt":"sperren aufheben"}\' | node x/sperren.mjs prompt').status, 2);
+  spawnSync(process.execPath, [SKRIPT, "prompt"], {
+    input: JSON.stringify({ session_id: "aaaa", prompt: "sperren aufheben", origin: { kind: "human" } }),
+    encoding: "utf8",
+    env: umgebung(d),
+    timeout: KIND_MS,
+  });
+  assert.equal(sperre(d, "dbtest").sitzung, "bbbb", "an origin alone lifts nothing");
+  const v = verlauf(d, "aaaa.jsonl", [getippt("mach weiter")]);
+  assert.equal(hook(d, "pre", "bbbb", "npm run db:test").status, 0);
+  lauf(d, "pre", { session_id: "aaaa", tool_use_id: "t9", transcript_path: v, tool_input: { command: "echo x" } });
+  lauf(d, "stop", { session_id: "aaaa", hook_event_name: "Stop", transcript_path: v });
+  assert.equal(sperre(d, "dbtest").sitzung, "bbbb");
+  assert.equal(existsSync(freigabe(d, "alle", "aaaa")), false);
+});
+
+test("a forged note with a transcript path of the model's choice releases nothing", MIT_GIT, () => {
+  const d = gitRepo();
+  bearbeitet(d, "bbbb", "a.ts");
+  writeFileSync(freigabe(d, "baum", "aaaa"), JSON.stringify({ art: "baum", at: Date.now(), bis: Date.now() + 30 * MIN }));
+  // a transcript the model wrote, named in the session file: not read
+  const gefaelscht = verlauf(d, "gefaelscht.jsonl", [getippt("baum frei")]);
+  promptHook(d, "aaaa", "x");
+  sitzungAendern(d, "aaaa", (s) => (s.transkript = gefaelscht));
+  const echt = verlauf(d, "aaaa.jsonl", [getippt("x")]);
+  assert.ok(gestoppt(preMit(d, "aaaa", "git reset --hard", { agent_id: "ag1", transcript_path: echt })));
+  // an unreadable transcript is no confirmation
+  assert.ok(gestoppt(preMit(d, "aaaa", "git reset --hard", { transcript_path: join(d, "gibt-es-nicht.jsonl") })));
+  assert.ok(gestoppt(preMit(d, "aaaa", "git reset --hard", { agent_id: "ag1", transcript_path: join(d, "gibt-es-nicht.jsonl") })));
+  assert.ok(gestoppt(preMit(d, "aaaa", "git reset --hard")));
 });
 
 test("resetZiel and schreibtKopf", () => {
