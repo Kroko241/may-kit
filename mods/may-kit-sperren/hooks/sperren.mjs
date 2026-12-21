@@ -273,7 +273,9 @@ function ohneDatenSchleife(t, daten, anfuehrung, innen, ps, flucht, tiefer) {
     if (!ps && innen && q === "`") {
       const j = t.indexOf("`", i + 1);
       if (j > 0) {
-        aus += AUF + tiefer(t.slice(i + 1, j), false) + ZU;
+        // its output is words of the command it stands in, unknown here: "$", as an unquoted $( … ) leaves
+        // it (review of 6fbbe7a: `git reset --soft \`…\`` lost its target and counted as a reset of nothing)
+        aus += "$" + AUF + tiefer(t.slice(i + 1, j), false) + ZU;
         i = j + 1;
         continue;
       }
@@ -615,7 +617,8 @@ export function schreibtBaum({ sub, rest }) {
  */
 export function nurNeuerZweig({ sub, rest }) {
   const woerter = woerterVon(rest);
-  const neu = sub === "checkout" ? "bB" : "cC";
+  // never -B, -C, --force-create: they reset a branch that may exist, with other sessions' commits on it
+  const neu = sub === "checkout" ? "b" : "c";
   let name = false;
   for (let i = 0; i < woerter.length; i++) {
     const w = woerter[i];
@@ -627,7 +630,7 @@ export function nurNeuerZweig({ sub, rest }) {
     }
     const lang = w.split("=")[0];
     if (lang === "--quiet" || lang === "--no-track" || (lang === "--track" && lang.length === w.length) || w.startsWith("--track=")) continue;
-    if (sub === "switch" && (lang === "--create" || lang === "--force-create")) {
+    if (sub === "switch" && lang === "--create") {
       if (name) return false;
       name = true;
       if (!w.includes("=")) i++;
@@ -725,7 +728,9 @@ function checkoutPfade(woerter, basis) {
     namen.push(w);
   }
   if (!namen.length) return null;
-  const istCommit = (w) => !/^[\w./@^~{}-]+$/.test(w) || gitAus(["rev-parse", "--verify", "--quiet", `${w}^{commit}`], 5000) !== null;
+  // a word the shell still expands (a glob, a variable, quotes) may be a commit or many paths: the whole tree
+  if (namen.some((w) => !/^[\w./@^~{}-]+$/.test(w))) return null;
+  const istCommit = (w) => gitAus(["rev-parse", "--verify", "--quiet", `${w}^{commit}`], 5000) !== null;
   if (istCommit(namen[0])) return namen.length > 1 ? namen.slice(1) : null;
   for (const w of namen) {
     let datei = false;
@@ -1611,28 +1616,40 @@ function gitAus(args, ms) {
 
 /**
  * `git status --porcelain=v1 -z` read: Map(key → xy). A rename or copy is followed by its old path,
- * which counts with the same xy (both paths are touched).
+ * which counts with the same xy (both paths are touched). `zuSchluessel` turns git's path into a key.
  */
-export function statusAus(out) {
+export function statusAus(out, zuSchluessel = schluessel) {
   const karte = new Map();
   const teile = String(out || "").split("\0");
   for (let i = 0; i < teile.length; i++) {
     const e = teile[i];
     if (e.length < 4) continue;
     const xy = e.slice(0, 2);
-    karte.set(schluessel(e.slice(3)), xy);
+    karte.set(zuSchluessel(e.slice(3)), xy);
     if (/[RC]/.test(xy) && i + 1 < teile.length) {
       i++;
-      if (teile[i]) karte.set(schluessel(teile[i]), xy);
+      if (teile[i]) karte.set(zuSchluessel(teile[i]), xy);
     }
   }
   return karte;
 }
 
-/** The uncommitted files of the tree (or of one path, given relative to the repo), or null when git fails. */
+let praefixGelesen;
+/**
+ * The key of a path as git's status and log name it: relative to the repo's top, which is not the project
+ * folder when that lies deeper (review of 6fbbe7a, L4: no record matched, and every one was removed). The
+ * top is found from the project folder by `rev-parse --show-prefix`, so a link in its path changes nothing.
+ */
+function gitSchluessel(pfad) {
+  if (praefixGelesen === undefined) praefixGelesen = gitAus(["rev-parse", "--show-prefix"], 5000)?.trim() ?? "";
+  const hoch = praefixGelesen.split("/").filter(Boolean).map(() => "..");
+  return schluessel(resolve(root, ...hoch, pfad));
+}
+
+/** The uncommitted files of the tree (or of one path, given relative to the project folder), or null when git fails. */
 function statusLesen(ms, pfad = null) {
   const out = gitAus(["status", "--porcelain=v1", "-z", "--untracked-files=all", ...(pfad ? ["--", `:(literal)${pfad}`] : [])], ms);
-  return out === null ? null : statusAus(out);
+  return out === null ? null : statusAus(out, gitSchluessel);
 }
 
 /** When a commit on HEAD last touched each file since `seitMs`: Map(key → ms), or null when git fails. */
@@ -1645,7 +1662,7 @@ function commitZeiten(seitMs, ms) {
   for (const z of out.split("\n")) {
     if (z.startsWith("@@")) t = Number(z.slice(2)) * 1000;
     else if (z) {
-      const k = schluessel(z.replace(/\r$/, ""));
+      const k = gitSchluessel(z.replace(/\r$/, ""));
       if (!(zeiten.get(k) >= t)) zeiten.set(k, t);
     }
   }
@@ -1902,7 +1919,9 @@ export function freigabeWort(text) {
  * `turnPosition.turnIndex`: a panel order, a task-notification, a teammate's message, also those marked
  * isMeta) or any later prompt not typed by the person (a local command, "[Request interrupted by user]",
  * an entry without a turn position). A task-notification during the running answer is no entry of its
- * own (an attachment "queued_command"): it ends nothing. A compaction's summary is skipped: it is written
+ * own (an attachment "queued_command"): it ends nothing; nor do entries marked isMeta without a turn
+ * position (an image or a skill's text inside the answer). The word's own entry must carry its turn
+ * position, as every prompt typed today does. A compaction's summary is skipped: it is written
  * by the model, whatever origin it carries (L3).
  */
 export function personPruefen(pfad, art, ab) {
@@ -1920,8 +1939,9 @@ export function personPruefen(pfad, art, ab) {
     }
     if (!o || o.type !== "user" || o.isCompactSummary) continue;
     const runde = Number(o.turnPosition?.turnIndex);
-    // a turn the person did not begin, whatever the entry is: the word's answer is over
-    if (neueste && Number.isFinite(runde) && !(runde <= neueste.runde)) neueste.vorbei = true;
+    // a turn the person did not begin, whatever the entry is: the word's answer is over. Any other turn
+    // position counts, a lower one too (a count that started again)
+    if (neueste && Number.isFinite(runde) && runde !== neueste.runde) neueste.vorbei = true;
     if (o.isMeta) continue;
     const inhalt = o.message?.content;
     const texte =
@@ -1930,7 +1950,8 @@ export function personPruefen(pfad, art, ab) {
     const wort = texte.map(freigabeWort).find(Boolean) ?? null;
     const kind = o.origin?.kind ?? (o.turnOrigin === "human" ? "human" : null);
     const at = Date.parse(o.timestamp);
-    if (PERSON.has(kind)) neueste = { at, wort, runde: Number.isFinite(runde) ? runde : -Infinity, vorbei: false };
+    // a prompt the person typed begins a turn and carries its position; without one it releases nothing
+    if (PERSON.has(kind)) neueste = { at, wort, runde, vorbei: !Number.isFinite(runde) };
     else {
       if (neueste) neueste.vorbei = true;
       if (wort === art && at >= ab) fremd = true;
@@ -2060,22 +2081,43 @@ function minUngueltig(wert, text) {
   process.exit(2);
 }
 
-// git subcommands that make commits: the post hook notes the new ones as the session's (S11)
-const KOPF_BEFEHLE = new Set(["commit", "merge", "revert", "cherry-pick", "am", "rebase", "pull"]);
+// git subcommands that make commits: the post hook notes the new ones as the session's (S11). Not a rebase:
+// the commits it writes anew are others' work as often as the session's own (review of 6fbbe7a, L2).
+const KOPF_BEFEHLE = new Set(["commit", "merge", "revert", "cherry-pick", "am", "pull"]);
 const KOEPFE_MAX = 500;
+
+/**
+ * Whether a pull rebases (L2): by its option, else by the repo's setting for the branch or for pull. In
+ * doubt it does: then nothing is noted.
+ */
+function pullRebase(rest) {
+  for (const w of woerterVon(rest)) {
+    if (w === "--") break;
+    const n = w.split("=")[0];
+    if (n.length >= "--no-reb".length && "--no-rebase".startsWith(n)) return false;
+    if (n.length >= "--reb".length && "--rebase".startsWith(n)) return !/^--[\w-]+=false$/i.test(w);
+    if (/^-[A-Za-z]+$/.test(w) && w.includes("r")) return true;
+  }
+  const zweig = gitAus(["symbolic-ref", "--short", "-q", "HEAD"], 5000)?.trim();
+  const wert = (zweig ? gitAus(["config", "--get", `branch.${zweig}.rebase`], 5000) : null) ?? gitAus(["config", "--get", "pull.rebase"], 5000);
+  return wert === null ? false : !/^\s*false\s*$/i.test(wert);
+}
 
 /** Notes the commits a call of the session made: { sha: { sitzung, t } }, the newest 500. */
 function koepfeMerken(id, event, gits) {
   if (!gits.some((g) => KOPF_BEFEHLE.has(g.sub))) return;
+  if (gits.some((g) => g.sub === "rebase" || (g.sub === "pull" && pullRebase(g.rest)))) return;
   const g = sperreLesen("git");
   const ende = g && !g.unlesbar && g.sitzung === id ? Number(g.enden?.[event.tool_use_id]) : NaN;
   const start = Number.isFinite(ende) ? ende - TTL_KURZ : Date.now() - 10 * MIN;
   const out = gitAus(["log", "-n", "20", "--format=%H %ct"], 5000);
   if (!out) return;
+  // %ct counts whole seconds: a commit made at `start` or later shows at most 999 ms earlier. A wider
+  // window took a commit made before the call (by hand, or without a hook) for the session's (L2).
   const neu = out
     .split("\n")
     .map((z) => z.trim().split(" "))
-    .filter(([h, ct]) => /^[0-9a-f]{40,64}$/.test(h) && Number(ct) * 1000 >= start - 2000)
+    .filter(([h, ct]) => /^[0-9a-f]{40,64}$/.test(h) && Number(ct) * 1000 > start - 1000)
     .map(([h]) => h);
   if (!neu.length) return;
   mitMutex("koepfe", () => {
@@ -2199,7 +2241,9 @@ function pre(event, cfg) {
 
   const genommen = [];
   const beginn = Date.now();
-  const frist = beginn + wartezeit();
+  // counted from the process's start, not from here: the protection above may have taken seconds of git,
+  // and a hook that runs into its timeout lets the command through unlocked (review of 6fbbe7a, L1)
+  const frist = performance.timeOrigin + wartezeit();
   const grund = text.replace(/\s+/g, " ").slice(0, 120);
   const werkzeug = event.tool_use_id || null;
   // A subagent's call is kept apart only where its end will be reported: the argument "agenten" comes

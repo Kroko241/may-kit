@@ -1051,7 +1051,7 @@ const verlauf = (d, name, eintraege) => {
   return pfad;
 };
 const stempel = () => new Date().toISOString();
-const getippt = (text) => ({ type: "user", origin: { kind: "human" }, timestamp: stempel(), message: { role: "user", content: [{ type: "text", text }] } });
+const getippt = (text) => ({ type: "user", origin: { kind: "human" }, turnPosition: { promptIndex: 1, turnIndex: 1 }, timestamp: stempel(), message: { role: "user", content: [{ type: "text", text }] } });
 const vomPanel = (text) => ({ type: "user", origin: { kind: "plugin", name: "may-kit-panel", asUser: true }, timestamp: stempel(), message: { role: "user", content: [{ type: "text", text }] } });
 const abgelehnt = (w) => ({
   type: "user",
@@ -1669,7 +1669,7 @@ test("an amend by a prefix, and a reset to a target the hook cannot resolve, spa
   const d = gitRepo();
   committen(d, "bbbb", "a.ts", "c1");
   assert.ok(gestoppt(preMit(d, "aaaa", "git commit --amen --no-edit")));
-  // (a target in backticks is cut out of the command before, `git reset --hard` alone keeps HEAD: a known limit)
+  // (a target in backticks: see "a reset target in backticks is unknown")
   for (const c of ["git reset --soft $ZIEL", "git reset --hard $(cat ziel)", "git reset --soft nicht-da", 'git reset --soft "HEAD~1 "']) {
     assert.ok(gestoppt(preMit(d, "aaaa", c)), c);
   }
@@ -1899,4 +1899,118 @@ test("a new branch at HEAD and a checkout of the own file run; a switch of the t
   for (const c of [`git checkout ${zweig}`, "git checkout -b neu HEAD~0", "git switch -c neu HEAD", "git checkout -f -b neu", "git switch -c neu --discard-changes", "git checkout b.ts", "git checkout HEAD b.ts", "git checkout a.ts b.ts", "git checkout nirgends.ts"]) {
     assert.ok(gestoppt(preMit(d, "aaaa", c)), c);
   }
+});
+
+test("the wait for a foreign git command counts from the hook's start, not from after its other work (L1)", OPT, () => {
+  const d = repo();
+  assert.equal(hook(d, "pre", "aaaa", "git commit --only a.ts -m x").status, 0);
+  // 2.5 s of work before the hook's own code (in the hook: the protection's git calls)
+  const vorlauf = join(d, "vorlauf.cjs");
+  writeFileSync(vorlauf, "const t = Date.now(); while (Date.now() - t < 2500) {}\n");
+  const r = spawnSync(process.execPath, [SKRIPT, "pre", "2"], {
+    input: ereignis("bbbb", "git add b.ts", "t2"),
+    encoding: "utf8",
+    env: { ...umgebung(d), NODE_OPTIONS: `--require "${vorlauf.replace(/\\/g, "/")}"` },
+    timeout: KIND_MS,
+  });
+  assert.equal(r.status, 2);
+  assert.doesNotMatch(r.stderr, /Der Hook hat bereits \d+ s gewartet/);
+  assert.equal(sperre(d, "git").sitzung, "aaaa");
+});
+
+const koepfe = (d) => {
+  const datei = join(zustandVon(d), "koepfe.json");
+  return existsSync(datei) ? JSON.parse(readFileSync(datei, "utf8")) : {};
+};
+
+test("the commits a rebase writes anew are noted for nobody (L2)", { ...MIT_GIT, timeout: 90_000 }, () => {
+  for (const [befehl, einstellung] of [
+    ["git rebase neben", null],
+    ["git pull --rebase . neben", null],
+    ["git pull . neben", "true"],
+  ]) {
+    const d = gitRepo();
+    const zweig = git(d, ["rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim();
+    git(d, ["checkout", "-q", "-b", "neben"]);
+    writeFileSync(join(d, "n.ts"), "n\n");
+    git(d, ["add", "n.ts"]);
+    git(d, ["commit", "-q", "-m", "n"], { GIT_COMMITTER_DATE: "@1000000000 +0000" });
+    git(d, ["checkout", "-q", zweig]);
+    committen(d, "bbbb", "a.ts", "c1");
+    if (einstellung) git(d, ["config", "pull.rebase", einstellung]);
+    const felder = { session_id: "aaaa", tool_use_id: "r1", tool_input: { command: befehl } };
+    assert.equal(lauf(d, "pre", felder).status, 0, befehl);
+    const r = git(d, befehl.split(" ").slice(1));
+    assert.equal(r.status, 0, `${befehl}: ${r.stderr}`);
+    lauf(d, "post", felder);
+    const kopf = git(d, ["rev-parse", "HEAD"]).stdout.trim();
+    assert.equal(koepfe(d)[kopf], undefined, befehl);
+  }
+});
+
+test("a commit made before the call is not taken for the session's (L2)", MIT_GIT, () => {
+  const d = gitRepo();
+  const k = Math.floor(Date.now() / 1000) - 3;
+  // by hand, 1.5 s before the call's start
+  writeFileSync(join(d, "b.ts"), "von Hand\n");
+  git(d, ["commit", "-q", "-am", "von Hand"], { GIT_COMMITTER_DATE: `@${k - 1} +0000` });
+  const vonHand = git(d, ["rev-parse", "HEAD"]).stdout.trim();
+  const felder = { session_id: "aaaa", tool_use_id: "c2", tool_input: { command: "git commit --only a.ts -m c2" } };
+  assert.equal(lauf(d, "pre", felder).status, 0);
+  sperreAendern(d, "git", (s) => (s.enden.c2 = k * 1000 + 500 + 5 * MIN));
+  writeFileSync(join(d, "a.ts"), "eigen\n");
+  assert.equal(git(d, ["commit", "-q", "--only", "a.ts", "-m", "c2"]).status, 0);
+  lauf(d, "post", felder);
+  assert.equal(koepfe(d)[git(d, ["rev-parse", "HEAD"]).stdout.trim()]?.sitzung, "aaaa");
+  assert.equal(koepfe(d)[vonHand], undefined);
+});
+
+test("a project folder below the repo's top keeps its records (L4)", MIT_GIT, () => {
+  const d = gitRepo();
+  const p = join(d, "projekt");
+  mkdirSync(join(p, ".claude"), { recursive: true });
+  writeFileSync(join(p, ".claude", "sperren"), "an\n");
+  writeFileSync(join(p, "a.ts"), "a\n");
+  git(d, ["add", "-A"]);
+  git(d, ["commit", "-q", "-m", "projekt"]);
+  const imProjekt = (modus, felder) =>
+    spawnSync(process.execPath, [SKRIPT, modus], { input: ereignisVon(felder), encoding: "utf8", env: umgebung(p), timeout: KIND_MS });
+  writeFileSync(join(p, "a.ts"), "von B\n");
+  imProjekt("datei", { session_id: "bbbb", tool_name: "Edit", tool_input: { file_path: join(p, "a.ts") } });
+  imProjekt("ende", { session_id: "bbbb" });
+  const r = imProjekt("pre", { session_id: "aaaa", tool_use_id: "t1", tool_input: { command: "git reset --hard" } });
+  assert.ok(gestoppt(r));
+  assert.match(grund(r), /a\.ts/);
+  assert.ok(existsSync(join(p, ".claude", "state", "sperren", "dateien-bbbb.json")));
+});
+
+test("follow-up review of the M1/M2 fixes: a reset branch, a word the shell expands, the turn position", MIT_GIT, () => {
+  const d = gitRepo();
+  bearbeitet(d, "bbbb", "b.ts");
+  bearbeitet(d, "aaaa", "a.ts");
+  // -B, -C, --force-create reset a branch that may exist; a glob or variable may name any path or a commit
+  for (const c of ["git checkout -B neu", "git switch -C neu", "git switch --force-create neu", "git checkout '*.ts' a.ts", "git checkout $X a.ts", "git checkout a.ts '*.ts'"]) {
+    assert.ok(gestoppt(preMit(d, "aaaa", c)), c);
+  }
+  const ab = Date.now() - MIN;
+  const ohne = { ...getippt("baum frei") };
+  delete ohne.turnPosition;
+  const bild = { type: "user", isMeta: true, timestamp: stempel(), message: { role: "user", content: [{ type: "text", text: "[Image: source: x.png]" }] } };
+  for (const [name, eintraege, erwartet] of [
+    ["Wort ohne Turn-Position", [ohne], "fehlt"],
+    ["danach eine kleinere Runde", [inRunde(getippt("baum frei"), 5), kollege(2)], "fehlt"],
+    ["Bild in derselben Runde", [inRunde(getippt("baum frei"), 5), bild], "ja"],
+  ]) {
+    assert.equal(personPruefen(verlauf(d, `n-${name}.jsonl`, eintraege), "baum", ab), erwartet, name);
+  }
+});
+
+test("a reset target in backticks is unknown, as one in $( … ) (review of 6fbbe7a)", MIT_GIT, () => {
+  const d = gitRepo();
+  committen(d, "bbbb", "a.ts", "c1");
+  for (const c of ["git reset --soft `git rev-parse HEAD~1`", "git reset --hard `echo HEAD~1`"]) assert.ok(gestoppt(preMit(d, "aaaa", c)), c);
+  assert.ok(laeuft(preMit(d, "aaaa", "git reset HEAD `git ls-files -m`")));
+  // an add of what backticks name takes anything
+  bearbeitet(d, "bbbb", "b.ts");
+  assert.ok(gestoppt(preMit(d, "aaaa", "git add `git ls-files -m`")));
 });
