@@ -12,13 +12,15 @@
  * it would start (exit 1 if there is none).
  *
  * The MCP traffic runs through a small proxy (chrome-geteilt-kern.mjs): it closes the tabs this session
- * opened when the session ends, and lets only one session at a time measure (trace, screencast, lighthouse,
- * resize). Everything else passes through unchanged. CHROME_GETEILT_PROXY=aus starts chrome-devtools-mcp
+ * opened when the session ends, lets only one session at a time measure (trace, screencast, lighthouse) and
+ * refuses a pageId this session did not open; resize_page is refused (use emulate with viewport). Everything
+ * else passes through unchanged. CHROME_GETEILT_PROXY=aus starts chrome-devtools-mcp
  * without it (the way before the proxy existed).
  *
  * Env: CHROME_GETEILT_PORT (9333), CHROME_GETEILT_PROFIL, CHROME_GETEILT_EXE, CHROME_GETEILT_PROXY=aus,
  * CHROME_GETEILT_ZUSTAND (state folder, default ~/.claude/tools). Only for tests and diagnosis:
- * CHROME_GETEILT_MCP_BIN (another MCP server file), CHROME_GETEILT_LOG (file: why a session ended).
+ * CHROME_GETEILT_MCP_BIN (another MCP server file), CHROME_GETEILT_LOG (file: why a session ended),
+ * CHROME_GETEILT_NEU_WARTE_MS (how long new_page waits for another new_page, default 10000).
  * Rules for sessions: CLAUDE.md §7. Don't use this Chrome for private browsing: every program on the
  * machine can drive it over the port.
  *
@@ -166,7 +168,16 @@ if (!kern) {
   protokoll(`start port=${PORT}`);
   // Names the register file of this session (<pid>-<kennung>.json): a reused pid cannot be mistaken for a living session.
   const kennung = randomBytes(4).toString("hex");
-  kern.starteProxy({ kind, ein: process.stdin, aus: process.stdout, port: PORT, ordner: ZUSTAND, protokoll, kennung });
+  kern.starteProxy({
+    kind,
+    ein: process.stdin,
+    aus: process.stdout,
+    port: PORT,
+    ordner: ZUSTAND,
+    protokoll,
+    kennung,
+    neuWarteMs: Number(process.env.CHROME_GETEILT_NEU_WARTE_MS) || undefined,
+  });
   // Tabs of sessions that died without cleaning up (killed, crashed). In the background: a slow Chrome must
   // not delay the start of the MCP server.
   kern.aufraeumen(ZUSTAND, PORT, process.pid, kennung).then(

@@ -1,6 +1,7 @@
 /**
- * Core of chrome-geteilt.mjs: closes the tabs of a session when it ends and lets only one session at a
- * time measure (trace, screencast, lighthouse, resize) in the shared Chrome.
+ * Core of chrome-geteilt.mjs: closes the tabs of a session when it ends, lets only one session at a
+ * time measure (trace, screencast, lighthouse) in the shared Chrome, and refuses a pageId that this session
+ * did not open (it works only in tabs of its own).
  *
  * Everything here is free of side effects on import, so node --test can load it. The wrapper
  * chrome-geteilt.mjs wires it to the real process (stdin, stdout, the chrome-devtools-mcp child).
@@ -29,6 +30,10 @@ const HTTP_MS = 2000;
 const FOKUS_ALT_MS = 30 * 60 * 1000;
 const NEU_ABLAUF_MS = 120 * 1000;
 const FOKUS_ABLAUF_MS = 15 * 60 * 1000;
+/** A measurement call the client cancelled lets go of the lock after this long. */
+const ABBRUCH_FOKUS_MS = 120 * 1000;
+/** How long new_page waits for the lock of another new_page before it goes on without it (strict attribution). */
+const NEU_WARTE_MS = 10_000;
 const ALT_REGISTER_MS = 7 * 24 * 3600 * 1000;
 const LEBENSZEICHEN_MS = 60 * 1000;
 const LEBENSZEICHEN_ALT_MS = 5 * 60 * 1000;
@@ -39,8 +44,12 @@ const FOKUS_WERKZEUGE = {
   performance_start_trace: (args) => (args?.autoStop === false ? "performance_stop_trace" : null),
   screencast_start: () => "screencast_stop",
   lighthouse_audit: () => null,
-  resize_page: () => null,
 };
+/** Page tools whose answer may list tabs the action opened ("## Opened pages"): they count as ours. */
+const AKTION_WERKZEUGE = new Set([
+  "click", "click_at", "hover", "fill", "type_text", "drag", "fill_form", "upload_file", "press_key",
+  "evaluate_script", "navigate_page", "handle_dialog",
+]);
 const STOPP_WERKZEUGE = new Set(["performance_stop_trace", "screencast_stop"]);
 
 /** The three files of the state folder. */
@@ -466,6 +475,53 @@ export function fokusAbgeben(datei, pid = process.pid) {
   }
 }
 
+/**
+ * What an answer of chrome-devtools-mcp (1.12.0) says about page ids: `{ ausgewaehlt, geoeffnet, neuVerbunden }`.
+ * The text of all text parts is read as lines: `## Pages` lists `<id>: <title> (<url>)` with ` [selected]` on the
+ * selected one, `## Opened pages` lists the tabs an action opened, and a first line "Note: the browser was
+ * restarted or reconnected" says that every page id is void now.
+ */
+export function seitenIdsAus(antwort) {
+  const leer = { ausgewaehlt: null, geoeffnet: [], neuVerbunden: false };
+  const teile = antwort?.result?.content;
+  if (!Array.isArray(teile)) return leer;
+  const text = teile.filter((t) => t && t.type === "text" && typeof t.text === "string").map((t) => t.text).join("\n");
+  if (!text) return leer;
+  const zeilen = text.split("\n");
+  const unter = (kopf) => {
+    const von = zeilen.indexOf(kopf);
+    if (von < 0) return [];
+    const aus = [];
+    for (let i = von + 1; i < zeilen.length && !zeilen[i].startsWith("## "); i++) aus.push(zeilen[i]);
+    return aus;
+  };
+  let ausgewaehlt = null;
+  for (const z of unter("## Pages")) {
+    const m = /^(\d+): .* \[selected\](?: isolatedContext=\S+)?$/.exec(z);
+    if (m) {
+      ausgewaehlt = Number(m[1]);
+      break;
+    }
+  }
+  const geoeffnet = unter("## Opened pages").flatMap((z) => {
+    const m = /^(\d+): /.exec(z);
+    return m ? [Number(m[1])] : [];
+  });
+  return { ausgewaehlt, geoeffnet, neuVerbunden: text.startsWith("Note: the browser was restarted or reconnected") };
+}
+
+function fremderTabText(pageId) {
+  return (
+    `Tab ${pageId} gehört nicht dieser Sitzung (der Proxy kennt nur Tabs, die sie mit new_page geöffnet hat oder die eine ` +
+    "Aktion in ihrem Tab öffnete). Mit new_page einen eigenen Tab öffnen und dessen pageId nutzen; fremde Tabs gehören " +
+    "anderen Sitzungen oder dem Menschen."
+  );
+}
+
+const RESIZE_TEXT =
+  "resize_page ändert das Fenster aller Tabs und ist hier gesperrt. Für eine andere Größe emulate mit viewport nutzen " +
+  '(z. B. "1280x800x1"); das gilt nur für den eigenen Tab.';
+
 function belegtText(fremd) {
   const uhr = new Date(fremd.seit).toTimeString().slice(0, 5);
   return (
@@ -478,12 +534,14 @@ function belegtText(fremd) {
  * The proxy between the MCP client (`ein`/`aus`: Claude Code's stdin and stdout) and chrome-devtools-mcp
  * (`kind`: the spawned child with stdin and stdout pipes). Lines go through unchanged, except:
  *   - `new_page`: taken under a lock, with a before and after list of the pages, to find out which tab is ours;
- *   - a measurement tool while another session measures: answered here with "Browser belegt", not forwarded.
+ *   - a measurement tool while another session measures: answered here with "Browser belegt", not forwarded;
+ *   - a call with a `pageId` this session did not open, and `resize_page`: answered here with an error.
  * When the session ends (stdin closed, child gone, signal, parent dead) the own tabs are closed.
  *
  * Options: `kind`, `ein`, `aus`, `port`, `ordner`; `pid` (for tests), `beiEnde(code)` (default process.exit),
  * `protokoll(text)`, `fehler(text)` (stderr), `signale`/`wachhund` (false in tests inside one process),
- * `elternPid`, `kennung` (names the register file: <pid>-<kennung>.json), `lebenszeichenMs`. Returns `beenden(grund, code)`, which runs once.
+ * `elternPid`, `kennung` (names the register file: <pid>-<kennung>.json), `lebenszeichenMs`,
+ * `neuWarteMs` (how long new_page waits for the lock of another one). Returns `beenden(grund, code)`, which runs once.
  */
 export function starteProxy({
   kind,
@@ -500,11 +558,14 @@ export function starteProxy({
   elternPid = process.ppid,
   kennung = Math.random().toString(36).slice(2, 10).padEnd(8, "0"),
   lebenszeichenMs = LEBENSZEICHEN_MS,
+  neuWarteMs = NEU_WARTE_MS,
 }) {
   const d = dateien(ordner);
   /** key(id) → {art: "neu"|"fokus"|"stopp", ...}; only requests that need work after the answer. */
   const wartend = new Map();
   const eigene = [];
+  /** The pageIds of the MCP process of this session (its own counter) that this session opened. */
+  const eigeneSeitenIds = new Set();
   /** Stop tools we wait for before the measurement lock goes back. */
   const gehalten = new Set();
   const nachArbeit = new Set();
@@ -546,11 +607,29 @@ export function starteProxy({
     let freigabe = null;
     try {
       const msg = JSON.parse(zeile);
-      if (msg && !Array.isArray(msg) && msg.method === "tools/call" && msg.id !== undefined && msg.id !== null) {
+      if (msg && !Array.isArray(msg) && msg.method === "notifications/cancelled") {
+        // The client gave up on a request: a new_page lock or a measurement lock must not wait for its answer.
+        const e = wartend.get(key(msg.params?.requestId));
+        if (e?.art === "neu") {
+          wartend.delete(key(msg.params.requestId));
+          e.freigabe();
+        } else if (e?.art === "fokus") e.abgebrochen = Date.now();
+      } else if (msg && !Array.isArray(msg) && msg.method === "tools/call" && msg.id !== undefined && msg.id !== null) {
         const name = msg.params?.name;
         const args = msg.params?.arguments;
+        const lokal = (text) =>
+          schreibe(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text }], isError: true } }));
+        if (name === "resize_page") {
+          lokal(RESIZE_TEXT);
+          return;
+        }
+        if (name !== "new_page" && args && typeof args === "object" && Object.hasOwn(args, "pageId") && !eigeneSeitenIds.has(Number(args.pageId))) {
+          protokoll(`fremder tab: ${name} ${args.pageId}`);
+          lokal(fremderTabText(args.pageId));
+          return;
+        }
         if (name === "new_page") {
-          const genommen = await nimmSperre(d.sperre, { pid });
+          const genommen = await nimmSperre(d.sperre, { pid, warteMs: neuWarteMs });
           freigabe = genommen ?? (() => {});
           const vorher = await holeSeiten(port);
           wartend.set(key(msg.id), {
@@ -566,18 +645,16 @@ export function starteProxy({
           const stand = fokusNehmen(d.fokus, name, { pid });
           if (stand !== true) {
             protokoll(`belegt: ${name} (${stand.fremd.werkzeug})`);
-            schreibe(
-              JSON.stringify({
-                jsonrpc: "2.0",
-                id: msg.id,
-                result: { content: [{ type: "text", text: belegtText(stand.fremd) }], isError: true },
-              }),
-            );
+            lokal(belegtText(stand.fremd));
             return;
           }
           wartend.set(key(msg.id), { art: "fokus", halten: FOKUS_WERKZEUGE[name](args), seit: Date.now() });
         } else if (STOPP_WERKZEUGE.has(name)) {
           wartend.set(key(msg.id), { art: "stopp", name, seit: Date.now() });
+        } else if (name === "close_page") {
+          wartend.set(key(msg.id), { art: "zu", seite: Number(args?.pageId), seit: Date.now() });
+        } else if (AKTION_WERKZEUGE.has(name)) {
+          wartend.set(key(msg.id), { art: "aktion", seit: Date.now() });
         }
       }
     } catch (e) {
@@ -611,6 +688,11 @@ export function starteProxy({
         const ids = neueTabs(eintrag.vorher, nachher, eintrag.url, { streng: misslungen || !eintrag.gesperrt }).filter(
           (id) => !eigene.includes(id),
         );
+        // new_page selects the new page: that pageId is ours.
+        if (!misslungen) {
+          const gewaehlt = seitenIdsAus(antwort).ausgewaehlt;
+          if (gewaehlt !== null) eigeneSeitenIds.add(gewaehlt);
+        }
         if (ids.length) {
           eigene.push(...ids);
           registriere(ordner, port, eigene, pid, kennung);
@@ -625,16 +707,31 @@ export function starteProxy({
     } else if (eintrag.art === "stopp") {
       gehalten.delete(eintrag.name);
       fokusLoesen();
+    } else if (eintrag.art === "aktion") {
+      // A tab an action in our tab opened (a link with target=_blank, window.open) is ours to work in.
+      if (!misslungen) for (const id of seitenIdsAus(antwort).geoeffnet) eigeneSeitenIds.add(id);
+    } else if (eintrag.art === "zu") {
+      if (!misslungen) eigeneSeitenIds.delete(eintrag.seite);
     }
   }
 
   const vomKind = zeilenTeiler(
     (zeile) => {
+      // Parsed only when something waits for an answer, or the line may say that all page ids are void.
+      if (wartend.size === 0 && !zeile.includes("Page ids have changed")) return schreibe(zeile);
+      let antwort;
+      try {
+        antwort = JSON.parse(zeile);
+      } catch {
+        return schreibe(zeile);
+      }
       schreibe(zeile);
-      if (wartend.size === 0) return;
-      const antwort = JSON.parse(zeile);
       if (!antwort || Array.isArray(antwort) || antwort.method !== undefined) return;
       if (!("result" in antwort) && !("error" in antwort)) return;
+      if (seitenIdsAus(antwort).neuVerbunden) {
+        eigeneSeitenIds.clear();
+        protokoll("seiten-ids verworfen");
+      }
       const eintrag = wartend.get(key(antwort.id));
       if (!eintrag) return;
       wartend.delete(key(antwort.id));
@@ -652,7 +749,8 @@ export function starteProxy({
     const jetzt = Date.now();
     for (const [k, eintrag] of wartend) {
       const grenze = eintrag.art === "fokus" ? FOKUS_ABLAUF_MS : NEU_ABLAUF_MS;
-      if (jetzt - eintrag.seit < grenze) continue;
+      const abgelaufen = jetzt - eintrag.seit >= grenze || (eintrag.abgebrochen && jetzt - eintrag.abgebrochen >= ABBRUCH_FOKUS_MS);
+      if (!abgelaufen) continue;
       wartend.delete(k);
       if (eintrag.art === "neu") eintrag.freigabe();
       else if (eintrag.art === "fokus") fokusLoesen();

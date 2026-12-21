@@ -22,6 +22,7 @@ import {
   istLebendig,
   neueTabs,
   nimmSperre,
+  seitenIdsAus,
   registriere,
   schliesseTabs,
   schliesseTabsGenau,
@@ -102,6 +103,32 @@ async function starteFakeChrome() {
     ende: () => new Promise((r) => (server.closeAllConnections?.(), server.close(r))),
   };
 }
+
+describe("seitenIdsAus", () => {
+  const antwort = (...texte) => ({ result: { content: texte.map((text) => ({ type: "text", text })) } });
+  it("die ausgewählte Seite unter ## Pages, auch mit Titel und isolatedContext", () => {
+    const r = seitenIdsAus(antwort("opened", "## Pages\n1: about:blank\n7: Titel (https://x.test/) [selected]"));
+    assert.deepEqual(r, { ausgewaehlt: 7, geoeffnet: [], neuVerbunden: false });
+    assert.equal(seitenIdsAus(antwort("## Pages\n1: about:blank\n3: https://x.test/ [selected] isolatedContext=abc")).ausgewaehlt, 3);
+    assert.equal(seitenIdsAus(antwort("## Pages\n1: about:blank\n2: https://x.test/")).ausgewaehlt, null);
+  });
+  it("## Opened pages: nur die Zeilen darunter, bis zur nächsten Überschrift", () => {
+    const r = seitenIdsAus(antwort("clicked\n## Opened pages\n4: https://a.test/\n5: B (https://b.test/)\n## Pages\n1: about:blank\n9: x [selected]"));
+    assert.deepEqual(r.geoeffnet, [4, 5]);
+    assert.equal(r.ausgewaehlt, 9);
+  });
+  it("die Notiz zum Neuverbinden steht am Textanfang", () => {
+    assert.equal(seitenIdsAus(antwort("Note: the browser was restarted or reconnected since the last call. Page ids have changed.\nx")).neuVerbunden, true);
+    assert.equal(seitenIdsAus(antwort("kein Hinweis: the browser was restarted or reconnected")).neuVerbunden, false);
+  });
+  it("ohne Text oder ohne result: nichts", () => {
+    const leer = { ausgewaehlt: null, geoeffnet: [], neuVerbunden: false };
+    assert.deepEqual(seitenIdsAus({ result: {} }), leer);
+    assert.deepEqual(seitenIdsAus({ error: { code: 1 } }), leer);
+    assert.deepEqual(seitenIdsAus({ result: { content: [{ type: "image", data: "x" }] } }), leer);
+    assert.deepEqual(seitenIdsAus(null), leer);
+  });
+});
 
 describe("zeilenTeiler", () => {
   it("setzt Zeilen über Chunk-Grenzen zusammen", () => {
@@ -453,7 +480,7 @@ describe("Messsperre", () => {
     assert.equal(fokusPruefen(datei()), "frei");
     assert.equal(fokusNehmen(datei(), "lighthouse_audit"), true);
     assert.equal(fokusPruefen(datei()), "eigen");
-    assert.equal(fokusNehmen(datei(), "resize_page"), true, "wer sie hält, nimmt sie wieder");
+    assert.equal(fokusNehmen(datei(), "lighthouse_audit"), true, "wer sie hält, nimmt sie wieder");
     const andere = fokusNehmen(datei(), "performance_start_trace", { pid: fremder.pid });
     assert.equal(andere.fremd.werkzeug, "lighthouse_audit");
     assert.equal(fokusPruefen(datei(), { pid: fremder.pid }).fremd.werkzeug, "lighthouse_audit");
@@ -470,7 +497,7 @@ describe("Messsperre", () => {
   it("Halter tot → frei und übernehmbar", () => {
     fs.writeFileSync(datei(), JSON.stringify({ pid: totePid(), seit: Date.now(), werkzeug: "lighthouse_audit" }));
     assert.equal(fokusPruefen(datei()), "frei");
-    assert.equal(fokusNehmen(datei(), "resize_page"), true);
+    assert.equal(fokusNehmen(datei(), "lighthouse_audit"), true);
     fokusAbgeben(datei());
   });
 
@@ -478,14 +505,14 @@ describe("Messsperre", () => {
     const alt = Date.now() - 31 * 60 * 1000;
     fs.writeFileSync(datei(), JSON.stringify({ pid: fremder.pid, seit: alt, werkzeug: "screencast_start" }));
     assert.equal(fokusPruefen(datei()), "frei");
-    assert.equal(fokusNehmen(datei(), "resize_page"), true);
+    assert.equal(fokusNehmen(datei(), "lighthouse_audit"), true);
     fokusAbgeben(datei());
   });
 
   it("Müll in der Datei zählt als frei", () => {
     fs.writeFileSync(datei(), "kein json");
     assert.equal(fokusPruefen(datei()), "frei");
-    assert.equal(fokusNehmen(datei(), "resize_page"), true);
+    assert.equal(fokusNehmen(datei(), "lighthouse_audit"), true);
     fokusAbgeben(datei());
   });
 });
@@ -530,10 +557,14 @@ function starteSitzung(chrome, ordner, extraEnv = {}, wrapper = WRAPPER) {
       assert.ok(await warteBis(() => antworten.has(id), 15000), `keine Antwort auf ${name} (stderr: ${stderr})`);
       return antworten.get(id);
     },
+    /** Sends a line without waiting for an answer (a notification, or a call that is answered later). */
+    sende: (obj) => proc.stdin.write(JSON.stringify(obj) + "\n"),
+    antwortVon: (id) => antworten.get(id),
     async bereit() {
       const id = ++zaehler;
       proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "initialize", params: {} }) + "\n");
       assert.ok(await warteBis(() => antworten.has(id), 15000), `kein initialize (stderr: ${stderr})`);
+      return antworten.get(id);
     },
     // <pid>-<kennung>.json: the kennung is the proxy's own; a path that does not exist when there is no file.
     registerDatei: () => {
@@ -610,8 +641,6 @@ describe("Ende zu Ende", () => {
     assert.match(belegt.result.content[0].text, /^Browser belegt: Eine andere Session misst gerade \(performance_start_trace seit \d\d:\d\d\)/);
     const frei = await b.rufe("take_snapshot", {});
     assert.equal(frei.result.content[0].text, "ok take_snapshot", "andere Werkzeuge bleiben frei");
-    const resize = await b.rufe("resize_page", { width: 800 });
-    assert.equal(resize.result.isError, true);
     await a.rufe("performance_stop_trace", {});
     const jetzt = await b.rufe("lighthouse_audit", {});
     assert.equal(jetzt.result.content[0].text, "ok lighthouse_audit");
@@ -649,12 +678,12 @@ describe("Ende zu Ende", () => {
     const b = await neu();
     const lang = a.rufe("lighthouse_audit", {});
     await pause(100);
-    const kurz = await a.rufe("resize_page", { width: 800 });
+    const kurz = await a.rufe("performance_start_trace", {});
     assert.ok(!kurz.result.isError);
     const belegt = await b.rufe("lighthouse_audit", {});
     assert.equal(belegt.result.isError, true, "Lighthouse läuft noch, die Sperre muss halten");
     await lang;
-    assert.equal((await b.rufe("resize_page", {})).result.content[0].text, "ok resize_page");
+    assert.equal((await b.rufe("performance_start_trace", {})).result.content[0].text, "ok performance_start_trace");
     a.ende();
     b.ende();
     await Promise.all([a.beendet, b.beendet]);
@@ -725,6 +754,124 @@ describe("Ende zu Ende", () => {
     } finally {
       fs.rmSync(allein, { recursive: true, force: true });
     }
+  });
+});
+
+describe("W2, W11, W12: eigene Tabs, resize_page, Warten und Abbruch", () => {
+  let chrome;
+  let ordner;
+  const sitzungen = [];
+  before(async () => {
+    chrome = await starteFakeChrome();
+    ordner = tempOrdner();
+  });
+  after(async () => {
+    for (const s of sitzungen) s.proc.kill();
+    await chrome.ende();
+    fs.rmSync(ordner, { recursive: true, force: true });
+  });
+  const neu = async (extraEnv) => {
+    const s = starteSitzung(chrome, ordner, extraEnv);
+    sitzungen.push(s);
+    await s.bereit();
+    return s;
+  };
+
+  it("W2: eine fremde pageId wird abgewiesen, die eigene geht durch, nach close_page wieder nicht", async () => {
+    const a = await neu();
+    const fremd = await a.rufe("take_snapshot", { pageId: 1 });
+    assert.equal(fremd.result.isError, true);
+    assert.match(fremd.result.content[0].text, /^Tab 1 gehört nicht dieser Sitzung/);
+    await a.rufe("new_page", { url: "https://eigen.test/" });
+    const ok = await a.rufe("take_snapshot", { pageId: 2 });
+    assert.equal(ok.result.content[0].text, "ok take_snapshot");
+    assert.equal((await a.rufe("take_snapshot", { pageId: "2" })).result.content[0].text, "ok take_snapshot", "als Zeichenkette auch");
+    assert.equal((await a.rufe("take_snapshot", { pageId: 3 })).result.isError, true);
+    assert.equal((await a.rufe("take_snapshot", {})).result.content[0].text, "ok take_snapshot", "ohne pageId unverändert");
+    assert.equal((await a.rufe("close_page", { pageId: 2 })).result.content[0].text, "ok close_page");
+    assert.equal((await a.rufe("take_snapshot", { pageId: 2 })).result.isError, true, "nach dem Schließen nicht mehr eigen");
+    a.ende();
+    await a.beendet;
+  });
+
+  it("W2: eine zweite Sitzung kennt die pageId der ersten nicht", async () => {
+    const a = await neu();
+    const b = await neu();
+    await a.rufe("new_page", { url: "https://a2.test/" });
+    assert.equal((await b.rufe("select_page", { pageId: 2 })).result.isError, true);
+    a.ende();
+    b.ende();
+    await Promise.all([a.beendet, b.beendet]);
+  });
+
+  it("W2: ein Tab, den eine Aktion im eigenen Tab öffnete, ist eigen", async () => {
+    const a = await neu();
+    await a.rufe("new_page", { url: "https://p1.test/" });
+    const klick = await a.rufe("click", { pageId: 2, popup: true });
+    assert.match(klick.result.content[0].text, /Opened pages\n3: /);
+    assert.equal((await a.rufe("take_snapshot", { pageId: 3 })).result.content[0].text, "ok take_snapshot");
+    a.ende();
+    await a.beendet;
+    chrome.seiten.splice(0, chrome.seiten.length, ...chrome.seiten.filter((s) => s.url !== "https://popup2.test/"));
+  });
+
+  it("W2: nach der Notiz zum Neuverbinden gilt keine pageId mehr als eigen", async () => {
+    const a = await neu();
+    await a.rufe("new_page", { url: "https://r.test/" });
+    assert.equal((await a.rufe("take_snapshot", { pageId: 2 })).result.content[0].text, "ok take_snapshot");
+    const neuV = await a.rufe("take_snapshot", { neuVerbunden: true });
+    assert.match(neuV.result.content[0].text, /^Note: the browser was restarted/);
+    assert.equal((await a.rufe("take_snapshot", { pageId: 2 })).result.isError, true);
+    assert.match(a.log(), /seiten-ids verworfen/);
+    a.ende();
+    await a.beendet;
+  });
+
+  it("W11: resize_page wird abgewiesen, der Text verweist auf emulate", async () => {
+    const a = await neu();
+    const r = await a.rufe("resize_page", { width: 800, height: 600 });
+    assert.equal(r.result.isError, true);
+    assert.match(r.result.content[0].text, /emulate/);
+    assert.equal(fs.existsSync(dateien(ordner).fokus), false, "keine Messsperre dafür");
+    a.ende();
+    await a.beendet;
+  });
+
+  it("W12: ein abgebrochenes new_page gibt die Sperre sofort zurück", async () => {
+    const a = await neu();
+    const b = await neu();
+    const lang = a.sende({ jsonrpc: "2.0", id: 900, method: "tools/call", params: { name: "new_page", arguments: { url: "https://lang.test/", dauerMs: 3000 } } });
+    await pause(200);
+    a.sende({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 900 } });
+    const t0 = Date.now();
+    const rb = await b.rufe("new_page", { url: "https://kurz.test/" });
+    assert.equal(rb.result.content[0].text, "opened");
+    assert.ok(Date.now() - t0 < 1500, `B musste ${Date.now() - t0} ms warten`);
+    void lang;
+    a.ende();
+    b.ende();
+    await Promise.all([a.beendet, b.beendet]);
+    chrome.seiten.splice(0, chrome.seiten.length, ...chrome.seiten.filter((s) => s.url === "about:blank").slice(0, 1));
+  });
+
+  it("W12: mit kurzer Wartezeit geht B ohne Sperre weiter und wird streng per URL zugeordnet", async () => {
+    const a = await neu();
+    const b = await neu({ CHROME_GETEILT_NEU_WARTE_MS: "300" });
+    a.sende({ jsonrpc: "2.0", id: 901, method: "tools/call", params: { name: "new_page", arguments: { url: "https://halt.test/", dauerMs: 3000 } } });
+    await pause(300);
+    const t0 = Date.now();
+    const rb = await b.rufe("new_page", { url: "https://b-streng.test/" });
+    assert.equal(rb.result.content[0].text, "opened");
+    assert.ok(Date.now() - t0 < 2500, "B darf nicht auf A warten");
+    assert.ok(a.antwortVon(901) === undefined, "A ist noch nicht fertig");
+    assert.ok(await warteBis(() => fs.existsSync(b.registerDatei())));
+    const reg = JSON.parse(fs.readFileSync(b.registerDatei(), "utf8"));
+    const id = chrome.seiten.find((s) => s.url === "https://b-streng.test/").id;
+    assert.deepEqual(reg.ziele, [id]);
+    assert.ok(await warteBis(() => a.antwortVon(901) !== undefined));
+    a.ende();
+    b.ende();
+    await Promise.all([a.beendet, b.beendet]);
   });
 });
 
