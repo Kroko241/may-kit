@@ -18,7 +18,10 @@ function norm(p) {
 
 let server;
 try {
-  if (fs.existsSync(file)) server = JSON.parse(fs.readFileSync(file, "utf8")).mcpServers?.["chrome-devtools"];
+  if (fs.existsSync(file)) {
+    const roh = fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "");
+    if (roh.trim()) server = JSON.parse(roh).mcpServers?.["chrome-devtools"]; // an empty file: no entry
+  }
 } catch {
   console.error(`chrome-eintrag: cannot read ${file}`);
   process.exit(1);

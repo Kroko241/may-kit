@@ -13,7 +13,9 @@
 //   4. tool results per tool: characters, share, count over 20k
 //   5. answers: length of the closing text (median, p75, p90), share of pure prose, texts per turn
 //
-// Reads only the main loop (isSidechain false), each message.id once. Writes nothing.
+// Reads the main loop (isSidechain false) and, as their own cost key "subagent", the transcripts of subagents
+// (<session>/subagents/*.jsonl); each message.id once. Writes nothing.
+// With CLAUDE_CONFIG_DIR set, the transcripts are looked for there instead of ~/.claude.
 // Costs are API list prices and only a proxy for the quota of a subscription.
 
 const fs = require('fs')
@@ -21,10 +23,16 @@ const os = require('os')
 const path = require('path')
 const readline = require('readline')
 
-// API list prices in $ per 1M tokens, state of 2026-11-03 (claude-api skill). Cache write (1 h) = 2 x input.
+// API list prices in $ per 1M tokens, state of 2026-12-21 (claude-api skill and platform.claude.com; a read from the cache is 0.1 x input
+// where the skill names nothing else). Cache write (1 h) = 2 x input. `ueber`: the price of a call above `ab`
+// tokens of context.
 const PRICES = {
+  'claude-opus-5-6': { in: 4, out: 20, read: 0.2 },
   'claude-opus-5-5': { in: 4, out: 20, read: 0.2 },
+  'claude-opus-4-8': { in: 5, out: 25, read: 0.5 },
+  'claude-sonnet-5-6': { in: 2, out: 10, read: 0.1 },
   'claude-sonnet-5-5': { in: 2, out: 10, read: 0.1 },
+  'claude-haiku-5-5': { in: 0.1, out: 0.5, read: 0.01, ueber: { ab: 100e3, in: 0.5, out: 2.5, read: 0.05 } },
   'claude-fable-5-2': { in: 8, out: 40, read: 0.2 },
 }
 const SCHRITTE = [
@@ -41,7 +49,8 @@ if (!ordner || !Number.isFinite(tage) || tage <= 0) {
   console.error('Usage: node tools/verbrauch-analyse.cjs <folder under ~/.claude/projects> [days=14]')
   process.exit(2)
 }
-const dir = fs.existsSync(ordner) ? ordner : path.join(os.homedir(), '.claude', 'projects', ordner)
+const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')
+const dir = fs.existsSync(ordner) ? ordner : path.join(CLAUDE_DIR, 'projects', ordner)
 if (!fs.existsSync(dir)) {
   console.error(`No such folder: ${dir}`)
   process.exit(2)
@@ -71,6 +80,17 @@ async function main() {
     .filter(f => f.endsWith('.jsonl'))
     .map(f => path.join(dir, f))
     .filter(f => fs.statSync(f).mtimeMs >= seit)
+  // subagents: <session>/subagents/*.jsonl, every line with isSidechain true
+  const subDateien = []
+  for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (!d.isDirectory()) continue
+    const sub = path.join(dir, d.name, 'subagents')
+    if (!fs.existsSync(sub)) continue
+    for (const f of fs.readdirSync(sub)) {
+      const p = path.join(sub, f)
+      if (f.endsWith('.jsonl') && fs.statSync(p).mtimeMs >= seit) subDateien.push(p)
+    }
+  }
 
   const gesehen = new Set()
   const kosten = {} // "model | reason" -> {calls, cost}
@@ -81,9 +101,10 @@ async function main() {
   const antworten = [] // per turn: the texts
   const ohnePreis = {} // model -> calls without a price in PRICES
   let gesamt = 0
+  let subKosten = 0
   let aufrufe = 0
 
-  for (const datei of dateien) {
+  for (const [datei, sub] of [...dateien.map(d => [d, false]), ...subDateien.map(d => [d, true])]) {
     const rl = readline.createInterface({ input: fs.createReadStream(datei), crlfDelay: Infinity })
     let letzte = null // last Model/Next line
     let vorher = null // {model, ts}
@@ -102,7 +123,7 @@ async function main() {
       } catch {
         continue
       }
-      if (j.isSidechain) continue
+      if (j.isSidechain && !sub) continue
       if ((j.type === 'system' && /compact/i.test(j.subtype || '')) || j.isCompactSummary) komprimiert = true
       const inhalt = Array.isArray(j.message?.content) ? j.message.content : []
       // the file's date says only that it was touched in the window: each entry counts by its own time
@@ -136,10 +157,10 @@ async function main() {
               : /grep|rg |cat |sed -n|head|tail|Get-Content/.test(cmd) ? ':read'
               : ''
           }
-          namen.set(b.id, name)
+          namen.set(b.id, sub ? `${name} (sub)` : name)
         }
         if (b.type === 'text' && b.text?.trim()) {
-          if (imFenster) texte.push(b.text)
+          if (imFenster && !sub) texte.push(b.text)
           for (const l of b.text.split('\n')) {
             const s = l.trim()
             if (s.startsWith('**Model:**') || s.startsWith('**Next:**')) letzte = s
@@ -159,11 +180,11 @@ async function main() {
 
       if (!ersterGesehen) {
         ersterGesehen = true
-        if (imFenster) erste.push(gross)
+        if (imFenster && !sub) erste.push(gross)
       }
       if (imFenster && schreiben > 40000) {
         let ursache
-        if (!vorher) ursache = 'session start'
+        if (!vorher) ursache = sub ? 'subagent start' : 'session start'
         else if (vorher.model !== modell) ursache = 'model switch'
         else if (komprimiert) ursache = 'after compaction'
         else if (ts - vorher.ts > 3600e3) ursache = 'pause > 1 h'
@@ -179,17 +200,19 @@ async function main() {
 
       const stufe = SCHRITTE.find(([, grenze]) => gross <= grenze)[0]
       kontext[stufe].calls++
-      const p = PRICES[modell]
+      const b = PRICES[modell]
+      const p = b?.ueber && gross > b.ueber.ab ? b.ueber : b
       if (!p) {
         ohnePreis[modell] = (ohnePreis[modell] || 0) + 1
         continue
       }
       const preis = (lesen / 1e6) * p.read + (schreiben / 1e6) * p.in * 2 + (roh / 1e6) * p.in + ((u.output_tokens || 0) / 1e6) * p.out
-      const schluessel = `${modell.replace('claude-', '')} | ${modell.includes('opus') ? grund(letzte) : '-'}`
+      const schluessel = `${modell.replace('claude-', '')} | ${sub ? 'subagent' : modell.includes('opus') ? grund(letzte) : '-'}`
       const k = (kosten[schluessel] ??= { calls: 0, cost: 0 })
       k.calls++
       k.cost += preis
       gesamt += preis
+      if (sub) subKosten += preis
       aufrufe++
       kontext[stufe].cost += preis
     }
@@ -197,7 +220,8 @@ async function main() {
   }
 
   console.log(`Folder ${dir}`)
-  console.log(`${dateien.length} transcripts of the last ${tage} days, ${aufrufe} priced calls, total $${gesamt.toFixed(0)} (API list prices, only a proxy for the quota)`)
+  console.log(`${dateien.length} transcripts + ${subDateien.length} subagent transcripts of the last ${tage} days, ${aufrufe} priced calls, total $${gesamt.toFixed(0)} (API list prices, only a proxy for the quota)`)
+  console.log(`subagents: ${prozent(subKosten, gesamt)} of the cost`)
   if (Object.keys(ohnePreis).length) console.log('without a price (counted in context sizes only): ' + Object.entries(ohnePreis).map(([m, n]) => `${m} ${n}`).join(', '))
 
   console.log('\n1. Cost per model and reason (Opus: reason of the last Model/Next line)')

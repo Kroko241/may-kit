@@ -11,6 +11,7 @@ import {
   eskaliert,
   offeneFrage,
   vonPerson,
+  rolleVonPerson,
   eingriff,
   compactAnweisung,
   compactAus,
@@ -43,6 +44,8 @@ import {
   hinweisArt,
   protokollNeu,
   PROTOKOLL_MAX,
+  PROTOKOLL_ALTER_MS,
+  speicherAendern,
   reviewInfo,
   startetParallelReview,
   andereAgenten,
@@ -63,8 +66,11 @@ import {
   rolleZeile,
   rechnerPauseAlt,
   istRechnerBefehl,
+  sperreDauer,
+  register,
 } from '../hooks/register'
-import { DE, EN, einstellungenAus, einstellungsSatz, haikuProtokollAus, haikuProtokollNeu, HAIKU_PROTOKOLL_MAX, modellName } from '../hooks/kern.ts'
+import { auftragUeberholt, verdichtungGelungen, eskalationsZiel, vorherBeimWechsel, vorherNachWechsel, OPUS_XHIGH, DE, EN, gliedern, meldetReview, traegtHinweis, einstellungenAus, einstellungsSatz, haikuProtokollAus, haikuProtokollNeu, HAIKU_PROTOKOLL_MAX, modellName, TEXTE } from '../hooks/kern.ts'
+import { beschaeftigtGilt, updateAufschub, installerFaellig, installerEntscheidung } from '../hooks/kern.ts'
 
 const REVIEW = [
   'Done: E12.c on dev.',
@@ -270,6 +276,78 @@ test('any other error, even one naming the SDK, is reported, not retried', async
   expect(de.toasts).toEqual(['Nicht komprimiert: @anthropic-ai/sdk: 529 overloaded'])
 })
 
+// A6 (review 2026-12-21): a /compact command that ran through did not necessarily compact
+test('verdichtungGelungen (A6): an error or an interrupted turn does not count, a begun compaction must have finished', () => {
+  const l = (aufgeloest: boolean, abbruch: boolean, begonnen: number, fertig: number) => verdichtungGelungen({ aufgeloest, abbruch, begonnen, fertig })
+  expect(l(true, false, 0, 0)).toBe(true)
+  expect(l(true, false, 1, 1)).toBe(true)
+  expect(l(true, false, 1, 0)).toBe(false)
+  expect(l(true, true, 0, 0)).toBe(false)
+  expect(l(false, false, 0, 0)).toBe(false)
+})
+
+// A6: the engine of the test cannot refuse `$.session.compact` the way the VS Code extension's SDK session does (a hook
+// that throws is skipped), so the module's own hooks are registered on a stand-in and called by hand: the /compact
+// command's turn ends with Esc, or the engine reports the compaction it begun as finished
+test('/compact interrupted with Esc does not count: nothing follows it (A6)', async () => {
+  const hooks = new Map<string, (...a: any[]) => any>()
+  const on = (name: string, ...rest: any[]) => {
+    hooks.set(name, rest.at(-1))
+    return Promise.resolve()
+  }
+  register(on as never, {} as never)
+  const lauf = async (wie: 'esc' | 'fertig' | 'begonnen' | 'still') => {
+    const toasts: string[] = []
+    const gesendet: string[] = []
+    const $: any = {
+      session: { compact: () => Promise.reject(new Error('Compaction is not available in a headless (-p / SDK) session')) },
+      command: {
+        run: async () => {
+          // the engine's reports while the /compact turn runs
+          if (wie === 'esc') await hooks.get('turn.complete')!($, { reason: 'aborted', answer: '', isAborted: true }, async () => ({}))
+          if (wie === 'fertig') await hooks.get('session.compact')!($, { trigger: 'manual' }, async () => ({}))
+          if (wie === 'begonnen') await hooks.get('session.compact')!($, { trigger: 'manual' }, async () => ({ skip: 'interrupted by the engine' }))
+          return { text: '' }
+        },
+      },
+      prompt: { submit: (a: { text: string }) => (gesendet.push(a.text), Promise.resolve({})) },
+      ui: { toast: (t: string) => void toasts.push(t) },
+    }
+    await komprimieren($, null, undefined, 'en', true)
+    return { toasts, gesendet }
+  }
+  const esc = await lauf('esc')
+  expect(esc.toasts).toEqual(['Not compacted: interrupted'])
+  expect(esc.gesendet).toEqual([])
+  // a begun compaction that did not finish
+  expect((await lauf('begonnen')).gesendet).toEqual([])
+  // a finished one, and one the engine reports nothing about: the order to go on follows
+  expect((await lauf('fertig')).gesendet).toEqual(['Compacted. Continue with the next section.'])
+  expect((await lauf('still')).gesendet).toEqual(['Compacted. Continue with the next section.'])
+})
+
+// A17: the /compact command has a time like any step; without it the wait never ends and the switch hangs for good
+test('a /compact command that never comes back ends after 10 minutes (A17)', async () => {
+  const toasts: string[] = []
+  const gesendet: string[] = []
+  let frist: { ms: number; ende: () => void } | null = null
+  const $ = {
+    session: { compact: () => Promise.reject(new Error('Compaction is not available in a headless (-p / SDK) session')) },
+    command: { run: () => new Promise(() => {}) },
+    clock: { after: (ms: number, f: () => void) => ((frist = { ms, ende: f }), { cancel: () => undefined }) },
+    prompt: { submit: (a: { text: string }) => (gesendet.push(a.text), Promise.resolve({})) },
+    ui: { toast: (t: string) => void toasts.push(t) },
+  }
+  const lauf = komprimieren($ as unknown as Parameters<typeof komprimieren>[0], null, undefined, 'en', true)
+  for (let i = 0; i < 20; i++) await Promise.resolve()
+  expect(frist).not.toBe(null)
+  expect(frist!.ms).toBe(600000)
+  frist!.ende()
+  await lauf
+  expect(toasts).toEqual(['Not compacted: no answer within 10 minutes'])
+  expect(gesendet).toEqual([])
+})
+
 test('a refused /compact command is reported', async () => {
   const a = attrappe('not available in a headless (-p / SDK) session', 'unknown command')
   await komprimieren(a.$, null)
@@ -286,6 +364,28 @@ test('the compact button goes on by itself only right after a compact hint witho
   // a model switch is due: going on is the "Model + Effort" button's part
   expect(gehtWeiter(COMPACT, true)).toBe(false)
   expect(gehtWeiter(WEITER, false)).toBe(false)
+  // N1: never over a question, in the answer or in the turn's closing text; an "Open" note that asks nothing does not hold it
+  expect(gehtWeiter('**Open:** Soll ich damit anfangen?\n\n' + COMPACT, false)).toBe(false)
+  expect(gehtWeiter(COMPACT, false, 'Shall I push?')).toBe(false)
+  expect(gehtWeiter(COMPACT, false, 'Stage done.')).toBe(true)
+  expect(gehtWeiter(COMPACT + '\n\n**Open:** device test pending.', false)).toBe(true)
+})
+
+// N1 (review 2026-12-21): an order the panel sent as a follow-up is stale once the person or another source wrote, or a pause holds
+test('auftragUeberholt (N1): the same counts hold, a newer message of any kind or a foreign pause overtakes', async () => {
+  const marke = { person: 4, andere: 2 }
+  expect(auftragUeberholt(marke, { person: 4, andere: 2, pauseFremd: false })).toBe(false)
+  expect(auftragUeberholt(marke, { person: 5, andere: 2, pauseFremd: false })).toBe(true)
+  expect(auftragUeberholt(marke, { person: 4, andere: 3, pauseFremd: false })).toBe(true)
+  expect(auftragUeberholt(marke, { person: 4, andere: 2, pauseFremd: true })).toBe(true)
+})
+
+// A13: a compaction and a switch take minutes, their lock holds as long as a step may
+test('the lock of a compaction or a switch holds 10 minutes, the others 30 seconds (A13)', async () => {
+  expect(sperreDauer('compact')).toBe(600000)
+  expect(sperreDauer('modell')).toBe(600000)
+  expect(sperreDauer('review')).toBe(30000)
+  expect(sperreDauer('zurueck')).toBe(30000)
 })
 
 test('after a compaction that ran the order to go on is sent; a skipped one sends nothing', async () => {
@@ -445,6 +545,22 @@ test('the switch compacts first, then sets model and effort, then sends the orde
   expect(umsetzBefehl({ ...wahl, plan: null })).toBe('Implement (now Sonnet high).')
 })
 
+// A5 (review 2026-12-21): a pause between /model and the order lets the caller keep the order for afterwards
+test('a halt before the order, after /model and /effort, ends the switch as "before the order" (A5)', async () => {
+  const a = wechselAttrappe({ mitEffort: true })
+  // the halt that lets /model run (`auftrag` false) and stops the order
+  expect(await modellWechseln(a.$, modellAus(WEITER)!, undefined, undefined, 'en', async auftrag => auftrag !== false)).toBe('vorAuftrag')
+  expect(a.schritte).toEqual([
+    { compact: { instructions: 'Implement stage 4; basis docs/plans/2026-11-03-x.md §3' } },
+    { command: 'model', args: 'sonnet' },
+    { command: 'effort', args: 'high' },
+  ])
+  // the whole switch, and one that stopped before /model
+  expect(await modellWechseln(wechselAttrappe({ mitEffort: true }).$, modellAus(WEITER)!)).toBe('ok')
+  expect(await modellWechseln(wechselAttrappe({ mitEffort: true, compactSkip: 'nothing to compact' }).$, modellAus(WEITER)!)).toBe('gestoppt')
+  expect(await modellWechseln(wechselAttrappe({ mitEffort: true }).$, modellAus(WEITER)!, undefined, undefined, 'en', async () => true)).toBe('gestoppt')
+})
+
 test('a skipped compaction stops the switch: nothing runs on the wrong model', async () => {
   const a = wechselAttrappe({ mitEffort: true, compactSkip: 'nothing to compact' })
   await modellWechseln(a.$, modellAus(WEITER)!)
@@ -498,11 +614,13 @@ test('the override file: the button switches only schwerlast', () => {
 
 // 2026-11-08: the line beside each prompt names model and effort, so Claude can tell "stays" from a switch.
 test('the prompt line names the running model and effort, or only the rule', () => {
-  const regel = 'A new task that needs planning (CLAUDE.md §1) and every turn that changes files start with the model choice (§3, for planning §2): pick by the criteria as if nothing ran, then compare — same model → **Model:** line and carry on; other model, either way → **Next:** (before planning with the line Phase: planning). The panel\'s order "… (now <model> <effort>)." has settled the choice for its phase. At a cut point end with **Compact now:** (§3a); a review recommendation or an open question does not block it.'
+  const regel = 'Model choice per CLAUDE.md §3 (choose, then compare), compact hint per §3a.'
   expect(kontextZeile({ modell: 'claude-opus-5-5', effort: 'high' })).toBe(`may-kit: running Opus high. ${regel}`)
   expect(kontextZeile({ modell: 'sonnet', effort: null })).toBe(`may-kit: running Sonnet. ${regel}`)
   expect(kontextZeile({ modell: 'haiku', effort: 'medium' })).toBe(`may-kit: running Haiku medium. ${regel}`)
   expect(kontextZeile(null)).toBe(`may-kit: ${regel}`)
+  // C12: the line is short, and its pointer names the sections that hold the rules
+  expect(kontextZeile({ modell: 'claude-opus-5-5', effort: 'high' })).toHaveLength(103)
 })
 
 test('/model and /effort update what the line names; other arguments change nothing', () => {
@@ -565,17 +683,34 @@ const GIT: Record<string, Antwort> = {
  * A `$` with store, clock, process and toast in memory. `fremd`: another session claims the key during
  * the pause; `wurf`: process.run rejects (a start failure or a timeout).
  */
-function updateAttrappe(abweichend: Record<string, Antwort> = {}, opts: { store?: Record<string, unknown>; fremd?: boolean; wurf?: boolean; root?: string } = {}) {
+// `versioniert`: the store answers versioned reads and conditional writes; `dazwischen`: another writer
+// comes between such a read and the write
+function updateAttrappe(abweichend: Record<string, Antwort> = {}, opts: { store?: Record<string, unknown>; fremd?: boolean; wurf?: boolean; root?: string; versioniert?: boolean; dazwischen?: boolean } = {}) {
   const antworten = { ...GIT, ...abweichend }
   const aufrufe: string[] = []
   const umgebung: unknown[] = []
   const toasts: string[] = []
   const speicher = new Map<string, unknown>(Object.entries(opts.store ?? {}))
   let letzterKey = ''
+  const versionen = new Map<string, number>()
+  const version = (k: string) => versionen.get(k) ?? 0
   const $ = {
     store: {
-      get: (k: string) => Promise.resolve(speicher.get(k)),
-      set: (k: string, v: unknown) => ((letzterKey = k), speicher.set(k, v), Promise.resolve()),
+      get: (k: string, o?: { isVersioned?: boolean }) => {
+        if (!opts.versioniert || !o?.isVersioned) return Promise.resolve(speicher.get(k))
+        const stand = { value: speicher.get(k), version: version(k) }
+        if (opts.dazwischen) versionen.set(k, version(k) + 1)
+        return Promise.resolve(stand)
+      },
+      set: (k: string, v: unknown, o?: { ifVersion?: number }) => {
+        if (o && o.ifVersion !== version(k)) return Promise.resolve({ isSet: false, version: version(k) })
+        letzterKey = k
+        speicher.set(k, v)
+        versionen.set(k, version(k) + 1)
+        return Promise.resolve({ isSet: true, version: version(k) })
+      },
+      keys: () => Promise.resolve([...speicher.keys()]),
+      delete: (k: string) => (speicher.delete(k), Promise.resolve()),
     },
     session: { id: () => Promise.resolve('s1') },
     clock: { sleep: () => (opts.fremd ? speicher.set(letzterKey, { von: 'andere' }) : undefined, Promise.resolve()) },
@@ -1092,6 +1227,56 @@ test('the protocol: the kind of hint, and at most the last entries', () => {
   expect((liste as Array<{ at: number }>)[0]?.at).toBe(5)
 })
 
+// R9: the protocol holds 500 entries and nothing older than 14 days
+test('the protocol drops entries older than 14 days and those without a time (R9)', () => {
+  const tag = 86_400_000
+  const jetzt = 100 * tag
+  const eintrag = (at: unknown) => ({ at, sitzung: 'abcd1234', art: 'compact', grund: 'ok', version: '0.20.0' })
+  const alt = [eintrag(jetzt - 15 * tag), eintrag(jetzt - 13 * tag), eintrag('x'), eintrag(undefined)]
+  const neu = protokollNeu(alt, eintrag(jetzt) as never)
+  expect(neu.map(e => e.at)).toEqual([jetzt - 13 * tag, jetzt])
+  expect(PROTOKOLL_MAX).toBe(500)
+  expect(PROTOKOLL_ALTER_MS).toBe(14 * tag)
+})
+
+// A16: a store as the engine's, with versions: a write that finds the key changed is refused and tried again
+function versionierterSpeicher(mehr: { immerBelegt?: boolean; ohneVersion?: boolean } = {}) {
+  const m = new Map<string, { value: unknown; version: number }>()
+  const $ = {
+    store: {
+      get: (k: string, o?: { isVersioned?: boolean }) => {
+        const e = m.get(k)
+        return Promise.resolve(o?.isVersioned && !mehr.ohneVersion ? { value: e?.value, version: e?.version ?? 0 } : mehr.ohneVersion && o?.isVersioned ? { value: e?.value } : e?.value)
+      },
+      set: (k: string, v: unknown, o?: { ifVersion?: number }) => {
+        const stand = m.get(k)?.version ?? 0
+        if (mehr.immerBelegt || (o?.ifVersion !== undefined && o.ifVersion !== stand)) return Promise.resolve({ isSet: false, version: stand })
+        m.set(k, { value: v, version: stand + 1 })
+        return Promise.resolve({ isSet: true, version: stand + 1 })
+      },
+    },
+  }
+  return { m, $: $ as unknown as Parameters<typeof speicherAendern>[0] }
+}
+
+test('speicherAendern (A16): two interleaved writers keep both entries; a busy key says "store busy"; no version, a plain write', async () => {
+  const mehr = (e: string) => (alt: unknown) => [...(Array.isArray(alt) ? alt : []), e]
+  const v = versionierterSpeicher()
+  const [a, b] = await Promise.all([speicherAendern(v.$, 'k', mehr('a')), speicherAendern(v.$, 'k', mehr('b'))])
+  expect([...(v.m.get('k')?.value as string[])].sort()).toEqual(['a', 'b'])
+  // the one that lost the race wrote last, with both
+  expect([a, b].some(x => x?.length === 2)).toBe(true)
+  // three tries that all find it changed
+  const belegt = versionierterSpeicher({ immerBelegt: true })
+  await expect(speicherAendern(belegt.$, 'k', mehr('a'))).rejects.toThrow('store busy')
+  // a read without a version: written plainly
+  const ohne = versionierterSpeicher({ ohneVersion: true })
+  expect(await speicherAendern(ohne.$, 'k', mehr('a'))).toEqual(['a'])
+  expect(ohne.m.get('k')?.value).toEqual(['a'])
+  // nothing to write
+  expect(await speicherAendern(v.$, 'k', () => null)).toBe(null)
+})
+
 test('the turn\'s own answer: without falling back to an earlier turn', () => {
   const vorher = [{ role: 'user', text: 'go' }, { role: 'assistant', text: COMPACT }, { role: 'user', text: 'and now?' }]
   expect(antwortDerRunde(vorher)).toBe(COMPACT)
@@ -1103,16 +1288,24 @@ test('the turn\'s own answer: without falling back to an earlier turn', () => {
 // session already stood.
 // 2026-12-05: Sonnet high → Opus xhigh for a planning leads back to the model from before the first
 // switch. "↺" then has nothing to restore, and the next switch down saves Opus xhigh, not Opus high.
+// A18 (2026-12-21): only a switch that lands on exactly the saved model (and effort) forgets it; one that lands on the
+// same model with another effort, or on another family (Opus for a saved Fable), leaves it for "↺".
 test('a switch back to the model from before forgets it; a further switch down keeps it', async () => {
   const opusHigh = { modell: 'claude-opus-5-5', effort: 'high' }
+  const opusXhigh = { modell: 'claude-opus-5-5', effort: 'xhigh' }
   const hoch = autoAttrappe({ vorher: opusHigh })
   await modellWechseln(hoch.$, modellAus(PLANUNG)!, undefined, { modell: 'sonnet', effort: 'high' })
   expect(hoch.schritte).toEqual([{ command: 'model', args: 'opus' }, { command: 'effort', args: 'xhigh' }, { submit: 'Plan the task (now Opus xhigh).' }])
-  expect(hoch.vorher()).toBe(null)
-  // up to Fable ranks as Opus: forgotten too
+  // saved was Opus high, it lands on Opus xhigh: "↺" still shows Opus high
+  expect(hoch.vorher()).toEqual(opusHigh)
+  // saved was exactly Opus xhigh: forgotten
+  const genau = autoAttrappe({ vorher: opusXhigh })
+  await modellWechseln(genau.$, modellAus(PLANUNG)!, undefined, { modell: 'sonnet', effort: 'high' })
+  expect(genau.vorher()).toBe(null)
+  // up to Opus does not forget a saved Fable
   const fable = autoAttrappe({ vorher: opusHigh })
   await modellWechseln(fable.$, { ...modellAus(PLANUNG)!, modell: 'fable' }, undefined, { modell: 'sonnet', effort: 'high' })
-  expect(fable.vorher()).toBe(null)
+  expect(fable.vorher()).toEqual(opusHigh)
   // Sonnet high → Sonnet medium: "back" still means Opus high
   const runter = autoAttrappe({ vorher: opusHigh })
   await modellWechseln(runter.$, { ...modellAus(WEITER)!, compactOffen: false, effort: 'medium' }, undefined, { modell: 'sonnet', effort: 'high' })
@@ -1125,13 +1318,26 @@ test('a switch back to the model from before forgets it; a further switch down k
 })
 
 // Review ff09c6b: a first switch up saved the weaker model, and auto mode went "back up" to it, i.e. down,
-// at every stage end that followed.
-test('a first switch up saves nothing: there is no way back down', async () => {
+// at every stage end that followed. A18 (review 2026-12-21) turns it around: the first switch saves the model before it
+// in every direction ("↺" shows it), and the only way up, the escalation, goes through `eskalationsZiel`, which never
+// leads to a model below Opus rank.
+const SONNET_HIGH = { modell: 'claude-sonnet-5-5', effort: 'high' }
+const ESKALATION = 'OPUS ESCALATION RECOMMENDED\n- Problem: the plan assumes a column that does not exist'
+test('a first switch up saves the model before it; an escalation from it goes to Opus xhigh (A18)', async () => {
   const a = autoAttrappe()
-  await modellWechseln(a.$, modellAus(PLANUNG)!, undefined, { modell: 'claude-sonnet-5-5', effort: 'high' })
+  await modellWechseln(a.$, modellAus(PLANUNG)!, undefined, SONNET_HIGH)
   expect(a.schritte.at(-1)).toEqual({ submit: 'Plan the task (now Opus xhigh).' })
-  expect(a.vorher()).toBe(null)
-  expect(a.geschrieben.filter(k => k === 'vorher')).toHaveLength(0)
+  expect(a.vorher()).toEqual(SONNET_HIGH)
+  expect(autoSchritte(lage(ESKALATION, { vorher: a.vorher() as typeof SONNET_HIGH, jetzt: SONNET_HIGH })).schritte[0]).toEqual({ art: 'zurueck', auf: OPUS_XHIGH })
+  // the escalation runs: /model opus, /effort xhigh, the order; "↺" still shows Sonnet high
+  const e = autoAttrappe({ vorher: SONNET_HIGH })
+  await autoAusfuehren(e.$, autoSchritte(lage(ESKALATION, { vorher: SONNET_HIGH, jetzt: SONNET_HIGH })))
+  expect(e.schritte).toEqual([
+    { command: 'model', args: 'opus' },
+    { command: 'effort', args: 'xhigh' },
+    { submit: 'Take over the escalation: check the problem and decide anew (now Opus xhigh).' },
+  ])
+  expect(e.vorher()).toEqual(SONNET_HIGH)
   expect(modellStufe('claude-opus-5-5')).toBeGreaterThan(modellStufe('sonnet'))
   expect(modellStufe('fable')).toBe(modellStufe('opus'))
   expect(modellStufe('sonnet')).toBeGreaterThan(modellStufe('claude-haiku-5-5'))
@@ -1147,6 +1353,54 @@ test('a switch whose /model fails leaves nothing saved to go back to', async () 
   const gut = autoAttrappe()
   await modellWechseln(gut.$, { ...modellAus(WEITER)!, compactOffen: false }, undefined, VORHER)
   expect(gut.geschrieben.filter(k => k === 'vorher')).toHaveLength(1)
+})
+
+test('eskalationsZiel (A4): a saved model from Opus rank exactly, else Opus xhigh, nobody above Opus rank', () => {
+  const m = (modell: string, effort: string | null) => ({ modell, effort })
+  expect(eskalationsZiel(null, m('sonnet', 'high'))).toEqual(OPUS_XHIGH)
+  expect(eskalationsZiel(null, m('claude-haiku-5-5', 'medium'))).toEqual(OPUS_XHIGH)
+  expect(eskalationsZiel(null, m('mystery-1', 'high'))).toEqual(OPUS_XHIGH)
+  expect(eskalationsZiel(null, m('claude-opus-5-5', 'high'))).toBe(null)
+  expect(eskalationsZiel(null, m('claude-fable-5-2', 'high'))).toBe(null)
+  expect(eskalationsZiel(null, null)).toBe(null)
+  expect(eskalationsZiel(m('claude-fable-5-2', 'xhigh'), m('sonnet', 'high'))).toEqual(m('claude-fable-5-2', 'xhigh'))
+  expect(eskalationsZiel(m('sonnet', 'high'), m('haiku', 'medium'))).toEqual(OPUS_XHIGH)
+  expect(eskalationsZiel(m('mystery', 'high'), m('sonnet', 'high'))).toEqual(OPUS_XHIGH)
+  expect(eskalationsZiel(m('opus', 'xhigh'), m('opus', 'xhigh'))).toBe(null)
+  expect(eskalationsZiel(m('opus', 'xhigh'), m('opus', 'high'))).toEqual(m('opus', 'xhigh'))
+})
+
+test('an escalation without a saved model (A4): from below Opus to Opus xhigh, on Opus rank nobody; a working subagent holds it', () => {
+  expect(autoSchritte(lage(ESKALATION, { jetzt: SONNET_HIGH })).schritte.map(s => s.art)).toEqual(['zurueck', 'eskalation'])
+  expect(autoSchritte(lage(ESKALATION, { jetzt: SONNET_HIGH })).schritte[0]).toEqual({ art: 'zurueck', auf: OPUS_XHIGH })
+  expect(autoSchritte(lage(ESKALATION, { jetzt: { modell: 'claude-opus-5-5', effort: 'high' } })).schritte).toEqual([])
+  expect(autoSchritte(lage(ESKALATION, { jetzt: { modell: 'claude-fable-5-2', effort: 'high' } })).schritte).toEqual([])
+  expect(autoSchritte(lage(ESKALATION, { jetzt: SONNET_HIGH, agentenLaufen: true }))).toEqual({ schritte: [], wartet: 'agenten' })
+  // nothing known at all: no step, as before
+  expect(autoSchritte(lage(ESKALATION, { jetzt: null })).schritte).toEqual([])
+})
+
+test('vorherBeimWechsel / vorherNachWechsel (A18): the first switch saves, a landing on the saved model forgets', () => {
+  const m = (modell: string, effort: string | null) => ({ modell, effort })
+  const opusXhigh = m('opus', 'xhigh')
+  // the first switch up saves what ran before; a second keeps the first
+  expect(vorherBeimWechsel(null, m('claude-sonnet-5-5', 'high'), opusXhigh)).toEqual(m('claude-sonnet-5-5', 'high'))
+  expect(vorherBeimWechsel(m('claude-sonnet-5-5', 'high'), opusXhigh, m('sonnet', 'medium'))).toBe(null)
+  // nothing known before, or the same model and effort: nothing to save
+  expect(vorherBeimWechsel(null, null, opusXhigh)).toBe(null)
+  expect(vorherBeimWechsel(null, m('claude-opus-5-5', 'xhigh'), opusXhigh)).toBe(null)
+  // landing on the saved model with its effort forgets it; elsewhere it stays
+  expect(vorherNachWechsel(m('claude-sonnet-5-5', 'high'), m('sonnet', 'high'))).toBe(null)
+  expect(vorherNachWechsel(m('claude-sonnet-5-5', 'high'), opusXhigh)).toEqual(m('claude-sonnet-5-5', 'high'))
+  // Fable stays saved over Sonnet and then Opus xhigh
+  const fable = m('claude-fable-5-2', 'xhigh')
+  expect(vorherNachWechsel(fable, m('sonnet', 'high'))).toEqual(fable)
+  expect(vorherNachWechsel(fable, opusXhigh)).toEqual(fable)
+  // an unknown name stays saved
+  expect(vorherNachWechsel(m('mystery-7', 'high'), opusXhigh)).toEqual(m('mystery-7', 'high'))
+  // a saved effort that is not known counts as the same
+  expect(vorherNachWechsel(m('claude-sonnet-5-5', null), m('sonnet', 'high'))).toBe(null)
+  expect(vorherNachWechsel(null, opusXhigh)).toBe(null)
 })
 
 // 2026-12-09: "Parallel: Yes" in the block runs the review in the background while the next stage goes on.
@@ -1474,4 +1728,264 @@ test('a refused /effort on Haiku keeps the switch and sends the order; on Sonnet
   const sonnet = autoAttrappe({ effortFehler: 'effort not supported' })
   await modellWechseln(sonnet.$, modellAus('**Next:** `/model` → Sonnet, Effort medium. Mechanical.')!, undefined, { modell: 'claude-opus-5-5', effort: 'xhigh' })
   expect(sonnet.schritte.some(s => typeof s === 'object' && s !== null && 'submit' in s)).toBe(false)
+})
+
+// ── Markerparser (Stufe 2 des Plans 2026-12-21-stufe-1-2): ein Marker zählt dort, wo der Stil ihn setzt ──
+
+const F = '```'
+const bl = (...zeilen: string[]) => zeilen.join('\n')
+
+test('gliedern: frei, Zaunkopf, Zaunzeilen, Zitat; ~~~ und längere Zäune; ein offener Zaun läuft bis zum Ende', () => {
+  const z = gliedern(bl('frei', '> zitat', F + 'bash', '', 'kopf', 'innen', F, '~~~~', 'a', '~~~', 'b', '~~~~', 'danach', F, 'offen'))
+  expect(z.map(l => l.art)).toEqual(['frei', 'zitat', 'zaun', 'innen', 'kopf', 'innen', 'zaun', 'zaun', 'kopf', 'innen', 'innen', 'zaun', 'frei', 'zaun', 'kopf'])
+  expect(z[4]).toEqual({ t: 'kopf', art: 'kopf', block: 1 })
+  // ein Zitat mit bis zu drei Leerzeichen davor, vier Leerzeichen sind Code im Einzug und kein Zitat
+  expect(gliedern('   > a')[0]!.art).toBe('zitat')
+  expect(gliedern('    > a')[0]!.art).toBe('frei')
+})
+
+test('Wechselhinweis: zählt frei am Zeilenanfang mit Modell, nicht in Zaun, Zitat, Prosa oder als Listenpunkt', () => {
+  const hinweis = '**Next:** `/model` → Sonnet, Effort high. Grund.'
+  expect(modellAus(hinweis)?.modell).toBe('sonnet')
+  expect(modellAus(bl(F, hinweis, F))).toBeNull()
+  expect(modellAus(bl('> ' + hinweis))).toBeNull()
+  expect(modellAus('Der Stil nennt ' + hinweis)).toBeNull()
+  expect(modellAus('- ' + hinweis)).toBeNull()
+  // ohne Modell auf derselben Zeile ist es kein Wechsel
+  expect(modellAus(bl('**Next:** zuerst `/compact`.', 'danach `/model` → Sonnet'))).toBeNull()
+  // ein Beispiel im Fließtext davor verdeckt den echten Hinweis nicht mehr
+  expect(modellAus(bl('Siehe die Zeile **Next:** `/model` → Haiku, Effort low im Stil.', '', hinweis))?.modell).toBe('sonnet')
+})
+
+test('Wechselhinweis: bei mehreren gewinnt der letzte', () => {
+  const w = modellAus(bl('**Next:** `/model` → Haiku, Effort low. a', '', '**Next:** `/model` → Opus, Effort xhigh. b'))
+  expect(w?.modell).toBe('opus')
+  expect(w?.effort).toBe('xhigh')
+})
+
+test('Plan und Planung zählen nur in den freien Zeilen des Hinweises, Plan nur mit Pfad in derselben Zeile', () => {
+  const kopf = '**Next:** `/model` → Opus, Effort xhigh. Offen.'
+  expect(modellAus(bl(kopf, 'Plan: docs/plans/a.md · then Opus review'))?.plan).toBe('docs/plans/a.md')
+  expect(modellAus(bl(kopf, 'Plan:', 'docs/plans/a.md'))?.plan).toBeNull()
+  expect(modellAus(bl(kopf, 'Phase: planning'))?.planung).toBe(true)
+  // eine Planungszeile nach einer Leerzeile oder im Zaun gehört nicht zum Hinweis
+  expect(modellAus(bl(kopf, '', 'Phase: planning'))?.planung).toBe(false)
+  expect(modellAus(bl(kopf, F, 'Plan: docs/plans/b.md', 'Phase: planning', F))).toMatchObject({ plan: null, planung: false })
+  // ein früheres "Plan:" in Prosa vor dem Hinweis zählt nicht
+  expect(modellAus(bl('Plan: docs/plans/alt.md', '', kopf))?.plan).toBeNull()
+  expect(modellAus(bl(kopf, 'Phase: planning done'))?.planung).toBe(false)
+})
+
+test('Effort: mit Doppelpunkt gelesen, ersatzweise die Stufe hinter dem Modell, max und fehlend fallen still auf high', () => {
+  expect(modellAus('**Next:** `/model` → Sonnet, Effort: medium. x')?.effort).toBe('medium')
+  expect(modellAus('**Next:** `/model` → Sonnet high. x')?.effort).toBe('high')
+  expect(modellAus('**Next:** `/model` → Haiku low. x')?.effort).toBe('low')
+  // das Wort Effort hat Vorrang vor der Stufe hinter dem Modell
+  expect(modellAus('**Next:** `/model` → Sonnet medium, Effort xhigh. x')?.effort).toBe('xhigh')
+  expect(modellAus('**Next:** `/model` → Opus, Effort max. x')?.effort).toBe('high')
+  expect(modellAus('**Next:** `/model` → Opus. x')?.effort).toBe('high')
+})
+
+test('Compact-Befehl: Zaunkopf hinter dem Hinweis; eine /compact-Zeile in Prosa davor oder ein Beispiel-Zaun nach einem Wort davor zählt nicht', () => {
+  const cmd = '/compact Weiter mit Stufe 3; Basis plan.md'
+  const hinweis = bl('**Compact now:** Stufe 2 fertig.', '', F, cmd, F)
+  expect(compactAus(hinweis)).toBe(cmd)
+  // in Prosa vor dem Hinweis genannt, dahinter der echte Befehl
+  expect(compactAus(bl('Der Befehl lautet', '/compact Beispiel nur', '', hinweis))).toBe(cmd)
+  // ohne Hinweis kein Befehl
+  expect(compactAus(bl(F, cmd, F))).toBeNull()
+  // der Hinweis im Zaun oder im Zitat ist ein Beispiel
+  expect(compactAus(bl(F, '**Compact now:** x', cmd, F))).toBeNull()
+  expect(compactAus(bl('> **Compact now:** x', F, cmd, F))).toBeNull()
+  // eine freie Zeile gilt ersatzweise, der Zaunkopf geht vor
+  expect(compactAus(bl('**Compact now:** x', cmd))).toBe(cmd)
+  expect(compactAus(bl('**Compact now:** x', '/compact frei', F, cmd, F))).toBe(cmd)
+  // Wechselhinweis nach dem Compact-Hinweis, der Befehl steht hinter dem ersten
+  expect(compactAus(bl('**Compact now:** x', F, cmd, F, '', '**Next:** `/model` → Sonnet, Effort high. y'))).toBe(cmd)
+})
+
+test('Eskalation: der Marker allein auf der Zeile, frei oder als Zaunkopf; sonst ein Beispiel', () => {
+  expect(eskaliert(bl('OPUS ESCALATION RECOMMENDED', '- Problem: x'))).toBe(true)
+  expect(eskaliert(bl(F, 'OPUS ESCALATION RECOMMENDED', '- Problem: x', F))).toBe(true)
+  expect(eskaliert(bl(F, 'beispiel', 'OPUS ESCALATION RECOMMENDED', F))).toBe(false)
+  expect(eskaliert('Schreib OPUS ESCALATION RECOMMENDED, wenn der Plan nicht reicht.')).toBe(false)
+  expect(eskaliert('**OPUS ESCALATION RECOMMENDED**')).toBe(false)
+  expect(eskaliert('> OPUS ESCALATION RECOMMENDED')).toBe(false)
+})
+
+test('Review-Block: Felder nur im Block, fette Feldnamen, große SHAs klein, bei mehreren der letzte', () => {
+  const block = (commits: string) => bl('REVIEW RECOMMENDATION', '- Opus review recommended: Yes', '- Model / Effort: Opus / high', '- Parallel: No', '- Commits: ' + commits)
+  expect(reviewInfo(bl(F, block('abc1234 DEF5678'), F))?.shas).toEqual(['abc1234', 'def5678'])
+  // fette Feldnamen
+  expect(reviewInfo(bl('REVIEW RECOMMENDATION', '- **Opus review recommended:** Yes', '- **Commits:** abc1234'))?.shas).toEqual(['abc1234'])
+  // eine Commits-Zeile in Prosa vor dem Block oder im Compact-Befehl danach ist keine
+  expect(reviewInfo(bl('Commits: 1111111 stehen unten.', '', block('abc1234')))?.shas).toEqual(['abc1234'])
+  // ohne Commits-Zeile im Block liest der Parser keine aus dem Compact-Befehl danach (der alte nahm die erste Zeile der ganzen Antwort)
+  expect(reviewInfo(bl('REVIEW RECOMMENDATION', '- Opus review recommended: Yes', '', '/compact Commits: 2222222'))).toBeNull()
+  expect(reviewInfo(bl(block('abc1234'), '', '/compact Commits: 2222222'))?.shas).toEqual(['abc1234'])
+  // eine Migrationsnummer in einer Prosa-Zeile "Commits:" vor dem Block ist kein SHA
+  expect(reviewInfo(bl('Commits: Migration 20261210132000 steht aus.', '', block('abc1234')))?.shas).toEqual(['abc1234'])
+  // Windows-Zeilenenden ändern nichts
+  expect(reviewInfo(bl(F, block('abc1234'), F).replace(/\n/g, '\r\n'))?.shas).toEqual(['abc1234'])
+  // das Beispiel im Zaun mitten im Text zählt nicht, wenn der Marker nicht am Kopf steht
+  expect(reviewInfo(bl(F, 'siehe unten', block('abc1234'), F))).toBeNull()
+  // der letzte Block gewinnt
+  expect(reviewInfo(bl(block('aaaaaaa'), '', 'Danach neu:', '', block('bbbbbbb')))?.shas).toEqual(['bbbbbbb'])
+  // ein Zitat ist ein Beispiel
+  expect(reviewInfo(bl('> REVIEW RECOMMENDATION', '> - Opus review recommended: Yes', '> - Commits: abc1234'))).toBeNull()
+  // frei zählen die Felder bis zur ersten Leerzeile; Parallel hinter der Leerzeile gehört nicht dazu
+  expect(reviewInfo(bl(block('abc1234'), '', 'Parallel: Yes'))?.parallel).toBe(false)
+  expect(reviewInfo(bl('REVIEW RECOMMENDATION', '- Opus review recommended: Yes', '- Parallel: Yes', '- Commits: abc1234'))?.parallel).toBe(true)
+})
+
+test('gliedern: eine Zeile mit Backticks im Info-Text ist Inline-Code und kein Zaun (sie verschluckt den Rest nicht)', () => {
+  const text = bl(F + 'bash' + F + ' ist Inline-Code am Zeilenanfang.', '', '**Compact now:** fertig.', '', F, '/compact Weiter', F)
+  expect(gliedern(text)[0]!.art).toBe('frei')
+  expect(compactAus(text)).toBe('/compact Weiter')
+  expect(hinweisArt(text)).toBe('compact')
+  expect(gliedern(F + 'bash')[0]!.art).toBe('zaun')
+})
+
+test('Ergebnistabelle: der Kopf frei am Zeilenanfang; im Fließtext, im Zaun oder im Zitat nicht', () => {
+  expect(meldetReview(bl('7 Befunde', '| Finding | Result |', '|---|---|'))).toBe(true)
+  expect(meldetReview(bl('| Befund | Ergebnis |', '|---|---|'))).toBe(true)
+  expect(meldetReview('Die Tabelle | Finding | Result | steht unten.')).toBe(false)
+  expect(meldetReview(bl(F, '| Finding | Result |', F))).toBe(false)
+  expect(meldetReview('> | Finding | Result |')).toBe(false)
+})
+
+test('hinweisArt: Reihenfolge Eskalation, Wechsel, Review, Compact; ein Beispiel im Zaun trägt keinen Hinweis', () => {
+  expect(hinweisArt(bl('OPUS ESCALATION RECOMMENDED', '', '**Next:** `/model` → Opus, Effort xhigh. x'))).toBe('eskalation')
+  expect(hinweisArt('**Next:** `/model` → Opus, Effort xhigh. x')).toBe('next')
+  expect(hinweisArt(bl('REVIEW RECOMMENDATION', '- Opus review recommended: Yes', '- Commits: abc1234'))).toBe('review')
+  // Review ohne Commits zählt weiter als Review, mit "No" nicht
+  expect(hinweisArt(bl('REVIEW RECOMMENDATION', '- Opus review recommended: Yes'))).toBe('review')
+  expect(hinweisArt(bl('REVIEW RECOMMENDATION', '- Opus review recommended: No'))).toBeNull()
+  expect(hinweisArt('**Compact now:** fertig.')).toBe('compact')
+  expect(hinweisArt('Das Muster heißt **Compact now:** und kommt ans Ende.')).toBeNull()
+  expect(hinweisArt(bl(F, '**Compact now:** x', F))).toBeNull()
+})
+
+test('traegtHinweis: Wechselhinweis (mit oder ohne Modell), Compact-Hinweis, Review-Block und Ergebnistabelle, nur wo sie zählen', () => {
+  expect(traegtHinweis('**Next:** zuerst `/compact`.')).toBe(true)
+  expect(traegtHinweis('**Compact now:** x')).toBe(true)
+  expect(traegtHinweis(bl('REVIEW RECOMMENDATION', '- Opus review recommended: Yes'))).toBe(true)
+  expect(traegtHinweis(bl('| Finding | Result |', '|---|---|'))).toBe(true)
+  expect(traegtHinweis('Der Hinweis **Next:** steht im Stil.')).toBe(false)
+  expect(traegtHinweis(bl(F, '**Next:** x', F))).toBe(false)
+  expect(traegtHinweis('Fertig.')).toBe(false)
+})
+
+test('rolleVonPerson (C7): nur Tippen der Person setzt eine Team-Rolle, nicht eine unklare oder fehlende Herkunft', () => {
+  for (const kind of ['composer', 'bridge', 'slack-ping', 'sdk']) expect(rolleVonPerson({ origin: { kind } })).toBe(true)
+  for (const kind of ['unclassified', 'plugin', 'peer', 'task-notification']) expect(rolleVonPerson({ origin: { kind } })).toBe(false)
+  expect(rolleVonPerson({})).toBe(false)
+  expect(rolleVonPerson({ isMeta: true, origin: { kind: 'composer' } })).toBe(false)
+  // the looser reading stays for everything else
+  expect(vonPerson({ origin: { kind: 'unclassified' } })).toBe(true)
+})
+
+test('Hover-Texte höchstens 200 Zeichen (C11)', () => {
+  for (const sprache of ['de', 'en'] as const) {
+    const t = TEXTE[sprache]
+    const zu = (name: string, wert: unknown) => {
+      const text = typeof wert === 'function' ? (wert as (...a: unknown[]) => unknown)('Opus high', true, 'docs/plans/2026-12-21-x.md', false, 3) : wert
+      if (typeof text === 'string') expect(text.length, `${sprache} ${name}`).toBeLessThanOrEqual(200)
+    }
+    for (const [k, v] of Object.entries(t.tipp)) zu(`tipp.${k}`, v)
+    for (const [k, v] of Object.entries(t)) if (k.startsWith('tipp') && k !== 'tipp') zu(k, v)
+    zu('zweiController', t.zweiController)
+    zu('tipp.zurueck(null)', t.tipp.zurueck(null))
+    zu('tipp.modellMit', t.tipp.modellMit('Sonnet high', true, 'docs/plans/2026-12-21-restbefunde-team.md', false))
+  }
+})
+
+test('beschaeftigtGilt and updateAufschub: a mark holds until its time, the pause goes first (A2)', async () => {
+  expect(beschaeftigtGilt({ bis: JETZT + 1 }, JETZT)).toBe(true)
+  expect(beschaeftigtGilt({ bis: JETZT }, JETZT)).toBe(false)
+  expect(beschaeftigtGilt({ bis: 'morgen' }, JETZT)).toBe(false)
+  expect(beschaeftigtGilt(undefined, JETZT)).toBe(false)
+  expect(beschaeftigtGilt(null, JETZT)).toBe(false)
+  expect(updateAufschub({ pause: true, fremdBeschaeftigt: 2 })).toBe('pause')
+  expect(updateAufschub({ pause: false, fremdBeschaeftigt: 1 })).toBe('beschaeftigt')
+  expect(updateAufschub({ pause: false, fremdBeschaeftigt: 0 })).toBe(null)
+  // this chat's own held or waiting orders, or a step of its own: the reload after the pull would lose them
+  expect(updateAufschub({ pause: false, fremdBeschaeftigt: 0, eigen: true })).toBe('beschaeftigt')
+  expect(updateAufschub({ pause: true, fremdBeschaeftigt: 0, eigen: true })).toBe('pause')
+  expect(updateAufschub({ pause: false, fremdBeschaeftigt: 0, eigen: false })).toBe(null)
+})
+
+test('the daily update waits during a pause and is asked again half an hour later (A2)', async () => {
+  const a = updateAttrappe({}, { store: { pause: { an: true, seit: 1, art: 'netz' } } })
+  expect(await aktualisieren(a.$, 'C:/kit', 'en', JETZT, 0)).toBe('aufschub-pause')
+  expect(a.aufrufe.some(z => z.startsWith('git merge'))).toBe(false)
+  expect(a.toasts).toEqual([])
+  const geprueft = a.speicher.get('updateGeprueft') as { at: number }
+  expect(geprueft.at).toBe(JETZT - UPDATE_ABSTAND_MS + 30 * 60_000)
+  expect(updateFaellig(geprueft, JETZT + 29 * 60_000)).toBe(false)
+  expect(updateFaellig(geprueft, JETZT + 30 * 60_000)).toBe(true)
+})
+
+test('another chat at work holds the update back; a mark that ran out and the own one do not (A2)', async () => {
+  const fremd = updateAttrappe({}, { store: { 'beschaeftigt:s2': { bis: JETZT + 60_000 } } })
+  expect(await aktualisieren(fremd.$, 'C:/kit', 'en', JETZT, 0)).toBe('aufschub-beschaeftigt')
+  expect(fremd.aufrufe.some(z => z.startsWith('git merge'))).toBe(false)
+
+  const alt = updateAttrappe({}, { store: { 'beschaeftigt:s2': { bis: JETZT - 1 } } })
+  expect(await aktualisieren(alt.$, 'C:/kit', 'en', JETZT, 0)).toBe('aktualisiert')
+  expect(alt.speicher.has('beschaeftigt:s2')).toBe(false)
+
+  const eigen = updateAttrappe({}, { store: { 'beschaeftigt:s1': { bis: JETZT + 60_000 } } })
+  expect(await aktualisieren(eigen.$, 'C:/kit', 'en', JETZT, 0)).toBe('aktualisiert')
+})
+
+test('the installer runs only from a clean main: another branch silently, local changes with a toast (A3)', async () => {
+  const zweig = updateAttrappe({ 'git rev-parse --abbrev-ref': { exitCode: 0, stdout: 'dev\n' } })
+  expect(await installerPruefen(zweig.$, 'C:/kit', 'en', JETZT, 0)).toBe('installer-branch')
+  expect(zweig.aufrufe.some(z => z.startsWith('powershell'))).toBe(false)
+  expect(zweig.toasts).toEqual([])
+
+  const geaendert = updateAttrappe({ 'git status': { exitCode: 0, stdout: ' M install.ps1\n' } })
+  expect(await installerPruefen(geaendert.$, 'C:/kit', 'en', JETZT, 0)).toBe('installer-aenderungen')
+  expect(geaendert.aufrufe.some(z => z.startsWith('powershell'))).toBe(false)
+  expect(geaendert.aufrufe).toContain('git status --porcelain --untracked-files=no -- install.ps1 set-user-settings.cjs tools/chrome-eintrag.cjs tools/chrome-geteilt.mjs')
+  expect(geaendert.toasts).toEqual(['may-kit installer not run: local changes to install.ps1 or the files it runs'])
+  // claimed as not done: tried again a day later, not at every start
+  expect(geaendert.speicher.get('installiert')).toMatchObject({ ok: false, at: JETZT })
+
+  const unlesbar = updateAttrappe({ 'git status': { exitCode: 128 } })
+  expect(await installerPruefen(unlesbar.$, 'C:/kit', 'en', JETZT, 0)).toBe('unlesbar')
+  expect(unlesbar.speicher.has('installiert')).toBe(false)
+})
+
+test('installerFaellig and installerEntscheidung (A3)', async () => {
+  expect(installerFaellig(undefined, 'a', JETZT)).toBe(true)
+  expect(installerFaellig({ stand: 'b', ok: true, at: JETZT }, 'a', JETZT)).toBe(true)
+  expect(installerFaellig({ stand: 'a', ok: true, at: 0 }, 'a', JETZT)).toBe(false)
+  expect(installerFaellig({ stand: 'a', ok: false, at: JETZT - 60_000 }, 'a', JETZT)).toBe(false)
+  expect(installerFaellig({ stand: 'a', ok: false, at: JETZT - UPDATE_ABSTAND_MS }, 'a', JETZT)).toBe(true)
+  const lage = { windows: true, branch: 'main', sauber: true }
+  expect(installerEntscheidung(lage)).toBe('ausfuehren')
+  expect(installerEntscheidung({ ...lage, windows: false, branch: 'dev' })).toBe('selbst')
+  expect(installerEntscheidung({ ...lage, branch: 'dev', sauber: false })).toEqual({ grund: 'branch' })
+  expect(installerEntscheidung({ ...lage, sauber: false })).toEqual({ grund: 'aenderungen' })
+})
+
+test('with versions the claim holds only if nobody wrote between read and write (A15)', async () => {
+  const allein = updateAttrappe({}, { versioniert: true })
+  expect(await aktualisieren(allein.$, 'C:/kit', 'en', JETZT, 0)).toBe('aktualisiert')
+  const zweite = updateAttrappe({}, { versioniert: true, dazwischen: true })
+  expect(await aktualisieren(zweite.$, 'C:/kit', 'en', JETZT, 0)).toBe('andere-session')
+  expect(zweite.aufrufe).toEqual([])
+  const installiert = updateAttrappe({}, { versioniert: true })
+  expect(await installerPruefen(installiert.$, 'C:/kit', 'en', JETZT, 0)).toBe('installiert')
+  const installiertDort = updateAttrappe({}, { versioniert: true, dazwischen: true })
+  expect(await installerPruefen(installiertDort.$, 'C:/kit', 'en', JETZT, 0)).toBe('andere-session')
+  expect(installiertDort.aufrufe.some(z => z.startsWith('powershell'))).toBe(false)
+})
+
+test('the review block may name Fable (R1)', async () => {
+  const antwort = 'REVIEW RECOMMENDATION\n- Opus review recommended: Yes\n- Model / Effort: Fable / high\n- Commits: 1a2b3c4'
+  expect(reviewInfo(antwort)).toMatchObject({ modell: 'Fable', effort: 'high' })
+  expect(reviewAus(antwort)).toContain('Fable')
 })

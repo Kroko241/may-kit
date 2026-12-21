@@ -12,20 +12,24 @@
  * it would start (exit 1 if there is none).
  *
  * The MCP traffic runs through a small proxy (chrome-geteilt-kern.mjs): it closes the tabs this session
- * opened when the session ends, and lets only one session at a time measure (trace, screencast, lighthouse,
- * resize). Everything else passes through unchanged. CHROME_GETEILT_PROXY=aus starts chrome-devtools-mcp
+ * opened when the session ends, lets only one session at a time measure (trace, screencast, lighthouse) and
+ * refuses a pageId this session did not open; resize_page is refused (use emulate with viewport). Everything
+ * else passes through unchanged. CHROME_GETEILT_PROXY=aus starts chrome-devtools-mcp
  * without it (the way before the proxy existed).
  *
  * Env: CHROME_GETEILT_PORT (9333), CHROME_GETEILT_PROFIL, CHROME_GETEILT_EXE, CHROME_GETEILT_PROXY=aus,
  * CHROME_GETEILT_ZUSTAND (state folder, default ~/.claude/tools). Only for tests and diagnosis:
- * CHROME_GETEILT_MCP_BIN (another MCP server file), CHROME_GETEILT_LOG (file: why a session ended).
- * Rules for sessions: CLAUDE.md §7. Don't use this Chrome for private browsing: every program on the
- * machine can drive it over the port.
+ * CHROME_GETEILT_MCP_BIN (another MCP server file), CHROME_GETEILT_LOG (file: why a session ended),
+ * CHROME_GETEILT_NEU_WARTE_MS (how long new_page waits for another new_page, default 10000).
+ * Rules for sessions: the MCP server's instructions the proxy adds (tools/chrome-geteilt-kern.mjs). Don't use this
+ * Chrome for private browsing: every model in every session reaches the logins of its profile, and every program
+ * on the machine can drive it over the port.
  *
  * Write to stderr only: stdout belongs to the MCP protocol.
  */
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 
@@ -34,7 +38,9 @@ const PORT = Number(process.env.CHROME_GETEILT_PORT || 9333);
 const PROFIL =
   process.env.CHROME_GETEILT_PROFIL || path.join(os.homedir(), ".cache", "chrome-devtools-mcp", "chrome-profile");
 const BROWSER_URL = `http://127.0.0.1:${PORT}`;
-const ZUSTAND = process.env.CHROME_GETEILT_ZUSTAND || path.join(os.homedir(), ".claude", "tools");
+// CLAUDE_CONFIG_DIR replaces ~/.claude (like install.ps1 does).
+const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+const ZUSTAND = process.env.CHROME_GETEILT_ZUSTAND || path.join(CLAUDE_DIR, "tools");
 
 /** Where Google Chrome usually is, per platform; CHROME_GETEILT_EXE wins. */
 function findeChrome() {
@@ -65,7 +71,7 @@ if (process.argv.includes("--chrome-pfad")) {
 const MCP_BIN =
   process.env.CHROME_GETEILT_MCP_BIN ||
   path.join(
-    os.homedir(), ".claude", "tools", "chrome-devtools-mcp",
+    CLAUDE_DIR, "tools", "chrome-devtools-mcp",
     "node_modules", "chrome-devtools-mcp", "build", "src", "bin", "chrome-devtools-mcp.js",
   );
 if (!existsSync(MCP_BIN)) {
@@ -138,7 +144,9 @@ if (process.env.CHROME_GETEILT_PROXY !== "aus") {
   try {
     kern = await import("./chrome-geteilt-kern.mjs");
   } catch (e) {
-    console.error(`chrome-geteilt: proxy not loaded (${e.message}), starting without it.`);
+    console.error(
+      `chrome-geteilt: WARNING - proxy not loaded (${e.message}). Starting without it: NO tab protection (this session can operate and close the tabs of others), no measurement lock, no tabs closed at the end, no rules for sessions. Repair may-kit (tools/chrome-geteilt-kern.mjs) and restart the session.`,
+    );
   }
 }
 
@@ -155,16 +163,32 @@ if (!kern) {
         }
       }
     : () => {};
-  const kind = spawn(process.execPath, [MCP_BIN, "--browserUrl", BROWSER_URL], { stdio: ["pipe", "pipe", "inherit"] });
+  // pageIdRouting is what the tab protection of the proxy rests on (every page tool names its page): asked for by
+  // name, not left to the package's default.
+  const kind = spawn(process.execPath, [MCP_BIN, "--browserUrl", BROWSER_URL, "--pageIdRouting"], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
   kind.on("error", (e) => {
     console.error(`chrome-geteilt: cannot start the MCP server: ${e.message}`);
     process.exit(1);
   });
   protokoll(`start port=${PORT}`);
-  kern.starteProxy({ kind, ein: process.stdin, aus: process.stdout, port: PORT, ordner: ZUSTAND, protokoll });
+  // Names the register file of this session (<pid>-<kennung>.json): a reused pid cannot be mistaken for a living session.
+  const kennung = randomBytes(4).toString("hex");
+  kern.starteProxy({
+    kind,
+    ein: process.stdin,
+    aus: process.stdout,
+    port: PORT,
+    ordner: ZUSTAND,
+    protokoll,
+    kennung,
+    profil: PROFIL,
+    neuWarteMs: Number(process.env.CHROME_GETEILT_NEU_WARTE_MS) || undefined,
+  });
   // Tabs of sessions that died without cleaning up (killed, crashed). In the background: a slow Chrome must
   // not delay the start of the MCP server.
-  kern.aufraeumen(ZUSTAND, PORT).then(
+  kern.aufraeumen(ZUSTAND, PORT, process.pid, kennung).then(
     (pids) => pids.length && protokoll(`aufgeraeumt: ${pids.join(",")}`),
     (e) => console.error(`chrome-geteilt: cleanup failed: ${e.message}`),
   );
