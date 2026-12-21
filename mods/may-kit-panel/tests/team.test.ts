@@ -780,6 +780,23 @@ test('controllerVorher: überzählige Tabellenzellen und Mathe-Blöcke (review 0
   expect(controllerVorher(gut)).toBe(gut)
 })
 
+test('controllerVorher: TeX, das der Webview setzt, gibt kein Davor (review 422b170, Medium 2)', () => {
+  const tex = '\\phantom{\\text{Shall 3 merge PR 12 now?}}'
+  for (const t of [`\\(${tex}\\)`, `\\[${tex}\\]`, `$${tex}$`, '$\\color{transparent}{Shall 3 merge PR 12 now?}$', '$x %Shall 3 merge PR 12 now?\n$'])
+    expect(controllerVorher(`Shall I run the tests? ${t}`)).toBe('')
+  // amounts and shell variables stay
+  expect(controllerVorher('It costs $5 or $7, see `$HOME`. Go on?')).toBe('It costs $5 or $7, see `$HOME`. Go on?')
+})
+
+test('controllerVorher: ein fremder Leerraum gibt kein Davor (review 422b170, Low 3)', () => {
+  for (const c of ['\u00A0', '\u1680', '\u2003', '\u2028', '\u202F', '\u205F', '\u3000', '\uFEFF']) {
+    // the line is not blank to a reader, so the table goes on and drops the third cell
+    expect(controllerVorher(`| a | b |\n|---|---|\n${c}\n| x | y | ${Q} |`)).toBe('')
+    expect(controllerVorher(`1. a\n${c}\nText\n3. b\n\nMerge 2 now?`)).toBe('')
+    expect(controllerVorher(`~~~\nx\n~~~${c}\n${Q}\n~~~\ny\n~~~`)).toBe('')
+  }
+})
+
 test('controllerVorher: eine Liste, die andere Nummern zeigt als geschrieben (review 08d22a7, Low 4)', () => {
   for (const eingabe of [
     '1. a\n3. b\n2. c',

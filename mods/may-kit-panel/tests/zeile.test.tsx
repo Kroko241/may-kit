@@ -771,6 +771,38 @@ for (const [fall, antwort, geht] of [
     expect(b.vomPlugin.filter(t => t === FORTSETZEN)).toEqual(geht ? [FORTSETZEN] : [])
   })
 
+// Review 422b170, Low 4: the report's turn ended and auto mode's chain starts on its answer: no order to carry on beside it.
+for (const [fall, imEnde] of [['right after its end', false], ['while its end is handled', true]] as const)
+  test(`pause: a report's turn whose answer starts a chain gets no order to carry on beside it, ${fall} (review 422b170, Low 4)`, async ($, on) => {
+    const b = autoBuehne($, on, true)
+    await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+    await b.person('go')
+    await b.beginn('t1')
+    b.pauseSetzen(true)
+    await b.pollen()
+    b.antwortSetzen('State secured.')
+    await b.ende('t1')
+    b.pauseSetzen(false)
+    for (let i = 0; i < 300 && !b.toasts.join().includes('Pause over: this chat carries on'); i++) {
+      await b.uhr.advance(10)
+      await b.uhr.settle()
+    }
+    await $.prompt.submit({ text: 'Background task finished', wait: false, isMeta: true, origin: { kind: 'task-notification' } } as never)
+    await b.beginn('t2', 'Background task finished')
+    b.antwortSetzen(AUTO_ANTWORT)
+    if (imEnde)
+      b.beiAgentenSetzen(async () => {
+        b.beiAgentenSetzen(null)
+        await b.uhr.advance(60)
+      })
+    await b.ende('t2')
+    await b.uhr.advance(60)
+    await b.uhr.settle()
+    await b.warten()
+    await b.warten()
+    expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG, ORDER])
+  })
+
 // 2026-12-05, pause: one order into the running turn, once; after the pause the chat carries on.
 test('pause: a running turn gets one order to stop, and one to carry on once the pause is lifted', async ($, on) => {
   const b = autoBuehne($, on, false)
@@ -3004,6 +3036,46 @@ test('controller: in a new conversation an order before the closing text of the 
   await b.ende('t1')
   await b.warten()
   expect(b.speicher.get('befehl:w1')).toMatchObject({ text: 'Start part one.' })
+})
+
+test('controller: in a new conversation a message typed into the first turn does not swallow the order before it (review 422b170, Medium 1)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['1', '2'])
+  const liste: ReturnType<typeof zeile>[] = []
+  const block = (ziel: string, text: string) => [`WORKER ORDER → ${ziel} · Sonnet high`, '```', text, '```'].join('\n')
+  b.zeilenSetzen(liste)
+  await alsController(b, $)
+  await b.person('Tell 1 to start.')
+  await b.beginn('t1')
+  liste.push(zeile('user', 'Tell 1 to start.', 'u1'), zeile('assistant', block('1', 'Start part one.'), 'a1'), zeile('user', 'And be quick.', 'u2'), zeile('assistant', 'Sent.', 'a2'))
+  b.antwortSetzen('Sent.')
+  // a queued prompt's turn writes on right after this turn's end was read: its order is not this turn's
+  b.beiNachrichtenSetzen(a => {
+    if (a.last !== 1) return
+    b.beiNachrichtenSetzen(null)
+    liste.push(zeile('user', 'Now 2.', 'u3'), zeile('assistant', block('2', 'Next turn.'), 'a3'))
+  })
+  await b.ende('t1')
+  await b.warten()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ text: 'Start part one.' })
+  expect(b.speicher.has('befehl:w2')).toBe(false)
+})
+
+test('controller: a conversation resumed from an empty chat does not send its old orders again (review 422b170, Medium 1)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['1'])
+  b.zeilenSetzen([])
+  await alsController(b, $)
+  await $.prompt.submit({ text: '', wait: false, origin: { kind: 'composer' }, command: { name: 'resume', args: '' } } as never)
+  b.zeilenSetzen([zeile('user', 'Tell 1 to start.', 'u1'), zeile('assistant', ['WORKER ORDER → 1 · Sonnet high', '```', 'Start part one.', '```'].join('\n'), 'a1'), zeile('user', 'Status?', 'u2'), zeile('assistant', 'All quiet.', 'a2')])
+  await b.person('Status?')
+  await b.beginn('t1')
+  b.antwortSetzen('All quiet.')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.speicher.has('befehl:w1')).toBe(false)
 })
 
 test('controller: when the marked message is gone (compaction, rewind), only this turn\'s closing text counts (Befund 6)', async ($, on) => {

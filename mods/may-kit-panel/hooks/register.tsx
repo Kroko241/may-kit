@@ -1729,6 +1729,8 @@ async function weiterMachen($: Dollar, p: Pausiert, antwort?: string) {
   // another source's (a report) it is decided anew on what that turn answers, not lost (review 8ef967c, L1)
   const seit = { person: personBei, andere: andereBei }
   const spr = await read($, sprache).catch((): Sprache => 'en')
+  // not beside a chain auto mode started at that turn's end (review 422b170, Low 4): known once the end is handled
+  const neuEntscheiden = async (): Promise<unknown> => (rundeEndet ? spaeter($, neuEntscheiden) : schrittLaeuft() ? undefined : weiterMachen($, p))
   spaeter($, async () => {
     // written to in the moment before it goes: dropped here already (the submit hook checks the wait until the chat rests)
     const ueberholt = auftragUeberholt(seit, { person: personBei, andere: andereBei, pauseFremd: pauseAn && !pauseUebernommen })
@@ -1736,7 +1738,7 @@ async function weiterMachen($: Dollar, p: Pausiert, antwort?: string) {
     if (personBei === seit.person && andereBei !== seit.andere) {
       // the message's turn runs or is about to: its end decides; over already: now
       if (laufend !== null || andereBei > rundeBei) weiterNachRunde = p
-      else await weiterMachen($, p)
+      else await neuEntscheiden()
     } else if (ueberholt) $.ui.toast(TEXTE[spr].auftragUeberholt)
   })
 }
@@ -2743,9 +2745,9 @@ const NACHRICHTEN_MAX = 4096
  * on in batches. When the marked message is gone (compaction, rewind: the read is refused), only this turn's
  * closing text `schluss`, which certainly is this turn's (review bc3a4ff: the reach-back of textDerRunde would
  * bring the old duplicate back), and the mark goes to the newest message. The same without a mark whose read failed
- * (review 8ef967c, Medium: the last 400 messages held an order already sent). Only where nothing can have been sent
- * before (`verteiltLeer`), or on a host without uuids, the last turn as before, `{ last: 400 }` (a turn longer than
- * that loses its earliest blocks there).
+ * (review 8ef967c, Medium: the last 400 messages held an order already sent). Where nothing can have been sent before
+ * (`verteiltLeer`) every text of the last 400 messages up to the turn's end; on a host without uuids the last turn of
+ * them as before (a turn longer than that loses its earliest blocks there).
  */
 async function neueBloeckeLesen($: Dollar, schluss: string, bis: string | null = null): Promise<string> {
   type Zeile = { role: string; text: string; toolResults?: readonly unknown[]; uuid?: string }
@@ -2784,6 +2786,13 @@ async function neueBloeckeLesen($: Dollar, schluss: string, bis: string | null =
   }
   const msgs = (await $.session.messages({ last: 400 }).catch(() => $.session.messages())) as Zeile[] | { deny: string }
   if (!Array.isArray(msgs)) return schluss
+  if (leer && !hostOhneUuids) {
+    // all of it is new: every text up to the turn's end, also before a message typed into the turn (review 422b170, Medium 1)
+    const i = bis !== null ? msgs.findIndex(m => m.uuid === bis) : -1
+    const stueck = i >= 0 ? msgs.slice(0, i + 1) : msgs
+    verteiltBis = stueck.at(-1)?.uuid ?? null
+    return stueck.filter(m => m.role === 'assistant' && m.text.trim()).map(m => m.text).join('\n')
+  }
   verteiltBis = msgs.at(-1)?.uuid ?? null
   return textDerRunde(msgs)
 }
@@ -3276,7 +3285,11 @@ export const register: Register = on => {
     }
     else if (wer === 'andere') andereBei = ++folge
     // the conversation went back or elsewhere: what the person reads next is no answer the panel saw end (review abd57cf, M2)
-    if (e.command?.name === 'rewind' || e.command?.name === 'resume') seitTipp = [null]
+    if (e.command?.name === 'rewind' || e.command?.name === 'resume') {
+      seitTipp = [null]
+      // the messages of the conversation it goes to are not new: their orders went out already
+      verteiltLeer = false
+    }
     // after the count: a pause lifted at this very moment does not send its order to go on beside the
     // person's own prompt
     await pauseLesen($, false, wer === 'person' && !(e.command && LOKALE_BEFEHLE.has(e.command.name))).catch(() => undefined)

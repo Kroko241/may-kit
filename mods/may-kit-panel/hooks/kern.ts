@@ -1826,14 +1826,20 @@ const LINK = /\[([^\[\]\n]*)\]\((?:<[^<>\n\\]*>|(?:[^\s()<\\]|\\(?=[A-Za-z0-9])|
 const AUTOLINK = /<(?:https?|mailto):[^<>\s`]*>/gi
 /**
  * What gives no "before" wherever it stands, code spans included: characters that turn or overwrite the line (bidi,
- * annotation marks, control characters, a tab), a character reference (`&#x202E;`), a math block (`$$`).
+ * annotation marks, control characters, a tab), a character reference (`&#x202E;`), and TeX, which the VS Code webview
+ * renders (review 422b170): `$$`, `\(`, `\[`, a `$…$` with a command or a comment in it (`$\phantom{…}$`).
  */
-const VERSTELLT = /[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069\uFFF9-\uFFFB]|&#?\w+;|\$\$/
+const VERSTELLT = /[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069\uFFF9-\uFFFB]|&#?\w+;|\$\$|\\[([]|\$[^$]*[\\%][^$]*\$/
 /**
  * A link reference definition or a footnote, whatever its form: looked for in the whole answer, fences included (marked
  * lets a label run on into one).
  */
 const DEFINITION = /\]:/
+/**
+ * A blank other than space, tab and line end (U+00A0, U+2003 …), in the whole answer: `\s` and trim() take it for one,
+ * markdown does not, so the checks of fences, tables and lists would read another line than the reader (review 422b170).
+ */
+const FREMDER_LEERRAUM = /[^\S \t\r\n]|\u0085/
 /**
  * What gives none outside code spans: raw HTML and comments (the start of a tag is enough, also `<name>` in prose), an
  * image, a reference link, and what is left of an inline link once the plain ones are out (a title, one over two lines).
@@ -2000,7 +2006,7 @@ function verbirgt(zeilen: readonly string[]): boolean {
  */
 export function controllerVorher(antwort: string): string {
   const text = String(antwort ?? '')
-  if (DEFINITION.test(text)) return ''
+  if (DEFINITION.test(text) || FREMDER_LEERRAUM.test(text)) return ''
   const zeilen: string[] = []
   // every line outside the fences, for the check: a fence leaves a blank line
   const aussen: string[] = []
