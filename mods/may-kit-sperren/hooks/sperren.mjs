@@ -720,7 +720,14 @@ const CHECKOUT_PFAD_OPT = new Set(["-f", "--force", "-q", "--quiet", "--ours", "
  */
 function checkoutPfade(woerter, basis) {
   const namen = [];
-  for (const w of woerter) {
+  for (let i = 0; i < woerter.length; i++) {
+    const w = woerter[i];
+    // a redirection (`2>&1` reaches here as "2>", `> x` with its target) names no path
+    const umleitung = w.match(/^\d*(?:>>?|<)(\S*)$/);
+    if (umleitung) {
+      if (!umleitung[1]) i++;
+      continue;
+    }
     if (w.startsWith("-")) {
       if (!CHECKOUT_PFAD_OPT.has(w) && !w.startsWith("--conflict=") && !/^-[fqmp]+$/.test(w)) return null;
       continue;
@@ -1829,6 +1836,7 @@ const KOPF_ART = {
   baum: "schreibt Dateien im gemeinsamen Arbeitsbaum um und träfe ungesicherte Dateien anderer Sessions",
   index: "nähme ungesicherte Dateien anderer Sessions in Index oder Commit",
   kopf: "schriebe einen Commit einer anderen Session um",
+  zweig: "wechselte den Zweig des gemeinsamen Arbeitsbaums, auf dem andere aktive Sessions committen",
 };
 
 const dateiListe = (dateien) => `${dateien.slice(0, 6).map(dateiName).join(", ")}${dateien.length > 6 ? ` (+${dateien.length - 6})` : ""}`;
@@ -2187,7 +2195,10 @@ function fremdeArbeitSchuetzen(id, event, k) {
   const baumA = gits.filter(schreibtBaum);
   const indexA = gits.filter((g) => g.sub === "add" || g.sub === "commit");
   const kopfA = gits.filter((g) => schreibtKopf(g));
-  if (!baumA.length && !indexA.length && !kopfA.length) return;
+  // a new branch at HEAD rewrites no file, but moves HEAD for every session in the tree (as 1.3.5: while
+  // another session is active; files left by ended sessions do not count here)
+  const zweigA = gits.filter((g) => (g.sub === "checkout" || g.sub === "switch") && nurNeuerZweig(g));
+  if (!baumA.length && !indexA.length && !kopfA.length && !zweigA.length) return;
   const andere = andereAktive(id);
   const akten = alleAkten();
   const fremdAkten = Object.entries(akten).some(([s, a]) => s !== id && Object.keys(a).length);
@@ -2201,6 +2212,7 @@ function fremdeArbeitSchuetzen(id, event, k) {
     }
   }
   // ignored files are in no git status: for a clean that removes them, the rule of 1.3.5 (H1)
+  if (zweigA.length) for (const s of andere) konflikte.push({ art: "zweig", sitzung: s.id, pfad: null, t: null });
   if (baumA.some(cleanIgnoriert)) for (const s of andere) konflikte.push({ art: "baum", sitzung: s.id, pfad: null, t: null });
   if (kopfA.length) konflikte.push(...kopfKonflikte(kopfA, id, lesen("koepfe.json")));
   if (!konflikte.length) return;

@@ -1892,6 +1892,7 @@ test("a new branch at HEAD and a checkout of the own file run; a switch of the t
   const d = gitRepo();
   bearbeitet(d, "bbbb", "b.ts");
   bearbeitet(d, "aaaa", "a.ts");
+  lauf(d, "ende", { session_id: "bbbb" }); // its file stays foreign; an active session is the next test's
   const zweig = git(d, ["rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim();
   for (const c of ["git checkout -b neu", "git switch -c neu", "git checkout -qb neu 2>&1", "git switch --create=neu --no-track", "git checkout a.ts", "git checkout HEAD a.ts", "git checkout -f a.ts"]) {
     assert.ok(laeuft(preMit(d, "aaaa", c)), c);
@@ -2013,4 +2014,22 @@ test("a reset target in backticks is unknown, as one in $( … ) (review of 6fbb
   // an add of what backticks name takes anything
   bearbeitet(d, "bbbb", "b.ts");
   assert.ok(gestoppt(preMit(d, "aaaa", "git add `git ls-files -m`")));
+});
+
+test("a new branch stops while another session is active; a redirection names no path (Nachreview)", MIT_GIT, () => {
+  const d = gitRepo();
+  bearbeitet(d, "aaaa", "a.ts");
+  promptHook(d, "bbbb", "x");
+  for (const c of ["git checkout -b neu", "git switch -c neu"]) {
+    const r = preMit(d, "aaaa", c);
+    assert.ok(gestoppt(r), c);
+    assert.match(grund(r), /wechselte den Zweig/, c);
+  }
+  lauf(d, "ende", { session_id: "bbbb" });
+  assert.ok(laeuft(preMit(d, "aaaa", "git checkout -b neu")));
+  // files of no known session count while another is active: a.ts of this session does not
+  bearbeitet(d, "cccc", "b.ts");
+  lauf(d, "ende", { session_id: "cccc" });
+  for (const c of ["git checkout a.ts 2>&1", "git checkout a.ts > aus.txt", "git checkout a.ts 2>/dev/null"]) assert.ok(laeuft(preMit(d, "aaaa", c)), c);
+  assert.ok(gestoppt(preMit(d, "aaaa", "git checkout b.ts 2>&1")));
 });
