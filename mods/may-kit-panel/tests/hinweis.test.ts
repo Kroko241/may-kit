@@ -70,6 +70,7 @@ import {
   register,
 } from '../hooks/register'
 import { auftragUeberholt, verdichtungGelungen, eskalationsZiel, vorherBeimWechsel, vorherNachWechsel, OPUS_XHIGH, DE, EN, gliedern, meldetReview, traegtHinweis, einstellungenAus, einstellungsSatz, haikuProtokollAus, haikuProtokollNeu, HAIKU_PROTOKOLL_MAX, modellName, TEXTE } from '../hooks/kern.ts'
+import { beschaeftigtGilt, updateAufschub, installerFaellig, installerEntscheidung } from '../hooks/kern.ts'
 
 const REVIEW = [
   'Done: E12.c on dev.',
@@ -682,17 +683,34 @@ const GIT: Record<string, Antwort> = {
  * A `$` with store, clock, process and toast in memory. `fremd`: another session claims the key during
  * the pause; `wurf`: process.run rejects (a start failure or a timeout).
  */
-function updateAttrappe(abweichend: Record<string, Antwort> = {}, opts: { store?: Record<string, unknown>; fremd?: boolean; wurf?: boolean; root?: string } = {}) {
+// `versioniert`: the store answers versioned reads and conditional writes; `dazwischen`: another writer
+// comes between such a read and the write
+function updateAttrappe(abweichend: Record<string, Antwort> = {}, opts: { store?: Record<string, unknown>; fremd?: boolean; wurf?: boolean; root?: string; versioniert?: boolean; dazwischen?: boolean } = {}) {
   const antworten = { ...GIT, ...abweichend }
   const aufrufe: string[] = []
   const umgebung: unknown[] = []
   const toasts: string[] = []
   const speicher = new Map<string, unknown>(Object.entries(opts.store ?? {}))
   let letzterKey = ''
+  const versionen = new Map<string, number>()
+  const version = (k: string) => versionen.get(k) ?? 0
   const $ = {
     store: {
-      get: (k: string) => Promise.resolve(speicher.get(k)),
-      set: (k: string, v: unknown) => ((letzterKey = k), speicher.set(k, v), Promise.resolve()),
+      get: (k: string, o?: { isVersioned?: boolean }) => {
+        if (!opts.versioniert || !o?.isVersioned) return Promise.resolve(speicher.get(k))
+        const stand = { value: speicher.get(k), version: version(k) }
+        if (opts.dazwischen) versionen.set(k, version(k) + 1)
+        return Promise.resolve(stand)
+      },
+      set: (k: string, v: unknown, o?: { ifVersion?: number }) => {
+        if (o && o.ifVersion !== version(k)) return Promise.resolve({ isSet: false, version: version(k) })
+        letzterKey = k
+        speicher.set(k, v)
+        versionen.set(k, version(k) + 1)
+        return Promise.resolve({ isSet: true, version: version(k) })
+      },
+      keys: () => Promise.resolve([...speicher.keys()]),
+      delete: (k: string) => (speicher.delete(k), Promise.resolve()),
     },
     session: { id: () => Promise.resolve('s1') },
     clock: { sleep: () => (opts.fremd ? speicher.set(letzterKey, { von: 'andere' }) : undefined, Promise.resolve()) },
@@ -1880,4 +1898,90 @@ test('Hover-Texte höchstens 200 Zeichen (C11)', () => {
     zu('tipp.zurueck(null)', t.tipp.zurueck(null))
     zu('tipp.modellMit', t.tipp.modellMit('Sonnet high', true, 'docs/plans/2026-12-21-restbefunde-team.md', false))
   }
+})
+
+test('beschaeftigtGilt and updateAufschub: a mark holds until its time, the pause goes first (A2)', async () => {
+  expect(beschaeftigtGilt({ bis: JETZT + 1 }, JETZT)).toBe(true)
+  expect(beschaeftigtGilt({ bis: JETZT }, JETZT)).toBe(false)
+  expect(beschaeftigtGilt({ bis: 'morgen' }, JETZT)).toBe(false)
+  expect(beschaeftigtGilt(undefined, JETZT)).toBe(false)
+  expect(beschaeftigtGilt(null, JETZT)).toBe(false)
+  expect(updateAufschub({ pause: true, fremdBeschaeftigt: 2 })).toBe('pause')
+  expect(updateAufschub({ pause: false, fremdBeschaeftigt: 1 })).toBe('beschaeftigt')
+  expect(updateAufschub({ pause: false, fremdBeschaeftigt: 0 })).toBe(null)
+})
+
+test('the daily update waits during a pause and is asked again half an hour later (A2)', async () => {
+  const a = updateAttrappe({}, { store: { pause: { an: true, seit: 1, art: 'netz' } } })
+  expect(await aktualisieren(a.$, 'C:/kit', 'en', JETZT, 0)).toBe('aufschub-pause')
+  expect(a.aufrufe.some(z => z.startsWith('git merge'))).toBe(false)
+  expect(a.toasts).toEqual([])
+  const geprueft = a.speicher.get('updateGeprueft') as { at: number }
+  expect(geprueft.at).toBe(JETZT - UPDATE_ABSTAND_MS + 30 * 60_000)
+  expect(updateFaellig(geprueft, JETZT + 29 * 60_000)).toBe(false)
+  expect(updateFaellig(geprueft, JETZT + 30 * 60_000)).toBe(true)
+})
+
+test('another chat at work holds the update back; a mark that ran out and the own one do not (A2)', async () => {
+  const fremd = updateAttrappe({}, { store: { 'beschaeftigt:s2': { bis: JETZT + 60_000 } } })
+  expect(await aktualisieren(fremd.$, 'C:/kit', 'en', JETZT, 0)).toBe('aufschub-beschaeftigt')
+  expect(fremd.aufrufe.some(z => z.startsWith('git merge'))).toBe(false)
+
+  const alt = updateAttrappe({}, { store: { 'beschaeftigt:s2': { bis: JETZT - 1 } } })
+  expect(await aktualisieren(alt.$, 'C:/kit', 'en', JETZT, 0)).toBe('aktualisiert')
+  expect(alt.speicher.has('beschaeftigt:s2')).toBe(false)
+
+  const eigen = updateAttrappe({}, { store: { 'beschaeftigt:s1': { bis: JETZT + 60_000 } } })
+  expect(await aktualisieren(eigen.$, 'C:/kit', 'en', JETZT, 0)).toBe('aktualisiert')
+})
+
+test('the installer runs only from a clean main: another branch silently, local changes with a toast (A3)', async () => {
+  const zweig = updateAttrappe({ 'git rev-parse --abbrev-ref': { exitCode: 0, stdout: 'dev\n' } })
+  expect(await installerPruefen(zweig.$, 'C:/kit', 'en', JETZT, 0)).toBe('installer-branch')
+  expect(zweig.aufrufe.some(z => z.startsWith('powershell'))).toBe(false)
+  expect(zweig.toasts).toEqual([])
+
+  const geaendert = updateAttrappe({ 'git status': { exitCode: 0, stdout: ' M install.ps1\n' } })
+  expect(await installerPruefen(geaendert.$, 'C:/kit', 'en', JETZT, 0)).toBe('installer-aenderungen')
+  expect(geaendert.aufrufe.some(z => z.startsWith('powershell'))).toBe(false)
+  expect(geaendert.aufrufe).toContain('git status --porcelain --untracked-files=no -- install.ps1 set-user-settings.cjs tools/chrome-eintrag.cjs tools/chrome-geteilt.mjs')
+  expect(geaendert.toasts).toEqual(['may-kit installer not run: local changes to install.ps1 or the files it runs'])
+  // claimed as not done: tried again a day later, not at every start
+  expect(geaendert.speicher.get('installiert')).toMatchObject({ ok: false, at: JETZT })
+
+  const unlesbar = updateAttrappe({ 'git status': { exitCode: 128 } })
+  expect(await installerPruefen(unlesbar.$, 'C:/kit', 'en', JETZT, 0)).toBe('unlesbar')
+  expect(unlesbar.speicher.has('installiert')).toBe(false)
+})
+
+test('installerFaellig and installerEntscheidung (A3)', async () => {
+  expect(installerFaellig(undefined, 'a', JETZT)).toBe(true)
+  expect(installerFaellig({ stand: 'b', ok: true, at: JETZT }, 'a', JETZT)).toBe(true)
+  expect(installerFaellig({ stand: 'a', ok: true, at: 0 }, 'a', JETZT)).toBe(false)
+  expect(installerFaellig({ stand: 'a', ok: false, at: JETZT - 60_000 }, 'a', JETZT)).toBe(false)
+  expect(installerFaellig({ stand: 'a', ok: false, at: JETZT - UPDATE_ABSTAND_MS }, 'a', JETZT)).toBe(true)
+  const lage = { windows: true, branch: 'main', sauber: true }
+  expect(installerEntscheidung(lage)).toBe('ausfuehren')
+  expect(installerEntscheidung({ ...lage, windows: false, branch: 'dev' })).toBe('selbst')
+  expect(installerEntscheidung({ ...lage, branch: 'dev', sauber: false })).toEqual({ grund: 'branch' })
+  expect(installerEntscheidung({ ...lage, sauber: false })).toEqual({ grund: 'aenderungen' })
+})
+
+test('with versions the claim holds only if nobody wrote between read and write (A15)', async () => {
+  const allein = updateAttrappe({}, { versioniert: true })
+  expect(await aktualisieren(allein.$, 'C:/kit', 'en', JETZT, 0)).toBe('aktualisiert')
+  const zweite = updateAttrappe({}, { versioniert: true, dazwischen: true })
+  expect(await aktualisieren(zweite.$, 'C:/kit', 'en', JETZT, 0)).toBe('andere-session')
+  expect(zweite.aufrufe).toEqual([])
+  const installiert = updateAttrappe({}, { versioniert: true })
+  expect(await installerPruefen(installiert.$, 'C:/kit', 'en', JETZT, 0)).toBe('installiert')
+  const installiertDort = updateAttrappe({}, { versioniert: true, dazwischen: true })
+  expect(await installerPruefen(installiertDort.$, 'C:/kit', 'en', JETZT, 0)).toBe('andere-session')
+  expect(installiertDort.aufrufe.some(z => z.startsWith('powershell'))).toBe(false)
+})
+
+test('the review block may name Fable (R1)', async () => {
+  const antwort = 'REVIEW RECOMMENDATION\n- Opus review recommended: Yes\n- Model / Effort: Fable / high\n- Commits: 1a2b3c4'
+  expect(reviewInfo(antwort)).toMatchObject({ modell: 'Fable', effort: 'high' })
+  expect(reviewAus(antwort)).toContain('Fable')
 })

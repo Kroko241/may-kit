@@ -223,7 +223,7 @@ test('auftraegeLesen: ein Auftrag mit eigenem Codeblock im gleich kurzen Zaun wi
   expect(auftraegeAus(bl(K1, F, F + 'bash', 'a', F, 'und', F + 'ts', 'b', F, F))[0]?.text).toBe(bl(F + 'bash', 'a', F, 'und', F + 'ts', 'b', F))
   // beide Lesarten gehen auf (dahinter ein Block mit Info-Text): nicht geraten, nicht gesendet, als verworfen gezählt; der nächste Auftrag wird gelesen
   expect(auftraegeLesen(bl(...geschachtelt, '', F + 'ts', 'x', F, '', K2, F, 'Stufe 4.', F))).toEqual({ auftraege: [a('2', 'opus', 'Stufe 4.')], verworfen: 1 })
-  // ein längerer Zaun um den Auftrag ist nie fraglich (CLAUDE.md §3c)
+  // ein längerer Zaun um den Auftrag ist nie fraglich (regeln/team.md)
   expect(auftraegeLesen(bl(K1, F + '`', 'Prüfen mit:', F + 'bash', 'npm test', F, F + '`', '', K2, F, 'Stufe 4.', F)).auftraege.map(x => x.ziel)).toEqual(['1', '2'])
 })
 
@@ -1076,4 +1076,15 @@ test('teamAnzeige: der Teamname, sonst der Ordner des Repos', () => {
 test('lebendig: weniger als 180 s seit dem letzten Lebenszeichen', () => {
   expect(lebendig(mitglied({ lebt: JETZT - 179_999 }), JETZT)).toBe(true)
   expect(lebendig(mitglied({ lebt: JETZT - 180_000 }), JETZT)).toBe(false)
+})
+
+test('teamZeile: nennt regeln/team.md hinter der Zeile, auch wenn sie gekürzt ist; ohne Pfad unverändert (R2.1)', () => {
+  const w = mitglied({ sessionId: 'a', name: '1' })
+  const ohne = teamZeile(controller, [controller, w], [], JETZT)
+  expect(ohne).not.toContain('Rules:')
+  expect(teamZeile(controller, [controller, w], [], JETZT, null)).toBe(ohne)
+  expect(teamZeile(controller, [controller, w], [], JETZT, 'C:/kit/regeln/team.md')).toBe(`${ohne} Rules: C:/kit/regeln/team.md.`)
+  const viele = Array.from({ length: 30 }, (_, i) => mitglied({ sessionId: `s${i}`, name: `arbeiter-${i}` }))
+  const lang = teamZeile(controller, [controller, ...viele], [], JETZT, 'C:/kit/regeln/team.md')
+  expect(lang.endsWith('… Rules: C:/kit/regeln/team.md.')).toBe(true)
 })

@@ -108,12 +108,14 @@ export const DE = {
   updateFertig: (n: number, betreff: string) => `may-kit aktualisiert (${n} ${n === 1 ? 'Commit' : 'Commits'}): ${betreff}. Neue Chats nutzen es.`,
   updateInstallerSelbst: 'may-kit wurde geändert: Installer bitte selbst laufen lassen (INSTALL.md).',
   updateInstallerFehler: (g: string) => `may-kit gezogen, der Installer meldet: ${g}`,
+  updateInstallerWartet: (g: string) => `may-kit-Installer nicht gestartet: ${g}`,
   updateWartet: (grund: string) => `may-kit-Update wartet: ${grund}`,
   updateGrund: {
     branch: (b: string) => `der Klon steht auf ${b}, nicht auf main`,
     aenderungen: 'lokale Änderungen im Klon',
     voraus: 'eigene Commits im Klon, noch nicht gepusht',
     pull: (g: string) => `git pull fehlgeschlagen (${g})`,
+    installer: 'lokale Änderungen an install.ps1 oder den Dateien, die er ausführt',
   },
   hilfeUpdate: 'Updates: Das Panel prüft einmal am Tag auf GitHub und installiert neue Versionen selbst. Neue Chats nutzen sie.',
   auto: 'Auto',
@@ -398,12 +400,14 @@ export const EN: typeof DE = {
   updateFertig: (n: number, betreff: string) => `may-kit updated (${n} ${n === 1 ? 'commit' : 'commits'}): ${betreff}. New chats use it.`,
   updateInstallerSelbst: 'may-kit changed: please run the installer yourself (INSTALL.md).',
   updateInstallerFehler: (g: string) => `may-kit pulled, the installer reports: ${g}`,
+  updateInstallerWartet: (g: string) => `may-kit installer not run: ${g}`,
   updateWartet: (grund: string) => `may-kit update waiting: ${grund}`,
   updateGrund: {
     branch: (b: string) => `the clone is on ${b}, not on main`,
     aenderungen: 'local changes in the clone',
     voraus: 'commits of its own in the clone, not pushed yet',
     pull: (g: string) => `git pull failed (${g})`,
+    installer: 'local changes to install.ps1 or the files it runs',
   },
   hilfeUpdate: 'Updates: once a day the panel checks GitHub and installs new versions by itself. New chats use them.',
   auto: 'Auto',
@@ -794,7 +798,7 @@ export function reviewInfo(antwort: string): ReviewInfo | null {
   const zeile = b.match(/Commits:\s*([^\n]*)/)?.[1] ?? ''
   const shas = (zeile.match(/\b[0-9a-f]{7,40}\b/gi) ?? []).map(s => s.toLowerCase())
   if (shas.length === 0) return null
-  const m = b.match(/(?:Model|Modell)\s*\/\s*Effort:\s*(Opus|Sonnet)\s*\/\s*(low|medium|high|xhigh)\b/i)
+  const m = b.match(/(?:Model|Modell)\s*\/\s*Effort:\s*(Opus|Sonnet|Fable)\s*\/\s*(low|medium|high|xhigh)\b/i)
   return {
     shas,
     modell: m?.[1] ?? 'Opus',
@@ -1197,7 +1201,7 @@ const kopfZeile = (z: string) => z.replace(/^ {0,3}/, '')
 
 /**
  * The `WORKER ORDER` blocks of an answer, in order. A block is a header line on its own, then at once a
- * fenced code block whose content is the order text (see CLAUDE.md §3c). Blocks inside another code
+ * fenced code block whose content is the order text (see regeln/team.md). Blocks inside another code
  * block (examples in docs and plans) do not count; so do not a header without its code block, an empty
  * text and a text over {@link AUFTRAG_MAX} characters.
  */
@@ -1241,7 +1245,7 @@ function gehtAuf(zeilen: string[], ab: number): boolean {
  * next header or the answer's end ({@link gehtAuf}). Exactly one reading passing that test is taken; both or
  * neither, and the order is not sent, since a guess would hand a worker a cut or an overlong text (review
  * fd38798, H1: the nesting alone took the next order into the text of an order ending in a code block).
- * CLAUDE.md §3c asks for a longer fence around such a text, which is never in doubt.
+ * regeln/team.md asks for a longer fence around such a text, which is never in doubt.
  */
 function auftragsEnde(zeilen: string[], ab: number, auf: Zaunzeile): { ende: number; klar: boolean } {
   const passt = (f: Zaunzeile | null): f is Zaunzeile => f !== null && f.zeichen === auf.zeichen && f.laenge >= auf.laenge
@@ -1656,7 +1660,7 @@ function vorherZeile(vorher: string): string {
  * answer the person's words stand only between the two lines with the mark (`kennung`, drawn at submission). A
  * second line says when it was written and when it went in here (`jetzt`): the 30 min of a merge word, also from a
  * condition's onset, can be measured (review 6d9e68d, M2). An answer (`· answer`) with the person's own words,
- * taken over by the panel, shows them under its header (CLAUDE.md §3c: only those lift a gate; review a88b6e6, H1),
+ * taken over by the panel, shows them under its header (regeln/team.md: only those lift a gate; review a88b6e6, H1),
  * each with what the controller wrote just before it where the panel knows it (reviews 6d9e68d, e6c8479, H1), with or
  * without a question of the worker (Marius, 16.12.). With a question open here (`frage`), each line says whether it
  * came before or after it. "(now <model> <effort>)" is the phrase of the panel's other orders: the model counts as
@@ -1705,7 +1709,7 @@ export const VORHER_ZEICHEN = 400
 export function controllerVorher(antwort: string): string {
   const zeilen: string[] = []
   // the open fence's run (``` or ````, ~~~): it closes only with a bare run of the same kind, at least as long
-  // (CommonMark; the §3c form puts ```` around ```, review e6c8479, L1)
+  // (CommonMark; the form in regeln/team.md puts ```` around ```, review e6c8479, L1)
   let zaun: string | null = null
   let block = false
   for (const roh of String(antwort ?? '').split(/\r?\n/)) {
@@ -1819,7 +1823,7 @@ export const ANTWORT_UNGEPRUEFT = -1
 
 /**
  * Whether an answer reaching a worker carries the person's words: then its header is "the person's word" and shows
- * them (they lift the gate they cover, CLAUDE.md §3c), else that the panel could not add them. A question of the
+ * them (they lift the gate they cover, regeln/team.md), else that the panel could not add them. A question of the
  * worker is no condition any more (Marius, 16.12.: a decision needs none); `auftragText` marks the lines against it.
  * Nothing waits on it; an order without `antwort` is no answer.
  */
@@ -1885,9 +1889,10 @@ export function kernzeile(antwort: string): string {
  * The controller's view of its team, one line behind the prompt (English, like the other context line):
  * each worker's model, whether it is busy, idle (with a subagent or a background command at work), asks the
  * person or is gone, its review, the order it works on, its last report with the time, orders still pending
- * and the latest receipts. At most TEAMZEILE_MAX characters.
+ * and the latest receipts. At most TEAMZEILE_MAX characters; `regeln`, the path of regeln/team.md, is named
+ * behind them, so no cut takes it away (null: the clone was not found, nothing is added).
  */
-export function teamZeile(ich: Mitglied, alle: Mitglied[], offen: Befehl[], jetzt: number): string {
+export function teamZeile(ich: Mitglied, alle: Mitglied[], offen: Befehl[], jetzt: number, regeln: string | null = null): string {
   const arbeiter = alle.filter(m => m.team === ich.team && m.rolle === 'arbeiter').sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
   const haltende = (m: Mitglied) => (Array.isArray(m.hintergrund) ? m.hintergrund.filter(h => typeof h?.seit === 'number' && jetzt - h.seit < HINTERGRUND_MAX_MS) : [])
   const minuten = (seit: number) => Math.max(0, Math.round((jetzt - seit) / 60000))
@@ -1951,7 +1956,7 @@ export function teamZeile(ich: Mitglied, alle: Mitglied[], offen: Befehl[], jetz
   }
   let zeile = bauen(0)
   for (let stufe = 1; stufe <= 3 && zeile.length > TEAMZEILE_MAX; stufe++) zeile = bauen(stufe)
-  return kurz(zeile, TEAMZEILE_MAX)
+  return kurz(zeile, TEAMZEILE_MAX) + (regeln ? ` Rules: ${regeln}.` : '')
 }
 
 /** A store entry as a team member, or null when it is none (a foreign or half-written value is no member). */
@@ -2162,4 +2167,43 @@ export function uebergabeId8(id: string): string | null {
   let h = 0x811c9dc5
   for (const c of id) h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0
   return h.toString(16).padStart(8, '0')
+}
+
+// ---------- Update and installer (plan restbefunde-werkzeuge, A2 and A3) ----------
+
+export const UPDATE_ABSTAND_MS = 24 * 60 * 60 * 1000
+/** A pull held back is asked again after this. */
+export const UPDATE_AUFSCHUB_MS = 30 * 60_000
+/** `beschaeftigt:<sessionId>` in the store: that chat's panel is at work, a pull would reload the mod under it. */
+export const BESCHAEFTIGT_PRAEFIX = 'beschaeftigt:'
+/** How long a busy mark holds without being renewed: a crashed chat holds the update no longer. */
+export const BESCHAEFTIGT_MS = 3 * 60_000
+
+/** A busy mark of another chat that still holds: an object with a numeric `bis` after `jetzt`. */
+export function beschaeftigtGilt(wert: unknown, jetzt: number): boolean {
+  const bis = typeof wert === 'object' && wert !== null ? (wert as { bis?: unknown }).bis : undefined
+  return typeof bis === 'number' && bis > jetzt
+}
+
+/** What holds a due pull back: the pause, or another chat's panel at work; null: pull. */
+export function updateAufschub(l: { pause: boolean; fremdBeschaeftigt: number }): 'pause' | 'beschaeftigt' | null {
+  if (l.pause) return 'pause'
+  return l.fremdBeschaeftigt > 0 ? 'beschaeftigt' : null
+}
+
+/** What the installer runs out of the working copy: changed locally, it does not run unattended (A3). */
+export const INSTALLER_DATEIEN = ['install.ps1', 'set-user-settings.cjs', 'tools/chrome-eintrag.cjs', 'tools/chrome-geteilt.mjs'] as const
+
+/** Whether the installer state differs from the last successful run, or a failed one is a day old. */
+export function installerFaellig(alt: unknown, stand: string, jetzt: number): boolean {
+  const a = typeof alt === 'object' && alt !== null ? (alt as { stand?: unknown; ok?: unknown; at?: unknown }) : undefined
+  if (a?.stand !== stand) return true
+  return !(a.ok === true || (typeof a.at === 'number' && jetzt - a.at < UPDATE_ABSTAND_MS))
+}
+
+/** Run it, ask the person to (elsewhere than Windows), or leave it: only a clean `main` runs unattended. */
+export function installerEntscheidung(l: { windows: boolean; branch: string; sauber: boolean }): 'ausfuehren' | 'selbst' | { grund: 'branch' | 'aenderungen' } {
+  if (!l.windows) return 'selbst'
+  if (l.branch !== 'main') return { grund: 'branch' }
+  return l.sauber ? 'ausfuehren' : { grund: 'aenderungen' }
 }

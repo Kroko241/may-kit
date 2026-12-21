@@ -88,6 +88,15 @@ import {
   ANSTOSS_MAX,
   wartendeTeilen,
   zustellMeldung,
+  UPDATE_ABSTAND_MS,
+  UPDATE_AUFSCHUB_MS,
+  BESCHAEFTIGT_PRAEFIX,
+  BESCHAEFTIGT_MS,
+  beschaeftigtGilt,
+  updateAufschub,
+  INSTALLER_DATEIEN,
+  installerFaellig,
+  installerEntscheidung,
 } from './kern.ts'
 import type { AutoSchritt, AutoWartet, HinweisArt, Auftrag, PersonWort, SeitTipp, UebergabeBeleg, ZustellEintrag, ZustellGrund, Bestaetigung } from './kern.ts'
 export {
@@ -129,6 +138,7 @@ export {
   rolleZeile,
   rechnerPauseAlt,
   istRechnerBefehl,
+  UPDATE_ABSTAND_MS,
 } from './kern.ts'
 export type { ReviewInfo, AutoSchritt, AutoLage, AutoWartet, HinweisArt } from './kern.ts'
 
@@ -1736,7 +1746,10 @@ function pauseUhrStarten($: Dollar) {
         .catch(() => undefined)
         .then(() => herzschlag($))
         .then(() => void befehlAbholen($).catch(() => undefined))
-        .then(() => void wartendeVersuchen($).catch(() => undefined)),
+        .then(() => void wartendeVersuchen($).catch(() => undefined))
+        .catch(() => undefined)
+        .then(() => beschaeftigtMelden($))
+        .catch(() => undefined),
     )
   } catch {
     pauseUhr = null
@@ -1806,7 +1819,6 @@ const SPINNER =
 // state: mod, CLAUDE.md and style load at session start.
 
 const UPDATE_KEY = 'updateGeprueft'
-export const UPDATE_ABSTAND_MS = 24 * 60 * 60 * 1000
 
 /** Whether the daily check is due: never checked, a day passed, or the clock went back. */
 export function updateFaellig(letzte: unknown, jetzt: number): boolean {
@@ -1836,7 +1848,8 @@ export function meldung(text: string): string {
   return zeilen.find(z => /^(?:fatal|error):/i.test(z)) ?? zeilen[0] ?? ''
 }
 
-// Git never asks: a background session must not open a login window or wait on a console prompt.
+// Git never asks: a background session must not open a login window or wait on a console prompt. These are
+// set over the host's environment (ProcessRunInit.env), PATH and profile stay.
 const GIT_ENV = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' }
 
 type Lauf = (argv: string[], timeoutMs?: number) => Promise<{ exitCode: number; stdout: string; stderr: string }>
@@ -1863,9 +1876,19 @@ export async function kitFinden($: Dollar, lauf: Lauf = laeufer($)): Promise<str
   return kit.exitCode === 0 ? repo : null
 }
 
-/** Claims `key` for this session: write, wait, read back; false when another session wrote last. */
-async function beanspruchen($: Dollar, key: string, wert: Record<string, unknown>, pause: number): Promise<boolean> {
+/**
+ * Claims `key` for this session, only while `frei` takes the value found there. With versions the write holds
+ * only if nobody wrote since the read (A15); a host without them: write, wait, read back, false when another
+ * session wrote last.
+ */
+async function beanspruchen($: Dollar, key: string, wert: Record<string, unknown>, pause: number, frei: (alt: unknown) => boolean = () => true): Promise<boolean> {
   const ich = { ...wert, von: `${await $.session.id().catch(() => '')}-${Math.random()}` }
+  try {
+    const r = await $.store.get(key, { isVersioned: true })
+    if (typeof r?.version === 'number') return frei(r.value) && (await $.store.set(key, ich, { ifVersion: r.version })).isSet
+  } catch {
+    // a host without versions: the old way below
+  }
   await $.store.set(key, ich)
   if (pause > 0) await $.clock.sleep(pause)
   const stand = (await $.store.get(key).catch(() => undefined)) as { von?: unknown } | undefined
@@ -1883,7 +1906,7 @@ export async function aktualisieren($: Dollar, repo: string, spr: Sprache = 'en'
   if (!updateFaellig(await $.store.get(UPDATE_KEY).catch(() => undefined), jetzt)) return 'nicht-faellig'
   // Claimed before git runs: offline, the next try comes the next day, not with every turn. The store
   // gives no promise across processes; two sessions that both go on are harmless (see the merge).
-  if (!(await beanspruchen($, UPDATE_KEY, { at: jetzt }, pause))) return 'andere-session'
+  if (!(await beanspruchen($, UPDATE_KEY, { at: jetzt }, pause, a => updateFaellig(a, jetzt)))) return 'andere-session'
   const git = (args: string[], timeoutMs?: number) => lauf(['git', '-C', repo, ...args], timeoutMs)
 
   if ((await git(['fetch', '--quiet', 'origin'], 60_000)).exitCode !== 0) return 'offline'
@@ -1900,6 +1923,13 @@ export async function aktualisieren($: Dollar, repo: string, spr: Sprache = 'en'
     const g = t.updateGrund
     $.ui.toast(t.updateWartet(was.grund === 'branch' ? g.branch(branch) : g[was.grund]))
     return was.grund
+  }
+
+  // A pull reloads the mod: not during a pause, not while another chat's panel is at work (A2). Asked again soon.
+  const aufschub = await updateAufschubLesen($, jetzt)
+  if (aufschub) {
+    await $.store.set(UPDATE_KEY, { at: jetzt - UPDATE_ABSTAND_MS + UPDATE_AUFSCHUB_MS }).catch(() => undefined)
+    return `aufschub-${aufschub}`
   }
 
   const betreff = (await git(['log', '-1', '--format=%s', '@{u}'])).stdout.trim()
@@ -1925,6 +1955,8 @@ const INSTALL_KEY = 'installiert'
  * pull: a failed or interrupted run, a reload, or a pull by hand is caught at the next session start.
  * Local git only, no network. A failed run is retried at most once a day; elsewhere than Windows the
  * installer needs paths the panel does not know, so a toast asks for it, once per state.
+ * The installer runs out of the working copy, so only from a clean `main` (A3): on another branch silently
+ * not, with local changes to what it runs with a toast, tried again the next day.
  */
 export async function installerPruefen($: Dollar, repo: string, spr: Sprache = 'en', jetzt = Date.now(), pause = 2000, lauf: Lauf = laeufer($)): Promise<string> {
   const t = TEXTE[spr]
@@ -1933,13 +1965,21 @@ export async function installerPruefen($: Dollar, repo: string, spr: Sprache = '
   const mods = await git(['ls-tree', '-d', '--name-only', 'HEAD', 'mods/'])
   if (blobs.exitCode !== 0 || mods.exitCode !== 0) return 'unlesbar'
   const stand = `${blobs.stdout.trim()}\n${mods.stdout.trim()}`.replace(/\r/g, '')
-  const alt = (await $.store.get(INSTALL_KEY).catch(() => undefined)) as { stand?: unknown; ok?: unknown; at?: unknown } | undefined
-  if (alt?.stand === stand && (alt.ok === true || (typeof alt.at === 'number' && jetzt - alt.at < UPDATE_ABSTAND_MS))) return 'aktuell'
-  if (!(await beanspruchen($, INSTALL_KEY, { stand, ok: false, at: jetzt }, pause))) return 'andere-session'
-  if (!/^[A-Za-z]:[\\/]/.test(repo)) {
+  if (!installerFaellig(await $.store.get(INSTALL_KEY).catch(() => undefined), stand, jetzt)) return 'aktuell'
+  const kopf = await git(['rev-parse', '--abbrev-ref', 'HEAD'])
+  const status = await git(['status', '--porcelain', '--untracked-files=no', '--', ...INSTALLER_DATEIEN])
+  if (kopf.exitCode !== 0 || status.exitCode !== 0) return 'unlesbar'
+  const was = installerEntscheidung({ windows: /^[A-Za-z]:[\\/]/.test(repo), branch: kopf.stdout.trim(), sauber: status.stdout.trim() === '' })
+  if (!(await beanspruchen($, INSTALL_KEY, { stand, ok: false, at: jetzt }, pause, a => installerFaellig(a, stand, jetzt)))) return 'andere-session'
+  if (was === 'selbst') {
     $.ui.toast(t.updateInstallerSelbst)
     await $.store.set(INSTALL_KEY, { stand, ok: true, at: jetzt })
     return 'selbst'
+  }
+  if (was !== 'ausfuehren') {
+    if (was.grund === 'branch') return 'installer-branch'
+    $.ui.toast(t.updateInstallerWartet(t.updateGrund.installer))
+    return 'installer-aenderungen'
   }
   const inst = await lauf(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', `${repo}/install.ps1`], 120_000)
   if (inst.exitCode !== 0) {
@@ -1960,6 +2000,42 @@ async function pflegen($: Dollar, spr: Sprache, sitzungsstart: boolean) {
   if (!repo) return
   const r = await aktualisieren($, repo, spr)
   if (sitzungsstart || r === 'aktualisiert') await installerPruefen($, repo, spr)
+}
+
+/** How long this chat's busy mark in the store holds; 0: none written. */
+let beschaeftigtBis = 0
+
+/**
+ * With the 2-s clock: while a step of the panel's runs or orders are held or waiting here (a reload would lose
+ * them), a busy mark lies in the store, renewed once a minute, so no other chat pulls the update meanwhile (A2).
+ */
+async function beschaeftigtMelden($: Dollar) {
+  const ist = schrittLaeuft() || gehalten.length > 0 || wartend.length > 0
+  if (!ist && beschaeftigtBis === 0) return
+  const key = BESCHAEFTIGT_PRAEFIX + (await $.session.id())
+  if (!ist) {
+    await $.store.delete(key)
+    beschaeftigtBis = 0
+    return
+  }
+  const jetzt = Date.now()
+  if (beschaeftigtBis - jetzt >= BESCHAEFTIGT_MS - 60_000) return
+  await $.store.set(key, { bis: jetzt + BESCHAEFTIGT_MS })
+  beschaeftigtBis = jetzt + BESCHAEFTIGT_MS
+}
+
+/** What holds a due pull back now (A2); marks of other chats that ran out are cleared on the way. */
+async function updateAufschubLesen($: Dollar, jetzt: number) {
+  const pause = pauseWert(await $.store.get(PAUSE_KEY).catch(() => undefined)).an
+  const eigen = BESCHAEFTIGT_PRAEFIX + (await $.session.id().catch(() => ''))
+  let fremdBeschaeftigt = 0
+  for (const k of await $.store.keys().catch(() => [] as string[])) {
+    if (!k.startsWith(BESCHAEFTIGT_PRAEFIX) || k === eigen) continue
+    const wert = await $.store.get(k).catch(() => undefined)
+    if (beschaeftigtGilt(wert, jetzt)) fremdBeschaeftigt++
+    else await $.store.delete(k).catch(() => undefined)
+  }
+  return updateAufschub({ pause, fremdBeschaeftigt })
 }
 
 
@@ -2356,7 +2432,7 @@ const zustellEintrag = (g: Gehalten, grund: ZustellGrund, mehr: Partial<ZustellE
  * dropped with a reason. The toasts say it as before, the waiting ones only the first time (`still`: a retry).
  * An order carries what the turn that wrote it knew: `personTippZeit`, the person's last typed prompt as the
  * answer's turn knew it (wall clock) and `personWorte` their prompts: a checked answer carries the words typed after the
- * question (CLAUDE.md §3c, only they lift a gate). Neither decides whether it runs.
+ * question (regeln/team.md, only they lift a gate). Neither decides whether it runs.
  */
 async function auftraegeZustellen($: Dollar, liste: Gehalten[], spr: Sprache, still = false): Promise<ZustellErgebnis> {
   const t = TEXTE[spr]
@@ -2694,6 +2770,9 @@ function gehalteneNachAutoAn($: Dollar, spr: Sprache): Promise<void> {
   })
 }
 
+/** The clone whose `regeln/team.md` the team line names, once found: kitFinden asks git twice, not with every prompt. */
+let regelnKlon: string | null = null
+
 /** The team line for the controller's prompt (English): null unless the chat is a controller with a living worker beside it. */
 async function teamZeileLesen($: Dollar): Promise<string | null> {
   const rolle = await read($, team).catch(() => null)
@@ -2703,7 +2782,8 @@ async function teamZeileLesen($: Dollar): Promise<string | null> {
   const jetzt = Date.now()
   const alle = await mitgliederLesen($)
   if (!alle.some(m => m.team === ich.team && m.sessionId !== ich.sessionId && lebendig(m, jetzt))) return null
-  return teamZeile(ich, alle, await befehleLesen($), jetzt)
+  regelnKlon ??= await kitFinden($).catch(() => null)
+  return teamZeile(ich, alle, await befehleLesen($), jetzt, regelnKlon ? `${regelnKlon}/regeln/team.md` : null)
 }
 
 // ---------- Worker: take over the controller's order ----------

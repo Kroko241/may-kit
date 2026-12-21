@@ -2115,6 +2115,41 @@ test('controller: the prompt carries the team line beside the model line, only w
   expect(kontext.find(z => z.startsWith('may-kit team'))).toContain('„1“ Sonnet high, idle')
 })
 
+test('controller: the team line names regeln/team.md of the clone the panel was loaded from (R2.1)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  on('process.run', (_, e) => {
+    const { argv } = e as unknown as { argv: string[] }
+    // git is asked from the mod's own folder: the clone is what stands above `mods/`
+    const stdout = argv.includes('--show-toplevel') ? `${(argv[2] ?? '').replace(/[\\/]mods[\\/].*$/, '')}\n` : ''
+    return { value: { exitCode: 0, stdout, stderr: '' } } as never
+  })
+  await alsController(b, $)
+  arbeiterSetzen(b, ['1'])
+  await b.person('go on')
+  const zeile = (b.eingang.at(-1)?.context ?? []).find(z => z.startsWith('may-kit team'))
+  expect(zeile).toMatch(/ Rules: .+\/regeln\/team\.md\.$/)
+})
+
+test('controller: orders held for the button mark this chat as busy for the update, sent ones no more (A2)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  arbeiterSetzen(b, ['1', '2'])
+  await alsController(b, $)
+  await b.pollen()
+  expect(b.speicher.has('beschaeftigt:c-1')).toBe(false)
+  b.antwortSetzen(ZWEI_AUFTRAEGE)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  await b.pollen()
+  expect((b.speicher.get('beschaeftigt:c-1') as { bis: number }).bis).toBeGreaterThan(Date.now())
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await ui.press({ key: 'auftraege' })
+  await b.warten()
+  await ui.unmount()
+  await b.pollen()
+  expect(b.speicher.has('beschaeftigt:c-1')).toBe(false)
+})
+
 // ── Worker: takes over the controller's order ───────────────────────────────────────────────────────
 
 function arbeiterBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], sid: string | (() => string) = 'w-1') {

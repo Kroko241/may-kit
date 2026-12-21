@@ -138,7 +138,7 @@ export type Befehl = {
    * most 6 h before it, as the controller's panel recorded them (newest last, at most 3, each cut to 1200
    * characters), each with the end of what the controller wrote just before it (`vorher`, at most 400 characters,
    * taken by the panel at the turn's end; review 6d9e68d, H1). Only these words lift a gate at the worker, as far
-   * as they cover the order (CLAUDE.md §3c; review a88b6e6, H1); without them the answer counts as unchecked.
+   * as they cover the order (regeln/team.md; review a88b6e6, H1); without them the answer counts as unchecked.
    */
   wortlaut?: { at: number; text: string; vorher?: string }[]
 }
