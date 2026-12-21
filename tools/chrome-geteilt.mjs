@@ -26,6 +26,7 @@
  */
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 
@@ -34,7 +35,9 @@ const PORT = Number(process.env.CHROME_GETEILT_PORT || 9333);
 const PROFIL =
   process.env.CHROME_GETEILT_PROFIL || path.join(os.homedir(), ".cache", "chrome-devtools-mcp", "chrome-profile");
 const BROWSER_URL = `http://127.0.0.1:${PORT}`;
-const ZUSTAND = process.env.CHROME_GETEILT_ZUSTAND || path.join(os.homedir(), ".claude", "tools");
+// CLAUDE_CONFIG_DIR replaces ~/.claude (like install.ps1 does).
+const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+const ZUSTAND = process.env.CHROME_GETEILT_ZUSTAND || path.join(CLAUDE_DIR, "tools");
 
 /** Where Google Chrome usually is, per platform; CHROME_GETEILT_EXE wins. */
 function findeChrome() {
@@ -65,7 +68,7 @@ if (process.argv.includes("--chrome-pfad")) {
 const MCP_BIN =
   process.env.CHROME_GETEILT_MCP_BIN ||
   path.join(
-    os.homedir(), ".claude", "tools", "chrome-devtools-mcp",
+    CLAUDE_DIR, "tools", "chrome-devtools-mcp",
     "node_modules", "chrome-devtools-mcp", "build", "src", "bin", "chrome-devtools-mcp.js",
   );
 if (!existsSync(MCP_BIN)) {
@@ -161,10 +164,12 @@ if (!kern) {
     process.exit(1);
   });
   protokoll(`start port=${PORT}`);
-  kern.starteProxy({ kind, ein: process.stdin, aus: process.stdout, port: PORT, ordner: ZUSTAND, protokoll });
+  // Names the register file of this session (<pid>-<kennung>.json): a reused pid cannot be mistaken for a living session.
+  const kennung = randomBytes(4).toString("hex");
+  kern.starteProxy({ kind, ein: process.stdin, aus: process.stdout, port: PORT, ordner: ZUSTAND, protokoll, kennung });
   // Tabs of sessions that died without cleaning up (killed, crashed). In the background: a slow Chrome must
   // not delay the start of the MCP server.
-  kern.aufraeumen(ZUSTAND, PORT).then(
+  kern.aufraeumen(ZUSTAND, PORT, process.pid, kennung).then(
     (pids) => pids.length && protokoll(`aufgeraeumt: ${pids.join(",")}`),
     (e) => console.error(`chrome-geteilt: cleanup failed: ${e.message}`),
   );

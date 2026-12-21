@@ -8,7 +8,9 @@
  * State, per machine, in the folder `ordner` (default ~/.claude/tools):
  *   chrome-geteilt.lock            short lock around new_page: "<pid> <ms>"
  *   chrome-geteilt-fokus.lock      measurement lock: JSON {pid, seit, werkzeug}
- *   chrome-geteilt-tabs/<pid>.json tabs a session opened: {pid, port, ziele}
+ *   chrome-geteilt-tabs/<pid>-<kennung>.json  tabs a session opened: {pid, port, kennung, ziele}; the proxy
+ *                                  touches it every minute (a sign of life), so a reused pid with an old file
+ *                                  does not hide a dead session. Files of older proxies are <pid>.json.
  *
  * Rules that must hold (plan docs/plans/2026-12-15-chrome-geteilt.md, Teil 2):
  *   - stdout carries only whole JSON-RPC lines.
@@ -28,6 +30,8 @@ const FOKUS_ALT_MS = 30 * 60 * 1000;
 const NEU_ABLAUF_MS = 120 * 1000;
 const FOKUS_ABLAUF_MS = 15 * 60 * 1000;
 const ALT_REGISTER_MS = 7 * 24 * 3600 * 1000;
+const LEBENSZEICHEN_MS = 60 * 1000;
+const LEBENSZEICHEN_ALT_MS = 5 * 60 * 1000;
 
 /** Tools that need the whole browser: value = the tool that ends the measurement (null = just the call). */
 const FOKUS_WERKZEUGE = {
@@ -134,8 +138,17 @@ export function neueTabs(vorher, nachher, url, { streng = false } = {}) {
  * With `sperre` (the lock file of new_page) the check and the closing run under that lock: two sessions
  * that end at the same moment must not both see "two pages left" and both close one.
  */
-export async function schliesseTabs(port, ids, { sperre = null, pid = process.pid } = {}) {
-  if (!Array.isArray(ids) || ids.length === 0) return [];
+export async function schliesseTabs(port, ids, opts = {}) {
+  return (await schliesseTabsGenau(port, ids, opts)).geschlossen;
+}
+
+/**
+ * Like schliesseTabs, but says what stayed: `{ geschlossen, offen }`. `offen` holds the ids that are still
+ * open and did not go (Chrome refused, or no replacement page could be opened); if Chrome does not answer at
+ * all, every id. An id that is gone already is in neither list.
+ */
+export async function schliesseTabsGenau(port, ids, { sperre = null, pid = process.pid } = {}) {
+  if (!Array.isArray(ids) || ids.length === 0) return { geschlossen: [], offen: [] };
   const freigabe = sperre ? await nimmSperre(sperre, { warteMs: 3000, pid }) : null;
   try {
     return await schliesseUnterSperre(port, ids);
@@ -146,21 +159,23 @@ export async function schliesseTabs(port, ids, { sperre = null, pid = process.pi
 
 async function schliesseUnterSperre(port, ids) {
   const seiten = await holeSeiten(port);
-  if (!seiten) return [];
+  if (!seiten) return { geschlossen: [], offen: [...new Set(ids)] };
   const offen = new Set(seiten.map((p) => p.id));
   const zu = [...new Set(ids)].filter((id) => offen.has(id));
-  if (zu.length === 0) return [];
+  if (zu.length === 0) return { geschlossen: [], offen: [] };
   if (seiten.length - zu.length < 1) {
     const neu = await anfrage(port, "/json/new?about:blank", "PUT");
     // Without a replacement page nothing is closed: better a tab too many than Chrome gone.
-    if (!neu || !neu.ok) return [];
+    if (!neu || !neu.ok) return { geschlossen: [], offen: zu };
   }
   const geschlossen = [];
+  const blieb = [];
   for (const id of zu) {
     const antwort = await anfrage(port, `/json/close/${encodeURIComponent(id)}`);
     if (antwort && antwort.ok) geschlossen.push(id);
+    else if (!antwort || antwort.status !== 404) blieb.push(id); // 404: closed in the meantime
   }
-  return geschlossen;
+  return { geschlossen, offen: blieb };
 }
 
 /** Is the process alive? EPERM means it exists but belongs to someone else. */
@@ -274,34 +289,50 @@ export async function nimmSperre(datei, { warteMs = 60000, altMs = 120000, takt 
   }
 }
 
+function registerName(pid, kennung) {
+  return kennung ? `${pid}-${kennung}.json` : `${pid}.json`;
+}
+
 /** Writes the tabs of session `pid` (all of them, replacing the file), atomically. */
-export function registriere(ordner, port, ids, pid = process.pid) {
-  const ziel = path.join(dateien(ordner).tabs, `${pid}.json`);
+export function registriere(ordner, port, ids, pid = process.pid, kennung = null) {
+  const ziel = path.join(dateien(ordner).tabs, registerName(pid, kennung));
   fs.mkdirSync(path.dirname(ziel), { recursive: true });
   const tmp = `${ziel}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ pid, port, ziele: [...ids] }));
+  fs.writeFileSync(tmp, JSON.stringify({ pid, port, kennung, ziele: [...ids] }));
   fs.renameSync(tmp, ziel);
 }
 
 /** Removes the register file of session `pid`. */
-export function vergiss(ordner, pid = process.pid) {
+export function vergiss(ordner, pid = process.pid, kennung = null) {
   try {
-    fs.unlinkSync(path.join(dateien(ordner).tabs, `${pid}.json`));
+    fs.unlinkSync(path.join(dateien(ordner).tabs, registerName(pid, kennung)));
   } catch {
     /* none */
   }
 }
 
+/** Renews the modification time of the register file: the sign of life that a session still runs. */
+export function beruehre(ordner, pid = process.pid, kennung = null) {
+  try {
+    const jetzt = new Date();
+    fs.utimesSync(path.join(dateien(ordner).tabs, registerName(pid, kennung)), jetzt, jetzt);
+  } catch {
+    /* no file (yet) */
+  }
+}
+
 /**
  * Closes the tabs of sessions that died without cleaning up (killed, crashed) and deletes their register
- * files. Living sessions and our own stay. A file whose Chrome does not answer stays for a week, in case
- * Chrome is only busy. Returns the pids that were cleaned.
+ * files. Living sessions and our own stay. A session counts as dead when its pid is gone, or when its
+ * file carries a `kennung` and has had no sign of life for 5 minutes (the pid may have been reused). Our own
+ * file is the one named `<eigenePid>-<eigeneKennung>.json` (without a kennung: any file of our pid). A file
+ * whose Chrome does not answer stays for a week, in case Chrome is only busy. Returns the pids that were cleaned.
  */
-export async function aufraeumen(ordner, port, eigenePid = process.pid) {
+export async function aufraeumen(ordner, port, eigenePid = process.pid, eigeneKennung = null) {
   const ordnerTabs = dateien(ordner).tabs;
   let namen;
   try {
-    namen = fs.readdirSync(ordnerTabs).filter((n) => /^\d+\.json$/.test(n));
+    namen = fs.readdirSync(ordnerTabs).filter((n) => /^\d+(-[a-z0-9]+)?\.json$/.test(n));
   } catch {
     return [];
   }
@@ -314,7 +345,18 @@ export async function aufraeumen(ordner, port, eigenePid = process.pid) {
     } catch {
       continue;
     }
-    if (!eintrag || !Number.isInteger(eintrag.pid) || eintrag.pid === eigenePid || istLebendig(eintrag.pid)) continue;
+    if (!eintrag || !Number.isInteger(eintrag.pid)) continue;
+    const eigen = eigeneKennung ? name === registerName(eigenePid, eigeneKennung) : eintrag.pid === eigenePid;
+    if (eigen) continue;
+    if (istLebendig(eintrag.pid)) {
+      let verstummt = false;
+      try {
+        verstummt = Boolean(eintrag.kennung) && Date.now() - fs.statSync(datei).mtimeMs > LEBENSZEICHEN_ALT_MS;
+      } catch {
+        /* gone */
+      }
+      if (!verstummt) continue;
+    }
     const ziel = Number.isInteger(eintrag.port) ? eintrag.port : port;
     const seiten = await holeSeiten(ziel);
     if (seiten === null) {
@@ -441,7 +483,7 @@ function belegtText(fremd) {
  *
  * Options: `kind`, `ein`, `aus`, `port`, `ordner`; `pid` (for tests), `beiEnde(code)` (default process.exit),
  * `protokoll(text)`, `fehler(text)` (stderr), `signale`/`wachhund` (false in tests inside one process),
- * `elternPid`. Returns `beenden(grund, code)`, which runs once.
+ * `elternPid`, `kennung` (names the register file: <pid>-<kennung>.json), `lebenszeichenMs`. Returns `beenden(grund, code)`, which runs once.
  */
 export function starteProxy({
   kind,
@@ -456,6 +498,8 @@ export function starteProxy({
   signale = true,
   wachhund = true,
   elternPid = process.ppid,
+  kennung = Math.random().toString(36).slice(2, 10).padEnd(8, "0"),
+  lebenszeichenMs = LEBENSZEICHEN_MS,
 }) {
   const d = dateien(ordner);
   /** key(id) → {art: "neu"|"fokus"|"stopp", ...}; only requests that need work after the answer. */
@@ -569,7 +613,7 @@ export function starteProxy({
         );
         if (ids.length) {
           eigene.push(...ids);
-          registriere(ordner, port, eigene, pid);
+          registriere(ordner, port, eigene, pid, kennung);
           protokoll(`tab: ${ids.join(",")}`);
         }
       } finally {
@@ -617,6 +661,12 @@ export function starteProxy({
   }, 10000);
   aufraeumTakt.unref();
 
+  // The sign of life of the register file (only while there is one).
+  const lebensTakt = setInterval(() => {
+    if (eigene.length) beruehre(ordner, pid, kennung);
+  }, lebenszeichenMs);
+  lebensTakt.unref();
+
   // End -----------------------------------------------------------------------------------------------
 
   function beenden(grund, code = 0) {
@@ -624,6 +674,7 @@ export function starteProxy({
     beendet = (async () => {
       protokoll(`ende: ${grund}`);
       clearInterval(aufraeumTakt);
+      clearInterval(lebensTakt);
       if (wachTakt) clearInterval(wachTakt);
       try {
         fokusAbgeben(d.fokus, pid);
@@ -651,19 +702,31 @@ export function starteProxy({
           }
         }
       };
+      // What did not demonstrably close stays in the register file, for the next start to clean up.
+      let rest = [...eigene];
       const tabsSchliessen = async () => {
         try {
-          const zu = await Promise.race([
-            schliesseTabs(port, eigene, { sperre: d.sperre, pid }),
-            pause(5000, true).then(() => []),
+          const r = await Promise.race([
+            schliesseTabsGenau(port, eigene, { sperre: d.sperre, pid }),
+            pause(5000, true).then(() => null),
           ]);
-          if (zu.length) protokoll(`geschlossen: ${zu.join(",")}`);
+          if (r) {
+            rest = r.offen;
+            if (r.geschlossen.length) protokoll(`geschlossen: ${r.geschlossen.join(",")}`);
+          } else protokoll("tabs: zeitlich abgebrochen");
         } catch (e) {
           meldeFehler(e, "Tabs");
         }
       };
       await Promise.all([kindStoppen(), tabsSchliessen()]);
-      vergiss(ordner, pid);
+      try {
+        if (rest.length) {
+          registriere(ordner, port, rest, pid, kennung);
+          protokoll(`tabs offen: ${rest.join(",")}`);
+        } else vergiss(ordner, pid, kennung);
+      } catch (e) {
+        meldeFehler(e, "Register");
+      }
       // Let what is already written to stdout leave before the process may exit.
       await new Promise((r) => {
         try {

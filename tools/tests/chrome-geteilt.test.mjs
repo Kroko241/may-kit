@@ -1,6 +1,6 @@
 /**
  * Tests of chrome-geteilt-kern.mjs and, end to end, of chrome-geteilt.mjs with a fake Chrome (node:http) and a
- * fake MCP server. Run: node --test tools/tests
+ * fake MCP server. Run: node --test tools/tests/chrome-geteilt.test.mjs
  * Never touches a real Chrome: every port here belongs to a fake Chrome of this file.
  */
 import assert from "node:assert/strict";
@@ -13,6 +13,7 @@ import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   aufraeumen,
+  beruehre,
   dateien,
   fokusAbgeben,
   fokusNehmen,
@@ -23,6 +24,8 @@ import {
   nimmSperre,
   registriere,
   schliesseTabs,
+  schliesseTabsGenau,
+  vergiss,
   zeilenTeiler,
 } from "../chrome-geteilt-kern.mjs";
 
@@ -59,6 +62,7 @@ async function starteFakeChrome() {
   let zaehler = 0;
   const seiten = [{ id: "start-0", type: "page", url: "about:blank", title: "" }];
   const sonstige = [{ id: "ext-0", type: "background_page", url: "chrome-extension://x/", title: "" }];
+  let schliessenKaputt = false;
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://127.0.0.1");
     const json = (code, body) => {
@@ -74,6 +78,7 @@ async function starteFakeChrome() {
       return json(200, seite);
     }
     if (url.pathname.startsWith("/json/close/")) {
+      if (schliessenKaputt) return json(500, { error: "kaputt" });
       const id = decodeURIComponent(url.pathname.slice("/json/close/".length));
       const i = seiten.findIndex((s) => s.id === id);
       if (i < 0) return json(404, { error: "No such target id" });
@@ -86,6 +91,7 @@ async function starteFakeChrome() {
   return {
     port: server.address().port,
     seiten,
+    schliessenKaputt: (an) => (schliessenKaputt = an),
     urls: () => seiten.map((s) => s.url),
     ids: () => seiten.map((s) => s.id),
     oeffne: (url) => {
@@ -358,6 +364,76 @@ describe("aufraeumen, registriere", () => {
   it("ohne Ordner kein Fehler", async () => {
     assert.deepEqual(await aufraeumen(path.join(ordner, "gibt-es-nicht"), chrome.port), []);
   });
+
+  it("W13: zwei Dateien gleicher PID mit verschiedener Kennung bestehen nebeneinander", () => {
+    fs.rmSync(dateien(ordner).tabs, { recursive: true, force: true });
+    registriere(ordner, chrome.port, ["a"], 4242, "aaaa1111");
+    registriere(ordner, chrome.port, ["b"], 4242, "bbbb2222");
+    assert.deepEqual(fs.readdirSync(dateien(ordner).tabs).sort(), ["4242-aaaa1111.json", "4242-bbbb2222.json"]);
+    vergiss(ordner, 4242, "aaaa1111");
+    assert.deepEqual(fs.readdirSync(dateien(ordner).tabs), ["4242-bbbb2222.json"]);
+  });
+
+  it("W13: lebender PID mit Kennung und 10 Minuten altem Lebenszeichen gilt als tot; ein frisches bleibt", async () => {
+    fs.rmSync(dateien(ordner).tabs, { recursive: true, force: true });
+    const lebt = lebender();
+    try {
+      const idAlt = chrome.oeffne("https://verstummt.test/");
+      const idFrisch = chrome.oeffne("https://frisch.test/");
+      registriere(ordner, chrome.port, [idAlt], lebt.pid, "altalt11");
+      registriere(ordner, chrome.port, [idFrisch], lebt.pid, "frisch22");
+      const alt = new Date(Date.now() - 10 * 60_000);
+      fs.utimesSync(path.join(dateien(ordner).tabs, `${lebt.pid}-altalt11.json`), alt, alt);
+      const bereinigt = await aufraeumen(ordner, chrome.port, process.pid, "eigen333");
+      assert.deepEqual(bereinigt, [lebt.pid]);
+      assert.ok(!chrome.ids().includes(idAlt));
+      assert.ok(chrome.ids().includes(idFrisch));
+      assert.deepEqual(fs.readdirSync(dateien(ordner).tabs), [`${lebt.pid}-frisch22.json`]);
+      // beruehre erneuert das Lebenszeichen
+      const datei = path.join(dateien(ordner).tabs, `${lebt.pid}-frisch22.json`);
+      fs.utimesSync(datei, alt, alt);
+      beruehre(ordner, lebt.pid, "frisch22");
+      assert.ok(Date.now() - fs.statSync(datei).mtimeMs < 60_000);
+      assert.deepEqual(await aufraeumen(ordner, chrome.port, process.pid, "eigen333"), []);
+    } finally {
+      lebt.kill();
+    }
+  });
+
+  it("W13: die eigene Datei (PID und Kennung) bleibt, auch mit altem Lebenszeichen", async () => {
+    fs.rmSync(dateien(ordner).tabs, { recursive: true, force: true });
+    registriere(ordner, chrome.port, ["x"], process.pid, "eigen333");
+    const alt = new Date(Date.now() - 10 * 60_000);
+    fs.utimesSync(path.join(dateien(ordner).tabs, `${process.pid}-eigen333.json`), alt, alt);
+    assert.deepEqual(await aufraeumen(ordner, chrome.port, process.pid, "eigen333"), []);
+    assert.equal(fs.readdirSync(dateien(ordner).tabs).length, 1);
+  });
+});
+
+describe("schliesseTabsGenau", () => {
+  let chrome;
+  before(async () => (chrome = await starteFakeChrome()));
+  after(() => chrome.ende());
+
+  it("meldet, was zu ging und was offen blieb", async () => {
+    const a = chrome.oeffne("https://a.test/");
+    const b = chrome.oeffne("https://b.test/");
+    chrome.schliessenKaputt(true);
+    const kaputt = await schliesseTabsGenau(chrome.port, [a, b, "gibt-es-nicht"]);
+    assert.deepEqual(kaputt.geschlossen, []);
+    assert.deepEqual(kaputt.offen.sort(), [a, b].sort());
+    chrome.schliessenKaputt(false);
+    const gut = await schliesseTabsGenau(chrome.port, [a, b]);
+    assert.deepEqual(gut.geschlossen.sort(), [a, b].sort());
+    assert.deepEqual(gut.offen, []);
+  });
+
+  it("Chrome antwortet nicht: alle ids bleiben offen", async () => {
+    const tot = await starteFakeChrome();
+    const port = tot.port;
+    await tot.ende();
+    assert.deepEqual(await schliesseTabsGenau(port, ["x", "y"]), { geschlossen: [], offen: ["x", "y"] });
+  });
 });
 
 describe("Messsperre", () => {
@@ -459,7 +535,16 @@ function starteSitzung(chrome, ordner, extraEnv = {}, wrapper = WRAPPER) {
       proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "initialize", params: {} }) + "\n");
       assert.ok(await warteBis(() => antworten.has(id), 15000), `kein initialize (stderr: ${stderr})`);
     },
-    registerDatei: () => path.join(dateien(ordner).tabs, `${proc.pid}.json`),
+    // <pid>-<kennung>.json: the kennung is the proxy's own; a path that does not exist when there is no file.
+    registerDatei: () => {
+      try {
+        const name = fs.readdirSync(dateien(ordner).tabs).find((n) => new RegExp(`^${proc.pid}-[a-z0-9]+\\.json$`).test(n));
+        if (name) return path.join(dateien(ordner).tabs, name);
+      } catch {
+        /* no folder */
+      }
+      return path.join(dateien(ordner).tabs, `${proc.pid}-keine.json`);
+    },
     ende: () => proc.stdin.end(),
   };
   return sitzung;
@@ -639,6 +724,43 @@ describe("Ende zu Ende", () => {
       assert.equal(await a.beendet, 0);
     } finally {
       fs.rmSync(allein, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("W14: Buchdatei bleibt, solange Tabs offen sind", () => {
+  it("Schließen scheitert: die Datei bleibt mit der id; der nächste Start räumt auf", async () => {
+    const chrome = await starteFakeChrome();
+    const ordner = tempOrdner();
+    const sitzungen = [];
+    try {
+      const a = starteSitzung(chrome, ordner);
+      sitzungen.push(a);
+      await a.bereit();
+      await a.rufe("new_page", { url: "https://haengt.test/" });
+      assert.ok(await warteBis(() => fs.existsSync(a.registerDatei())));
+      const datei = a.registerDatei();
+      const id = chrome.seiten.find((x) => x.url === "https://haengt.test/").id;
+      chrome.schliessenKaputt(true);
+      a.ende();
+      await a.beendet;
+      assert.ok(chrome.ids().includes(id), "der Tab ist noch offen");
+      assert.ok(fs.existsSync(datei), "die Buchdatei muss bleiben");
+      assert.deepEqual(JSON.parse(fs.readFileSync(datei, "utf8")).ziele, [id]);
+      assert.match(a.log(), /tabs offen: /);
+
+      chrome.schliessenKaputt(false);
+      const b = starteSitzung(chrome, ordner);
+      sitzungen.push(b);
+      await b.bereit();
+      assert.ok(await warteBis(() => !chrome.ids().includes(id)), "Tab von A wurde nicht aufgeräumt");
+      assert.ok(await warteBis(() => !fs.existsSync(datei)), "Buchdatei von A bleibt liegen");
+      b.ende();
+      await b.beendet;
+    } finally {
+      for (const x of sitzungen) x.proc.kill();
+      await chrome.ende();
+      fs.rmSync(ordner, { recursive: true, force: true });
     }
   });
 });
