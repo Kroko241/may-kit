@@ -29,6 +29,8 @@ import { StringDecoder } from "node:string_decoder";
 const HTTP_MS = 2000;
 const FOKUS_ALT_MS = 30 * 60 * 1000;
 const NEU_ABLAUF_MS = 120 * 1000;
+/** A url of the new tab that does not match the answer is read a second time after this long. */
+const URL_NACHLESE_MS = 200;
 const FOKUS_ABLAUF_MS = 15 * 60 * 1000;
 /** A measurement call the client cancelled lets go of the lock after this long. */
 const ABBRUCH_FOKUS_MS = 120 * 1000;
@@ -301,8 +303,12 @@ function registerName(pid, kennung) {
 export function registriere(ordner, port, ids, pid = process.pid, kennung = null) {
   const ziel = path.join(dateien(ordner).tabs, registerName(pid, kennung));
   fs.mkdirSync(path.dirname(ziel), { recursive: true });
+  schreibeRegister(ziel, { pid, port, kennung, ziele: [...ids] });
+}
+
+function schreibeRegister(ziel, eintrag) {
   const tmp = `${ziel}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ pid, port, kennung, ziele: [...ids] }));
+  fs.writeFileSync(tmp, JSON.stringify(eintrag));
   fs.renameSync(tmp, ziel);
 }
 
@@ -327,7 +333,7 @@ export function beruehre(ordner, pid = process.pid, kennung = null) {
 
 /**
  * Closes the tabs of sessions that died without cleaning up (killed, crashed) and deletes their register
- * files. Living sessions and our own stay. A session counts as dead when its pid is gone, or when its
+ * files; a file with tabs that did not close keeps those, for the next start. Living sessions and our own stay. A session counts as dead when its pid is gone, or when its
  * file carries a `kennung` and has had no sign of life for 5 minutes (the pid may have been reused). Our own
  * file is the one named `<eigenePid>-<eigeneKennung>.json` (without a kennung: any file of our pid). A file
  * whose Chrome does not answer stays for a week, in case Chrome is only busy. Returns the pids that were cleaned.
@@ -372,10 +378,21 @@ export async function aufraeumen(ordner, port, eigenePid = process.pid, eigeneKe
       }
       if (!alt) continue;
     } else {
-      await schliesseTabs(ziel, Array.isArray(eintrag.ziele) ? eintrag.ziele : [], {
+      const { offen } = await schliesseTabsGenau(ziel, Array.isArray(eintrag.ziele) ? eintrag.ziele : [], {
         sperre: dateien(ordner).sperre,
         pid: eigenePid,
       });
+      if (offen.length) {
+        try {
+          // The old modification time stays: a fresh one would count as a sign of life of that session.
+          const { atime, mtime } = fs.statSync(datei);
+          schreibeRegister(datei, { ...eintrag, ziele: offen });
+          fs.utimesSync(datei, atime, mtime);
+        } catch {
+          /* the file stays as it was */
+        }
+        continue;
+      }
     }
     try {
       fs.unlinkSync(datei);
@@ -478,11 +495,13 @@ export function fokusAbgeben(datei, pid = process.pid) {
  * one `[selected]` line anywhere in it means it was tampered with (or is unclear) and yields no `ausgewaehlt`.
  * Only the answer of `new_page` ever adds an id to the own list, and only with `pruefung`
  * `{ url, title, hoechste }` (the new tab as Chrome itself lists it, and the highest page id seen so far),
- * which then also demands: every line of the last `## Pages` block is `<id>: <title> (<url>)` or `<id>: <url>`
- * (so a title that broke the line is no list), the selected line names exactly the new tab's url, Chrome's title of
- * the tab has no line break, and the selected id is higher than every other id of the block and than every id
- * seen before (chrome-devtools-mcp numbers pages with one counter that only grows: McpContext.js `nextPageId++`).
- * Returns `hoechste` too: the highest id of the checked block.
+ * which then also demands: in the last `## Pages` block the selected line is `<id>: <title> (<url>)` or
+ * `<id>: <url>` and names exactly the new tab's url, Chrome's title of the tab has no line break, and the selected
+ * id is higher than every other id of the block and than every id seen before (chrome-devtools-mcp numbers pages
+ * with one counter that only grows: McpContext.js `nextPageId++`). Other lines that are no page line (a foreign tab
+ * with an empty url or a `data:` url with blanks) are skipped, a page number they start with still counts; such a
+ * line with `[selected]` in it makes the list void.
+ * Returns `hoechste` too: the highest id of the checked block; `andereUrl: true` when only the url did not match.
  */
 export function seitenIdsAus(antwort, pruefung = null) {
   const leer = { ausgewaehlt: null, neuVerbunden: false, hoechste: null };
@@ -498,7 +517,12 @@ export function seitenIdsAus(antwort, pruefung = null) {
   if (gewaehlt.length !== 1) return { ...leer, neuVerbunden };
   if (!pruefung) return { ausgewaehlt: gewaehlt[0], neuVerbunden, hoechste: null };
   const geprueft = strengePagesListe(text, pruefung);
-  return { ausgewaehlt: geprueft?.ausgewaehlt ?? null, neuVerbunden, hoechste: geprueft?.hoechste ?? null };
+  return {
+    ausgewaehlt: geprueft?.ausgewaehlt ?? null,
+    neuVerbunden,
+    hoechste: geprueft?.hoechste ?? null,
+    ...(geprueft?.andereUrl ? { andereUrl: true } : {}),
+  };
 }
 
 const URL_MUSTER = "[A-Za-z][A-Za-z0-9+.-]*:\\S*";
@@ -519,15 +543,23 @@ function strengePagesListe(text, { url, title = "", hoechste = 0 }) {
   const kopf = zeilen.lastIndexOf("## Pages");
   if (kopf < 0) return null;
   const block = [];
+  /** Page numbers of skipped lines: they still count for "the selected id is the highest". */
+  const uebergangen = [];
   for (let i = kopf + 1; i < zeilen.length && !zeilen[i].startsWith("## "); i++) {
     if (zeilen[i] === "") continue;
     const z = seitenZeile(zeilen[i]);
-    if (!z) return null;
-    block.push(z);
+    if (z) {
+      block.push(z);
+      continue;
+    }
+    if (zeilen[i].includes("[selected]")) return null;
+    const nummer = /^(\d+):/.exec(zeilen[i]);
+    if (nummer) uebergangen.push(Number(nummer[1]));
   }
   const gewaehlt = block.filter((z) => z.gewaehlt);
-  if (gewaehlt.length !== 1 || gewaehlt[0].url !== url) return null;
-  const rest = block.filter((z) => !z.gewaehlt).map((z) => z.id);
+  if (gewaehlt.length !== 1) return null;
+  if (gewaehlt[0].url !== url) return { andereUrl: true };
+  const rest = [...block.filter((z) => !z.gewaehlt).map((z) => z.id), ...uebergangen];
   const id = gewaehlt[0].id;
   if (id <= Math.max(hoechste, 0, ...rest)) return null;
   return { ausgewaehlt: id, hoechste: id };
@@ -741,8 +773,16 @@ export function starteProxy({
         // and the call demonstrably opened exactly one new tab (the same check as for the tab ids above). Anything
         // unclear leaves the list as it is: that session cannot use page tools then, which is the safe side.
         if (!misslungen && neu.length === 1) {
-          const tab = nachher?.find((p) => p.id === neu[0]);
-          const s = seitenIdsAus(antwort, { url: tab?.url, title: tab?.title ?? "", hoechste: hoechsteSeitenId });
+          const pruefe = (seiten) => {
+            const tab = seiten?.find((p) => p.id === neu[0]);
+            return seitenIdsAus(antwort, { url: tab?.url, title: tab?.title ?? "", hoechste: hoechsteSeitenId });
+          };
+          let s = pruefe(nachher);
+          // The tab may have moved on (redirect) between the answer and the list: look once more, at the same tab.
+          if (s.andereUrl) {
+            await pause(URL_NACHLESE_MS);
+            s = pruefe(await holeSeiten(port));
+          }
           if (s.ausgewaehlt !== null) {
             eigeneSeitenIds.add(s.ausgewaehlt);
             hoechsteSeitenId = s.hoechste;
@@ -767,41 +807,67 @@ export function starteProxy({
     }
   }
 
+  /** Set while an answer to new_page is held back until its pageId is taken: later lines queue behind it. */
+  let stau = null;
+
+  function stelleAn(schritt) {
+    const eigener = (stau ?? Promise.resolve())
+      .then(schritt)
+      .catch((e) => meldeFehler(e, "Server-Zeile"))
+      .finally(() => {
+        if (stau === eigener) stau = null;
+        nachArbeit.delete(eigener);
+      });
+    stau = eigener;
+    // beenden waits for it: a held answer should still leave.
+    nachArbeit.add(eigener);
+  }
+
+  /** One line of the server; returns a promise only when the answer is written later (new_page). */
+  function verarbeite(zeile) {
+    // Parsed only when something waits for an answer, or the line may say that all page ids are void.
+    if (wartend.size === 0 && !zeile.includes("Page ids have changed")) return schreibe(zeile);
+    let antwort;
+    try {
+      antwort = JSON.parse(zeile);
+    } catch {
+      return schreibe(zeile);
+    }
+    const istAntwort =
+      antwort && !Array.isArray(antwort) && antwort.method === undefined && ("result" in antwort || "error" in antwort);
+    const eintrag = istAntwort ? wartend.get(key(antwort.id)) : undefined;
+    if (eintrag?.art === "init") {
+      // The rules for sessions go into the instructions of the server's initialize answer.
+      wartend.delete(key(antwort.id));
+      try {
+        schreibe(JSON.stringify(mitAnweisungen(antwort, anweisungen({ port, profil }))));
+      } catch (e) {
+        meldeFehler(e, "Anweisungen");
+        schreibe(zeile);
+      }
+      return;
+    }
+    // new_page: the client gets the answer only after the pageId is ours, or its next call would be refused.
+    const halten = eintrag?.art === "neu";
+    if (!halten) schreibe(zeile);
+    if (!istAntwort) return;
+    if (seitenIdsAus(antwort).neuVerbunden) {
+      eigeneSeitenIds.clear();
+      protokoll("seiten-ids verworfen");
+    }
+    if (!eintrag) return;
+    wartend.delete(key(antwort.id));
+    const arbeit = nachAntwort(eintrag, antwort).catch((e) => meldeFehler(e, "Antwort"));
+    if (halten) return arbeit.then(() => schreibe(zeile));
+    nachArbeit.add(arbeit);
+    arbeit.finally(() => nachArbeit.delete(arbeit));
+  }
+
   const vomKind = zeilenTeiler(
     (zeile) => {
-      // Parsed only when something waits for an answer, or the line may say that all page ids are void.
-      if (wartend.size === 0 && !zeile.includes("Page ids have changed")) return schreibe(zeile);
-      let antwort;
-      try {
-        antwort = JSON.parse(zeile);
-      } catch {
-        return schreibe(zeile);
-      }
-      const istAntwort =
-        antwort && !Array.isArray(antwort) && antwort.method === undefined && ("result" in antwort || "error" in antwort);
-      const eintrag = istAntwort ? wartend.get(key(antwort.id)) : undefined;
-      if (eintrag?.art === "init") {
-        // The rules for sessions go into the instructions of the server's initialize answer.
-        wartend.delete(key(antwort.id));
-        try {
-          schreibe(JSON.stringify(mitAnweisungen(antwort, anweisungen({ port, profil }))));
-        } catch (e) {
-          meldeFehler(e, "Anweisungen");
-          schreibe(zeile);
-        }
-        return;
-      }
-      schreibe(zeile);
-      if (!istAntwort) return;
-      if (seitenIdsAus(antwort).neuVerbunden) {
-        eigeneSeitenIds.clear();
-        protokoll("seiten-ids verworfen");
-      }
-      if (!eintrag) return;
-      wartend.delete(key(antwort.id));
-      const arbeit = nachAntwort(eintrag, antwort).catch((e) => meldeFehler(e, "Antwort"));
-      nachArbeit.add(arbeit);
-      arbeit.finally(() => nachArbeit.delete(arbeit));
+      if (stau) return stelleAn(() => verarbeite(zeile));
+      const spaeter = verarbeite(zeile);
+      if (spaeter) stelleAn(() => spaeter);
     },
     (e) => {
       if (!(e instanceof SyntaxError)) meldeFehler(e, "Server-Zeile");

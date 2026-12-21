@@ -15,7 +15,7 @@
 // The system language comes from MAY_KIT_LOCALE (install.ps1 passes the Windows display language),
 // else LC_ALL, LC_MESSAGES, LANG, else the JavaScript runtime's locale.
 // A backup <settings.json>.bak-<stamp> is written only when the file actually changes; the file is
-// written atomically (temp file, then rename), and of the backups in the kit's stamp format the
+// written atomically (temp file, then rename; a symlink stays a link, its target is written), and of the backups in the kit's stamp format the
 // newest 5 are kept (others, e.g. settings.json.bak-deck, stay).
 // A file that is no valid JSON object ends with exit 1 and changes nothing; a BOM or an empty file is fine.
 const fs = require("fs");
@@ -133,15 +133,17 @@ for (const [m, v] of Object.entries(cfg.modelSettings || {})) {
 // Compare content, not formatting: an unchanged file is never rewritten (a BOM stays then).
 if (JSON.stringify(JSON.parse(roh.trim() ? roh : "{}")) !== JSON.stringify(cfg)) {
   if (exists) fs.copyFileSync(file, `${file}.bak-${stamp}`);
+  // A symlinked settings.json (dotfiles) stays a link: the rename goes onto its target, the temp file beside it.
+  const ziel = exists ? fs.realpathSync(file) : file;
   // The temp file gets the mode of the file it replaces (settings.json may be 0600), else 0600.
   let mode = 0o600;
-  try { if (exists) mode = fs.statSync(file).mode & 0o777; } catch { /* keep 0600 */ }
-  const tmp = `${file}.tmp-${process.pid}`;
+  try { if (exists) mode = fs.statSync(ziel).mode & 0o777; } catch { /* keep 0600 */ }
+  const tmp = `${ziel}.tmp-${process.pid}`;
   try { fs.unlinkSync(tmp); } catch { /* no leftover of an earlier run with this pid */ }
   try {
     fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", { mode, flag: "wx" });
     fs.chmodSync(tmp, mode);
-    fs.renameSync(tmp, file);
+    fs.renameSync(tmp, ziel);
   } catch (e) {
     try { fs.unlinkSync(tmp); } catch { /* never written */ }
     throw e;

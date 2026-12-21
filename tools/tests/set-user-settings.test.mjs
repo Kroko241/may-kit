@@ -42,6 +42,25 @@ function lauf(file, stamp, ...dirs) {
 const lies = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 
 describe("set-user-settings.cjs", () => {
+  it("a symlinked settings.json stays a link, its target gets the content", (t) => {
+    const { file, d } = arbeitsordner();
+    const ziel = path.join(d, "dotfiles", "settings.json");
+    fs.mkdirSync(path.dirname(ziel));
+    fs.writeFileSync(ziel, JSON.stringify({ foo: 1 }));
+    try {
+      fs.symlinkSync(ziel, file, "file");
+    } catch {
+      return t.skip("no right to make symlinks");
+    }
+    const r = lauf(file, "20261221000000", mod(d, "a"));
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(fs.lstatSync(file).isSymbolicLink(), "the link stays");
+    assert.equal(lies(ziel).outputStyle, "Marius");
+    assert.equal(lies(ziel).foo, 1);
+    assert.deepEqual(fs.readdirSync(path.dirname(ziel)), ["settings.json"], "no temp file left");
+    assert.deepEqual(lies(`${file}.bak-20261221000000`), { foo: 1 });
+  });
+
   it("W8: a file with a BOM is read", () => {
     const { file, d } = arbeitsordner("\uFEFF" + JSON.stringify({ foo: 1 }));
     const r = lauf(file, "20261221000000", mod(d, "a"));

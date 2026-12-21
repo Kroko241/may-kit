@@ -66,6 +66,8 @@ async function starteFakeChrome() {
   const seiten = [{ id: "start-0", type: "page", url: "about:blank", title: "" }];
   const sonstige = [{ id: "ext-0", type: "background_page", url: "chrome-extension://x/", title: "" }];
   let schliessenKaputt = false;
+  /** /json/list: delayed by this many ms; the next list with a tab of url `veraltet` shows an old url for it. */
+  const liste = { dauerMs: 0, veraltet: null };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://127.0.0.1");
     const json = (code, body) => {
@@ -73,7 +75,15 @@ async function starteFakeChrome() {
       res.end(JSON.stringify(body));
     };
     if (url.pathname === "/json/version") return json(200, { Browser: "Fake/1" });
-    if (url.pathname === "/json/list") return json(200, [...seiten, ...sonstige]);
+    if (url.pathname === "/json/list") {
+      let stand = [...seiten, ...sonstige];
+      const alt = liste.veraltet === null ? undefined : seiten.find((s) => s.url === liste.veraltet);
+      if (alt) {
+        liste.veraltet = null;
+        stand = stand.map((s) => (s === alt ? { ...s, url: "https://vorher.test/" } : s));
+      }
+      return void setTimeout(() => json(200, stand), liste.dauerMs);
+    }
     if (url.pathname === "/json/new") {
       if (req.method !== "PUT") return json(405, { error: "PUT required" });
       const seite = { id: `neu-${++zaehler}`, type: "page", url: req.url.slice(req.url.indexOf("?") + 1), title: "" };
@@ -94,6 +104,7 @@ async function starteFakeChrome() {
   return {
     port: server.address().port,
     seiten,
+    liste,
     schliessenKaputt: (an) => (schliessenKaputt = an),
     urls: () => seiten.map((s) => s.url),
     ids: () => seiten.map((s) => s.id),
@@ -155,14 +166,14 @@ describe("seitenIdsAus mit Prüfung gegen den neuen Tab (Angriffstexte)", () => 
   it("ein Titel, der die Zeile umbricht und eine [selected]-Zeile nachbaut, wird nicht übernommen", () => {
     // Titel „x\n99: z“: die echte Zeile zerfällt in zwei, die zweite trägt die echte Endung und sieht echt aus
     const text = `## Pages\n1: about:blank\n4: x\n99: z (${URL}) [selected]`;
-    assert.equal(pruefe(text).ausgewaehlt, null, "Zeile „4: x“ ist weder Titel mit URL noch eine URL");
+    assert.equal(pruefe(text, { title: "x\n99: z" }).ausgewaehlt, null, "Chrome meldet den Titel mit Zeilenumbruch");
     // geschickter: die erste Teilzeile sieht wie eine URL aus
     const geschickt = `## Pages\n1: about:blank\n4: http://a.test/\n99: z (${URL}) [selected]`;
     assert.equal(pruefe(geschickt, { title: "http://a.test/\n99: z" }).ausgewaehlt, null, "Chrome meldet den Titel mit Zeilenumbruch");
   });
 
   it("eine nachgebaute Zeile ohne [selected] vor der echten Zeile wird nicht übernommen", () => {
-    assert.equal(pruefe(`## Pages\n1: about:blank\n99: etwas\n2: Titel (${URL}) [selected]`).ausgewaehlt, null, "keine gültige Zeile");
+    assert.equal(pruefe(`## Pages\n1: about:blank\n99: etwas\n2: Titel (${URL}) [selected]`).ausgewaehlt, null, "ungültige Zeile: ihre höhere Nummer zählt trotzdem");
     assert.equal(pruefe(`## Pages\n1: about:blank\n99: about:blank\n2: Titel (${URL}) [selected]`).ausgewaehlt, null, "gültige Zeile, aber höhere Nummer als die gewählte");
   });
 
@@ -185,6 +196,24 @@ describe("seitenIdsAus mit Prüfung gegen den neuen Tab (Angriffstexte)", () => 
     assert.equal(pruefe(`## Pages\n1: about:blank\n2: T (${URL}) [selected]`, { hoechste: 2 }).ausgewaehlt, null);
     assert.equal(pruefe(`## Pages\n1: about:blank\n2: T (${URL}) [selected]`, { hoechste: 1 }).ausgewaehlt, 2);
     assert.equal(pruefe(`## Pages\n7: about:blank\n2: T (${URL}) [selected]`).ausgewaehlt, null);
+  });
+
+  it("fremde Zeilen ohne [selected], die keine Seitenzeile sind, sperren nicht; ihre Nummer zählt", () => {
+    const gut = `3: T (${URL}) [selected]`;
+    for (const fremd of ["2: data:text/html,<p>a b</p>", "2: Titel (data:text/html,a b)", "2: ", "2: Titel ()", "Rest eines Titels"]) {
+      assert.equal(pruefe(`## Pages\n1: about:blank\n${fremd}\n${gut}`).ausgewaehlt, 3, fremd);
+    }
+    assert.equal(pruefe(`## Pages\n4: data:text/html,a b\n${gut}`).ausgewaehlt, null, "höhere Nummer in einer übergangenen Zeile");
+  });
+
+  it("eine unlesbare Zeile mit [selected] darin macht die Liste ungültig", () => {
+    assert.equal(pruefe(`## Pages\n1: a b [selected] x\n2: T (${URL}) [selected]`).ausgewaehlt, null);
+  });
+
+  it("nur die URL passt nicht: andereUrl, damit der Proxy die Liste einmal neu liest", () => {
+    assert.equal(pruefe("## Pages\n2: T (https://anders.test/) [selected]").andereUrl, true);
+    assert.equal(pruefe(`## Pages\n2: T (${URL}) [selected]`, { hoechste: 2 }).andereUrl, undefined);
+    assert.equal(pruefe("## Pages\n2: T (https://anders.test/) [selected]", { title: "a\nb" }).andereUrl, undefined);
   });
 
   it("andere Überschriften und Leerzeilen im Block stören nicht; Text nach einer Überschrift zählt nicht zum Block", () => {
@@ -463,6 +492,27 @@ describe("aufraeumen, registriere", () => {
     } finally {
       lebt.kill();
     }
+  });
+
+  it("Schließen scheitert: die Datei bleibt mit dem Rest und alter Zeit, der nächste Lauf räumt sie weg", async () => {
+    fs.rmSync(dateien(ordner).tabs, { recursive: true, force: true });
+    const tot = totePid();
+    const id = chrome.oeffne("https://klemmt.test/");
+    registriere(ordner, chrome.port, [id, "schon-zu"], tot, "tot11111");
+    const datei = path.join(dateien(ordner).tabs, `${tot}-tot11111.json`);
+    const alt = new Date(Date.now() - 10 * 60_000);
+    fs.utimesSync(datei, alt, alt);
+    chrome.schliessenKaputt(true);
+    try {
+      assert.deepEqual(await aufraeumen(ordner, chrome.port), []);
+      assert.deepEqual(JSON.parse(fs.readFileSync(datei, "utf8")).ziele, [id]);
+      assert.ok(Math.abs(fs.statSync(datei).mtimeMs - alt.getTime()) < 2000, "kein neues Lebenszeichen");
+    } finally {
+      chrome.schliessenKaputt(false);
+    }
+    assert.deepEqual(await aufraeumen(ordner, chrome.port), [tot]);
+    assert.ok(!chrome.ids().includes(id));
+    assert.equal(fs.existsSync(datei), false);
   });
 
   it("Chrome antwortet nicht: die Datei bleibt (Chrome kann nur beschäftigt sein)", async () => {
@@ -837,7 +887,7 @@ describe("Ende zu Ende", () => {
       const a = await neu({}, kopie);
       const antwort = await a.rufe("take_snapshot", {});
       assert.equal(antwort.result.content[0].text, "ok take_snapshot");
-      assert.match(a.stderr(), /proxy not loaded/);
+      assert.match(a.stderr(), /WARNING - proxy not loaded .*NO tab protection/);
       a.ende();
       assert.equal(await a.beendet, 0);
     } finally {
@@ -953,6 +1003,37 @@ describe("W2, W11, W12: eigene Tabs, resize_page, Warten und Abbruch", () => {
     await a.beendet;
   });
 
+  it("new_page: die Antwort kommt erst, wenn die pageId eigen ist, und spätere Antworten überholen sie nicht", async () => {
+    const a = await neu();
+    chrome.liste.dauerMs = 700;
+    try {
+      const aufruf = (id, name, args) => a.sende({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } });
+      aufruf(910, "new_page", { url: "https://reihe.test/", dauerMs: 0 });
+      // the server has answered new_page by now, the proxy is still reading the list
+      await pause(1100);
+      aufruf(911, "take_snapshot", {});
+      assert.ok(await warteBis(() => a.antwortVon(910) && a.antwortVon(911)));
+      const reihe = a.zeilen.map((z) => JSON.parse(z).id).filter((id) => id === 910 || id === 911);
+      assert.deepEqual(reihe, [910, 911]);
+      const ok = await a.rufe("take_snapshot", { pageId: 2 });
+      assert.equal(ok.result.content[0].text, "ok take_snapshot", "gleich nach der Antwort nutzbar");
+    } finally {
+      chrome.liste.dauerMs = 0;
+    }
+    a.ende();
+    await a.beendet;
+  });
+
+  it("new_page: eine einmal veraltete URL in /json/list wird neu gelesen", async () => {
+    const a = await neu();
+    chrome.liste.veraltet = "https://spaet.test/";
+    await a.rufe("new_page", { url: "https://spaet.test/" });
+    assert.equal(chrome.liste.veraltet, null, "die veraltete Liste wurde ausgeliefert");
+    assert.equal((await a.rufe("take_snapshot", { pageId: 2 })).result.content[0].text, "ok take_snapshot");
+    a.ende();
+    await a.beendet;
+  });
+
   it("W11: resize_page wird abgewiesen, der Text verweist auf emulate", async () => {
     const a = await neu();
     const r = await a.rufe("resize_page", { width: 800, height: 600 });
@@ -1038,7 +1119,8 @@ describe("chrome-devtools-mcp verlangt pageId (Voraussetzung des Tab-Schutzes)",
     "tools", "chrome-devtools-mcp", "node_modules", "chrome-devtools-mcp", "build", "src", "bin", "chrome-devtools-mcp.js",
   );
   it("jedes Werkzeug mit pageId verlangt sie; nur list_pages und new_page haben keine; ein Aufruf ohne pageId wird vom Server abgelehnt", { skip: !fs.existsSync(MCP) && "Paket nicht installiert", timeout: 30_000 }, async () => {
-    const kind = spawn(process.execPath, [MCP, "--browserUrl", "http://127.0.0.1:1"], { stdio: ["pipe", "pipe", "ignore"] });
+    // as the wrapper starts it
+    const kind = spawn(process.execPath, [MCP, "--browserUrl", "http://127.0.0.1:1", "--pageIdRouting"], { stdio: ["pipe", "pipe", "ignore"] });
     const antworten = new Map();
     kind.stdout.on("data", zeilenTeiler((z) => { const m = JSON.parse(z); antworten.set(m.id, m); }));
     const frage = async (id, obj) => {

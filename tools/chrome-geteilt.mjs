@@ -144,7 +144,9 @@ if (process.env.CHROME_GETEILT_PROXY !== "aus") {
   try {
     kern = await import("./chrome-geteilt-kern.mjs");
   } catch (e) {
-    console.error(`chrome-geteilt: proxy not loaded (${e.message}), starting without it.`);
+    console.error(
+      `chrome-geteilt: WARNING - proxy not loaded (${e.message}). Starting without it: NO tab protection (this session can operate and close the tabs of others), no measurement lock, no tabs closed at the end, no rules for sessions. Repair may-kit (tools/chrome-geteilt-kern.mjs) and restart the session.`,
+    );
   }
 }
 
@@ -161,7 +163,11 @@ if (!kern) {
         }
       }
     : () => {};
-  const kind = spawn(process.execPath, [MCP_BIN, "--browserUrl", BROWSER_URL], { stdio: ["pipe", "pipe", "inherit"] });
+  // pageIdRouting is what the tab protection of the proxy rests on (every page tool names its page): asked for by
+  // name, not left to the package's default.
+  const kind = spawn(process.execPath, [MCP_BIN, "--browserUrl", BROWSER_URL, "--pageIdRouting"], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
   kind.on("error", (e) => {
     console.error(`chrome-geteilt: cannot start the MCP server: ${e.message}`);
     process.exit(1);

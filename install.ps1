@@ -195,10 +195,6 @@ if ($RemoveChrome) {
 
     if ($ready) {
         if (-not (Test-Path $toolsDir)) { New-Item -ItemType Directory -Path $toolsDir | Out-Null }
-        # Leftovers of earlier package swaps (a cut-off run, a folder a virus scanner held): clear them away.
-        foreach ($rest in @(Get-ChildItem $toolsDir -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^chrome-devtools-mcp\.(neu|alt)-\d{4}-\d{2}-\d{2}-\d{6}$' })) {
-            try { Remove-Item $rest.FullName -Recurse -Force -ErrorAction Stop } catch { }
-        }
         Set-KitLink $chromeSrc $chromeLink 'File' 'tools\chrome-geteilt.mjs'
 
         # The version file alone proves nothing: an install that was cut off leaves it without the program.
@@ -221,6 +217,12 @@ if ($RemoveChrome) {
             catch { if (Test-Path $mcpAlt) { Move-Item -LiteralPath $mcpAlt -Destination $mcpDir }; throw }
             if (Test-Path $mcpAlt) { try { Remove-Item $mcpAlt -Recurse -Force -ErrorAction Stop } catch { Write-Host "note      $mcpAlt stays until the next run" } }
             Write-Host "installed chrome-devtools-mcp $chromeMcpVersion"
+        }
+
+        # Leftovers of earlier package swaps (a cut-off run, a folder a virus scanner held): clear them away. Only
+        # here, with the package in place: after a swap that was cut off, a .alt- folder may hold the only copy.
+        foreach ($rest in @(Get-ChildItem $toolsDir -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^chrome-devtools-mcp\.(neu|alt)-\d{4}-\d{2}-\d{2}-\d{6}$' })) {
+            try { Remove-Item $rest.FullName -Recurse -Force -ErrorAction Stop } catch { }
         }
 
         if ($entry -eq 'ours') {

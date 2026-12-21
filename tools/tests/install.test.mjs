@@ -124,4 +124,25 @@ describe("install.ps1", () => {
     assert.ok(fs.existsSync(path.join(pkg, "marker.txt")), "the installed package must stay");
     assert.deepEqual(fs.readdirSync(path.join(claude, "tools")).filter((x) => /\.(neu|alt)-/.test(x)), []);
   });
+
+  it("a failed install with the package missing keeps the .alt folder of a cut-off swap", opts, async (t) => {
+    if (!linkOk) return t.skip("no right to make symlinks");
+    const heim = neuesHeim();
+    const claude = path.join(heim, ".claude");
+    const rest = path.join(claude, "tools", "chrome-devtools-mcp.alt-2026-01-01-000000");
+    fs.mkdirSync(rest, { recursive: true });
+    fs.writeFileSync(path.join(rest, "marker.txt"), "alt");
+    fs.writeFileSync(
+      path.join(heim, ".claude.json"),
+      JSON.stringify({ mcpServers: { "chrome-devtools": { command: "node", args: [path.join(claude, "tools", "chrome-geteilt.mjs")] } } }),
+    );
+    const r = await laufe(heim, {
+      npm_config_registry: "http://127.0.0.1:9/",
+      npm_config_fetch_retries: "0",
+      npm_config_fetch_timeout: "3000",
+      npm_config_cache: path.join(heim, "npm-cache"),
+    });
+    assert.equal(r.code, 3, r.stdout + r.stderr);
+    assert.ok(fs.existsSync(path.join(rest, "marker.txt")), "the only copy must stay");
+  });
 });
