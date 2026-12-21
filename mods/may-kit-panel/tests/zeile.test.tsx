@@ -740,6 +740,37 @@ test('pause: the order to carry on is dropped when the person writes between the
   expect(b.toasts.join()).toContain('Panel order dropped')
 })
 
+// Review 8ef967c, L1: a report in that moment does not lose the order: it is decided anew at the end of the report's turn.
+for (const [fall, antwort, geht] of [
+  ['its turn asks nothing: the chat carries on', 'Noted: the tests are green.', true],
+  ['its turn asks the person: the chat waits', 'The tests are red. Shall I fix them first?', false],
+] as const)
+  test(`pause: a report between the end of the pause and the order to carry on; ${fall} (review 8ef967c, L1)`, async ($, on) => {
+    const b = autoBuehne($, on, false)
+    await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+    await b.person('go')
+    await b.beginn('t1')
+    b.pauseSetzen(true)
+    await b.pollen()
+    b.antwortSetzen('State secured.')
+    await b.ende('t1')
+    b.pauseSetzen(false)
+    for (let i = 0; i < 300 && !b.toasts.join().includes('Pause over: this chat carries on'); i++) {
+      await b.uhr.advance(10)
+      await b.uhr.settle()
+    }
+    expect(b.vomPlugin.filter(t => t === FORTSETZEN)).toEqual([])
+    await $.prompt.submit({ text: 'Background task finished', wait: false, isMeta: true, origin: { kind: 'task-notification' } } as never)
+    await b.beginn('t2', 'Background task finished')
+    await b.uhr.advance(200)
+    await b.uhr.settle()
+    expect(b.vomPlugin.filter(t => t === FORTSETZEN)).toEqual([])
+    b.antwortSetzen(antwort)
+    await b.ende('t2')
+    await b.warten()
+    expect(b.vomPlugin.filter(t => t === FORTSETZEN)).toEqual(geht ? [FORTSETZEN] : [])
+  })
+
 // 2026-12-05, pause: one order into the running turn, once; after the pause the chat carries on.
 test('pause: a running turn gets one order to stop, and one to carry on once the pause is lifted', async ($, on) => {
   const b = autoBuehne($, on, false)
@@ -1437,13 +1468,13 @@ test('machine-switch pause: a chat the person writes to at the very moment the p
 })
 
 // The new machine: handover files lying in the repo's .claude/uebergabe/ (the chats there have lost their history).
-function uebergabenImRepo(on: Parameters<TestBody>[1], dateien: Record<string, string>, mehr: { transkript?: string; beiLesen?: (name: string) => void } = {}) {
+function uebergabenImRepo(on: Parameters<TestBody>[1], dateien: Record<string, string>, mehr: { transkript?: string; beiLesen?: (name: string) => void; beiListe?: () => Promise<unknown> } = {}) {
   const norm = (p: string) => p.split(String.fromCharCode(92)).join('/')
-  on('fs.list', (_, e, next) =>
-    norm(e.path).endsWith('/.claude/uebergabe')
-      ? ({ value: [...Object.keys(dateien).map(name => ({ name, kind: 'file', size: 1, mtimeMs: 1, isLink: false })), { name: 'README.md', kind: 'file', size: 1, mtimeMs: 1, isLink: false }, { name: 'alt', kind: 'dir', size: 0, mtimeMs: 0, isLink: false }] } as never)
-      : next(e),
-  )
+  on('fs.list', async (_, e, next) => {
+    if (!norm(e.path).endsWith('/.claude/uebergabe')) return next(e)
+    await mehr.beiListe?.()
+    return { value: [...Object.keys(dateien).map(name => ({ name, kind: 'file', size: 1, mtimeMs: 1, isLink: false })), { name: 'README.md', kind: 'file', size: 1, mtimeMs: 1, isLink: false }, { name: 'alt', kind: 'dir', size: 0, mtimeMs: 0, isLink: false }] } as never
+  })
   on('fs.read', (_, e, next) => {
     if (mehr.transkript !== undefined && norm(e.path).endsWith('/transcript.jsonl')) return { value: mehr.transkript } as never
     const name = norm(e.path).split('/.claude/uebergabe/')[1]
@@ -1538,6 +1569,25 @@ test('machine switch, new machine: the list is read fresh at the press — a fil
   expect(b.speicher.get('pause')).toBeUndefined()
   expect(b.vomPlugin).toHaveLength(1)
   expect(b.vomPlugin[0]).toContain('`.claude/uebergabe/7.md`')
+})
+
+test('machine switch: a double click whose second press reads the repo slowly does not start the pause (review 8ef967c, L2)', async ($, on) => {
+  const b = teamBuehne($, on, 's-4')
+  const dauer: number[] = []
+  uebergabenImRepo(on, {}, { beiListe: () => new Promise(r => setTimeout(r, dauer.shift() ?? 0)) })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.warten()
+  const zeile = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  dauer.push(1, 900)
+  const erster = zeile.press({ key: 'rechner' })
+  await new Promise(r => setTimeout(r, 100))
+  await Promise.all([erster, zeile.press({ key: 'rechner' })])
+  expect(dauer).toEqual([])
+  expect(b.speicher.get('pause')).toBeUndefined()
+  // a press of its own afterwards confirms
+  await zeile.press({ key: 'rechner' })
+  await zeile.unmount()
+  expect(b.speicher.get('pause')).toMatchObject({ an: true, art: 'rechner' })
 })
 
 test('machine switch, new machine: a second press after the takeover takes nothing over again (review 2026-12-15, M2); ⏏ is the pause button there', async ($, on) => {
@@ -2716,7 +2766,7 @@ test('controller: each word of the person carries the end of the answer they rep
   expect(w).toEqual([{ at: expect.any(Number), text: 'yes', vorher: '**Done:** part one.\n**Open:** Shall 1 start part two?' }])
 })
 
-test('controller: a hidden comment in the answer does not go along as what the person read (K4)', async ($, on) => {
+test('controller: an answer with a hidden comment gives no text the person read before their word (K4, review 08d22a7)', async ($, on) => {
   const b = teamBuehne($, on, 'c-1')
   b.zustand.set('auto', true)
   arbeiterSetzen(b, ['1'])
@@ -2734,7 +2784,9 @@ test('controller: a hidden comment in the answer does not go along as what the p
   await b.ende('t1')
   await b.warten()
   const w = (b.speicher.get('befehl:w1') as { wortlaut?: { text: string; vorher?: string }[] }).wortlaut
-  expect(w?.[0]?.vorher).toBe('**Open:** Soll 1 die Tests starten?')
+  expect(w).toHaveLength(1)
+  expect(w?.[0]).toMatchObject({ text: 'ja' })
+  expect(w?.[0]?.vorher).toBeUndefined()
 })
 
 // review e6c8479, H1: a worker's report or a notification ends a second turn before the person types
@@ -2907,6 +2959,51 @@ test('controller: after a reload of the panel, orders written before it are not 
   await b.ende('t1')
   await b.warten()
   expect(b.speicher.has('befehl:w1')).toBe(false)
+})
+
+test('controller: after a reload whose read of the newest message fails, a report\'s turn does not send the old orders again (review 8ef967c, Medium)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['1'])
+  const liste = [zeile('user', 'Tell 1 to start.', 'u1'), zeile('assistant', ['WORKER ORDER → 1 · Sonnet high', '```', 'Start part one.', '```'].join('\n'), 'a1')]
+  b.zeilenSetzen(liste)
+  let fehlschlag = true
+  b.beiNachrichtenSetzen(a => {
+    if (fehlschlag && a.last === 1) throw new Error('slow host')
+  })
+  await alsController(b, $)
+  // a peer's report starts a turn without a user row; its answer holds no order
+  await b.beginn('t2')
+  fehlschlag = false
+  liste.push(zeile('assistant', 'Noted the report of 1.', 'a2'))
+  b.antwortSetzen('Noted the report of 1.')
+  await b.ende('t2')
+  await b.warten()
+  expect(b.speicher.has('befehl:w1')).toBe(false)
+  // the mark is set again: the next turn's order goes, also one before its closing text
+  liste.push(zeile('user', 'And part two.', 'u3'), zeile('assistant', ['WORKER ORDER → 1 · Sonnet high', '```', 'Start part two.', '```'].join('\n'), 'a3'), zeile('assistant', 'Sent.', 'a4'))
+  await b.person('And part two.')
+  await b.beginn('t3')
+  b.antwortSetzen('Sent.')
+  await b.ende('t3')
+  await b.warten()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ text: 'Start part two.' })
+})
+
+test('controller: in a new conversation an order before the closing text of the first turn still goes', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('auto', true)
+  arbeiterSetzen(b, ['1'])
+  const liste: ReturnType<typeof zeile>[] = []
+  b.zeilenSetzen(liste)
+  await alsController(b, $)
+  await b.person('Tell 1 to start.')
+  await b.beginn('t1')
+  liste.push(zeile('user', 'Tell 1 to start.', 'u1'), zeile('assistant', ['WORKER ORDER → 1 · Sonnet high', '```', 'Start part one.', '```'].join('\n'), 'a1'), zeile('assistant', 'Sent.', 'a2'))
+  b.antwortSetzen('Sent.')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ text: 'Start part one.' })
 })
 
 test('controller: when the marked message is gone (compaction, rewind), only this turn\'s closing text counts (Befund 6)', async ($, on) => {

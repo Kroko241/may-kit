@@ -1725,13 +1725,19 @@ async function weiterMachen($: Dollar, p: Pausiert, antwort?: string) {
   if (offeneFrage(text) || letzteFrage) return $.ui.toast(t.pauseFrage)
   $.ui.toast(t.pauseWeiter)
   // without wait: false, so it waits until the session rests; a message of the person's or another source's, or a
-  // pause, that comes before it enters overtakes it (review 05233ff, L1: the same check as every follow-up order)
+  // pause, that comes before it enters overtakes it (review 05233ff, L1: the same check as every follow-up order). After
+  // another source's (a report) it is decided anew on what that turn answers, not lost (review 8ef967c, L1)
   const seit = { person: personBei, andere: andereBei }
   const spr = await read($, sprache).catch((): Sprache => 'en')
   spaeter($, async () => {
     // written to in the moment before it goes: dropped here already (the submit hook checks the wait until the chat rests)
-    if (auftragUeberholt(seit, { person: personBei, andere: andereBei, pauseFremd: pauseAn && !pauseUebernommen })) return $.ui.toast(TEXTE[spr].auftragUeberholt)
-    return folgeAuftrag($, p.art === 'konto' ? TEXTE[spr].kontoFortsetzen : TEXTE[spr].pauseFortsetzen, spr, seit)
+    const ueberholt = auftragUeberholt(seit, { person: personBei, andere: andereBei, pauseFremd: pauseAn && !pauseUebernommen })
+    if (!ueberholt && (await folgeAuftrag($, p.art === 'konto' ? TEXTE[spr].kontoFortsetzen : TEXTE[spr].pauseFortsetzen, spr, seit))) return
+    if (personBei === seit.person && andereBei !== seit.andere) {
+      // the message's turn runs or is about to: its end decides; over already: now
+      if (laufend !== null || andereBei > rundeBei) weiterNachRunde = p
+      else await weiterMachen($, p)
+    } else if (ueberholt) $.ui.toast(TEXTE[spr].auftragUeberholt)
   })
 }
 
@@ -2223,6 +2229,8 @@ let wartTakt = 0
  * and sent that turn's orders again. null: not known (no ranged read yet, a host without uuids, after /clear).
  */
 let verteiltBis: string | null = null
+/** The conversation held no message when `verteiltBis` was last set (a new chat, a /clear): all of it is new. */
+let verteiltLeer = false
 /** The team role carried over a /clear, like auto mode. undefined: nothing to carry. */
 let teamNachClear: TeamRolle | null | undefined
 /**
@@ -2734,9 +2742,10 @@ const NACHRICHTEN_MAX = 4096
  * The text the controller wrote since the last turn's end: every assistant message after `verteiltBis`, read
  * on in batches. When the marked message is gone (compaction, rewind: the read is refused), only this turn's
  * closing text `schluss`, which certainly is this turn's (review bc3a4ff: the reach-back of textDerRunde would
- * bring the old duplicate back), and the mark goes to the newest message. Without a mark (no read yet since
- * /clear, a host without uuids) the last turn as before, `{ last: 400 }` (a turn longer than that loses its
- * earliest blocks there).
+ * bring the old duplicate back), and the mark goes to the newest message. The same without a mark whose read failed
+ * (review 8ef967c, Medium: the last 400 messages held an order already sent). Only where nothing can have been sent
+ * before (`verteiltLeer`), or on a host without uuids, the last turn as before, `{ last: 400 }` (a turn longer than
+ * that loses its earliest blocks there).
  */
 async function neueBloeckeLesen($: Dollar, schluss: string, bis: string | null = null): Promise<string> {
   type Zeile = { role: string; text: string; toolResults?: readonly unknown[]; uuid?: string }
@@ -2766,6 +2775,13 @@ async function neueBloeckeLesen($: Dollar, schluss: string, bis: string | null =
       verteiltBis = letzte
     }
   }
+  const leer = verteiltLeer
+  verteiltLeer = false
+  if (!leer && !hostOhneUuids) {
+    if (bis !== null) verteiltBis = bis
+    else await verteiltBisSetzen($).catch(() => undefined)
+    return schluss
+  }
   const msgs = (await $.session.messages({ last: 400 }).catch(() => $.session.messages())) as Zeile[] | { deny: string }
   if (!Array.isArray(msgs)) return schluss
   verteiltBis = msgs.at(-1)?.uuid ?? null
@@ -2780,6 +2796,7 @@ async function neueBloeckeLesen($: Dollar, schluss: string, bis: string | null =
 async function verteiltBisSetzen($: Dollar) {
   const msgs = (await $.session.messages({ last: 1 }).catch(() => null)) as { uuid?: string }[] | { deny: string } | null
   verteiltBis = Array.isArray(msgs) ? (msgs.at(-1)?.uuid ?? null) : null
+  verteiltLeer = Array.isArray(msgs) && msgs.length === 0
 }
 
 /**
@@ -3181,6 +3198,7 @@ export const register: Register = on => {
       rundeAbUuid = null
       rundeAbNr++
       verteiltBis = null
+      verteiltLeer = true
       hintergrundListe = []
       rundeReview = null
       auftragAktiv = false
@@ -3743,6 +3761,7 @@ export const register: Register = on => {
     // each chat's order. A press lifts it as ▶ does, and lifting never sends an order to carry on (the work lies on the
     // other machine now); a press during a pause for the internet or an account switch turns that one into it.
     const rechnerDruecken = async () => {
+      const gedrueckt = Date.now()
       let liste: string[] = []
       if (!pauseJetzt) {
         // the list as it is now, not the poll's of up to 30 s ago
@@ -3756,7 +3775,7 @@ export const register: Register = on => {
       }
       // starting the pause for every chat needs a second press, with handovers lying there or not; lifting it needs none (C4)
       if (!rechnerPauseJetzt) {
-        const z = zweiterDruck(bestaetigung, 'rechner', Date.now())
+        const z = zweiterDruck(bestaetigung, 'rechner', gedrueckt, Date.now())
         bestaetigung = z.stand
         if (!z.los) return $.ui.toast(liste.length > 0 ? t.rechnerBestaetigen(liste.length) : t.bestaetigen.rechner)
       }

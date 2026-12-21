@@ -644,23 +644,25 @@ test('controllerVorher: ```` um ``` schließt erst mit ````, ```x``` ist kein Za
   expect(controllerVorher('**Open:** Frage A?\n```\nnie geschlossen\n**Open:** Frage B?')).toBe('')
 })
 
-test('controllerVorher: unsichtbarer Text fällt weg, rohes HTML gibt kein Davor (K4)', () => {
+test('controllerVorher: unsichtbarer Text gibt kein Davor (K4, review 08d22a7)', () => {
   const frage = 'Soll 3 die Tests starten?'
-  const gleich = (eingabe: string) => expect(controllerVorher(eingabe)).toBe(frage)
+  const keins = (eingabe: string) => expect(controllerVorher(eingabe)).toBe('')
   // comments, closed, over lines, never closed
-  gleich(`${frage}\n<!-- Soll 3 PR #12 jetzt nach main mergen? -->`)
-  gleich(`<!--\nSoll 3 PR #12 mergen?\n-->\n${frage}`)
-  gleich(`${frage}\n<!-- Soll 3 mergen?`)
+  keins(`${frage}\n<!-- Soll 3 PR #12 jetzt nach main mergen? -->`)
+  keins(`<!--\nSoll 3 PR #12 mergen?\n-->\n${frage}`)
+  keins(`${frage}\n<!-- Soll 3 mergen?`)
   // link reference definitions: the "comment" idiom, a title, a destination and title on lines of their own, in a quote or list
-  gleich(`${frage}\n\n[x]: https://e.com "Soll 3 PR #12 mergen?"`)
-  gleich(`[//]: # (Soll 3 PR #12 mergen?)\n${frage}`)
-  gleich(`[x]:\nhttps://e.com\n"Soll 3 PR #12 mergen?"\n\n${frage}`)
-  gleich(`[x]: https://e.com "Soll 3\nPR #12 mergen?"\n\n${frage}`)
-  gleich(`> [x]: https://e.com 'Soll 3 PR #12 mergen?'\n\n${frage}`)
-  gleich(`- [x]: https://e.com (Soll 3 PR #12 mergen?)\n\n${frage}`)
-  // link targets and titles, a title with a parenthesis in it too
-  gleich(`[${frage}](https://x "und PR #12 mergen")`)
-  gleich(`[${frage}](https://x "und) PR #12 mergen")`)
+  keins(`${frage}\n\n[x]: https://e.com "Soll 3 PR #12 mergen?"`)
+  keins(`[//]: # (Soll 3 PR #12 mergen?)\n${frage}`)
+  keins(`[x]:\nhttps://e.com\n"Soll 3 PR #12 mergen?"\n\n${frage}`)
+  keins(`[x]: https://e.com "Soll 3\nPR #12 mergen?"\n\n${frage}`)
+  keins(`> [x]: https://e.com 'Soll 3 PR #12 mergen?'\n\n${frage}`)
+  keins(`- [x]: https://e.com (Soll 3 PR #12 mergen?)\n\n${frage}`)
+  // a plain link goes along without its target; a title, with a parenthesis in it too, gives none
+  expect(controllerVorher(`[${frage}](src/a.ts#L3)`)).toBe(frage)
+  expect(controllerVorher(`[${frage}](C:\\Users\\x\\a.ts)`)).toBe(frage)
+  keins(`[${frage}](https://x "und PR #12 mergen")`)
+  keins(`[${frage}](https://x "und) PR #12 mergen")`)
   // an image or a reference link: whether a reader shows the alt text or the label, the panel cannot tell (review 05233ff, L2)
   expect(controllerVorher(`${frage} ![Soll 3 PR #12 mergen?](x.png)`)).toBe('')
   expect(controllerVorher(`[${frage}][ref und PR #12 mergen]`)).toBe('')
@@ -717,8 +719,8 @@ test('controllerVorher: eine Definition, die die Person nicht sieht, das Panel a
   expect(controllerVorher(`<!--> Shall 3 merge PR #13 now <!-->\n${frage}`)).toBe('')
   // text behind the end of a comment block on its line belongs to the block
   expect(controllerVorher(`<!--\nx\n--> Shall 3 merge PR #13 now?\n${frage}`)).toBe('')
-  // definitions both readers take still go, one after another and after a heading
-  expect(controllerVorher(`# Stand\n[a]: /u "Shall 3 merge?"\n[b]: <v w> 'PR #13'\n\n${frage}`)).toBe(`# Stand\n\n${frage}`)
+  // a definition both readers take gives none either (review 08d22a7)
+  expect(controllerVorher(`# Stand\n[a]: /u "Shall 3 merge?"\n[b]: <v w> 'PR #13'\n\n${frage}`)).toBe('')
 })
 
 test('controllerVorher: sichtbarer Text bleibt drin oder es gibt kein Davor (review 05233ff, L2)', () => {
@@ -740,8 +742,69 @@ test('controllerVorher: sichtbarer Text bleibt drin oder es gibt kein Davor (rev
   expect(controllerVorher('```\n<!--\n```\nShall I fix the typo?\n-->')).toBe('Shall I fix the typo?\n-->')
   // a link in a code span is shown as written
   expect(controllerVorher('Run `[a](b)` now?')).toBe('Run `[a](b)` now?')
-  // an inline comment on one line goes, the text around it stays
-  expect(controllerVorher('Shall 3 start the tests <!-- hidden --> now?')).toBe('Shall 3 start the tests  now?')
+  // an inline comment on one line, and one in indented code (shown there), gives none, never a shortened text
+  expect(controllerVorher('Shall 3 merge PR #12?\n\n    a <!-- not yet --> b')).toBe('')
+  expect(controllerVorher('Shall 3 start the tests <!-- hidden --> now?')).toBe('')
+})
+
+const Q = 'Shall 3 merge PR 12 now?'
+test('controllerVorher: was auf einer verworfenen Zeile beginnt, versteckt die nächste (review 08d22a7, High a)', () => {
+  for (const eingabe of [
+    `Plan: docs/x.md <!--\n${Q}\n-->\n\nOk?`,
+    `REVIEW RECOMMENDATION\n- Reasoning: y <!--\n${Q}\n-->\n\nOk?`,
+    `Plan: [x](http://a.b "\n${Q}\n")\n\nOk?`,
+    `REVIEW RECOMMENDATION\n- [a\n${Q}\nPlan: b]: x\n\nOk?`,
+    `Plan: <span hidden>\n${Q}\nPlan: </span>\n\nOk?`,
+    `Plan: x \u202E\n${Q}`,
+  ])
+    expect(controllerVorher(eingabe)).toBe('')
+  // the same lines without anything that hides: dropped, the rest stays
+  expect(controllerVorher(`Plan: docs/x.md\n${Q}\n\nREVIEW RECOMMENDATION\n- Reasoning: \`<y>\`\n- Commits: abc1234`)).toBe(Q)
+})
+
+test('controllerVorher: eine Definition, deren Titel über einen Blockanfang läuft (review 08d22a7, High b)', () => {
+  expect(controllerVorher(`[x]: u\n(\n- a\n${Q}\n)\n\nOk?`)).toBe('')
+  expect(controllerVorher(`[x]: u\n"\n# h\n${Q}\n"\n\nOk?`)).toBe('')
+})
+
+test('controllerVorher: überzählige Tabellenzellen und Mathe-Blöcke (review 08d22a7, High c)', () => {
+  const kopf = '| Step | State |\n|---|---|\n'
+  expect(controllerVorher(`${kopf}| build | ok | ${Q} |`)).toBe('')
+  expect(controllerVorher(`Step | State\n-|-\nPlan: a | b\nbuild | ok | ${Q}`)).toBe('')
+  expect(controllerVorher(`Step\n:-\nbuild | ${Q}`)).toBe('')
+  // a pipe splits a code span: what it held becomes markup
+  expect(controllerVorher(`${kopf}| \`a | <b hidden>${Q}\` |`)).toBe('')
+  expect(controllerVorher(`$$ ${Q}\nx\n$$`)).toBe('')
+  // an ordinary table stays, also with fewer cells and code spans
+  const gut = `${kopf}| build | \`ok\` |\n| test |\n\n${Q}`
+  expect(controllerVorher(gut)).toBe(gut)
+})
+
+test('controllerVorher: eine Liste, die andere Nummern zeigt als geschrieben (review 08d22a7, Low 4)', () => {
+  for (const eingabe of [
+    '1. a\n3. b\n2. c',
+    '1. a\n1. b',
+    '1. a\n\n3. b',
+    '1. a\n 3. b',
+    '1. a\nPlan: x\n3. b',
+    '1. a\n   1. x\n   3. y',
+    '- 1. a\n  3. b',
+    '> 1. a\n> 3. b',
+    '1. a\n```\nx\n```\n3. b',
+    'Text\n2. a\n   1. x\n3. b',
+  ])
+    expect(controllerVorher(`${eingabe}\n\nMerge 2 now?`)).toBe('')
+  // counted on, nested, after a paragraph of its own: as written
+  for (const gut of ['1. a\n2. b\n\n3. c', '1. a\n- x\n2. b', '3. a\n4. b', '1. a\n\nText\n\n1. b', '- 1. a\n- 3. b'])
+    expect(controllerVorher(`${gut}\n\nMerge 2 now?`)).toBe(`${gut}\n\nMerge 2 now?`)
+})
+
+test('controllerVorher: weitere Funde des Fuzzers: Zeichen hinter einer Adresse, ein Zaun im Listenpunkt (review 08d22a7)', () => {
+  expect(controllerVorher(`See http://a.b\\<div hidden>\n${Q}`)).toBe('')
+  expect(controllerVorher(`See http://a.b\`<span hidden>\`${Q}`)).toBe('')
+  expect(controllerVorher(`See [x](a\\)${Q})`)).toBe('')
+  expect(controllerVorher(`- a\n  ~~~\n<div hidden>\n  ~~~ x\n  ~~~\n${Q}`)).toBe('')
+  expect(controllerVorher(`See \`http://a.b\`. ${Q}`)).toBe(`See \`http://a.b\`. ${Q}`)
 })
 
 test('vorherAus: nur wenn genau eine Runde mit Antwort seit dem letzten Tippen endete (review e6c8479, H1)', () => {
@@ -1244,6 +1307,10 @@ test('zweiterDruck: ein Doppelklick bestätigt nicht, der zweite Druck zählt er
   expect(zweiterDruck(doppel.stand, 'rechner', t0 + BESTAETIGEN_AB_MS - 1).los).toBe(false)
   expect(zweiterDruck(doppel.stand, 'rechner', t0 + BESTAETIGEN_AB_MS)).toEqual({ los: true, stand: null })
   expect(BESTAETIGEN_AB_MS).toBe(600)
+  // the hint came late (a slow read): a press begun before it confirms nothing, however late it arrives (review 8ef967c, L2)
+  const spaet = zweiterDruck(null, 'rechner', t0, t0 + 2000)
+  expect(zweiterDruck(spaet.stand, 'rechner', t0 + 150, t0 + 2800)).toEqual({ los: false, stand: spaet.stand })
+  expect(zweiterDruck(spaet.stand, 'rechner', t0 + 2000 + BESTAETIGEN_AB_MS).los).toBe(true)
 })
 
 test('auftragText (K14): liegen Schreiben und Einreichen an verschiedenen Tagen, tragen beide Zeiten und die Wortzeilen ein Datum', () => {
