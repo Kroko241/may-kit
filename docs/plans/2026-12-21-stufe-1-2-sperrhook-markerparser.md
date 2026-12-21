@@ -1,6 +1,6 @@
 # Plan: Stufe 1 (Befehlserkennung des Sperr-Hooks) und Stufe 2 (Markerparser des Panels)
 
-**Status (21.12.): Stufe 1 umgesetzt (`e144ec3` auf `dev`, gepusht), Review dazu steht aus. Stufe 2 ist fertig geplant und offen.**
+**Status (21.12.): Stufe 1 umgesetzt und geprüft (`e144ec3`, Review-Korrekturen `f40d619`, beide auf `dev`, gepusht). Stufe 2 ist fertig geplant und offen.**
 
 Grundlage: `docs/reviews/2026-12-21-gesamtreview.md`, Abschnitt „Vorschlag der Stufen“, Befunde S1, S5, S6, S7 (Stufe 1) und K1, K2, K3, K6, K7, K9 (Stufe 2). Auftrag von Marius am 21.12.: „ja, fang mit stufe 1 und 2 an … entscheide das [Modell] und switche“.
 
@@ -107,11 +107,32 @@ Version: `mods/may-kit-panel/.claude-plugin/plugin.json` 0.19.0 → 0.19.1.
 
 ## Stand (21.12., nach dem Kontowechsel)
 
-- Stufe 1: fertig, `e144ec3`, gepusht. Das Opus-Review dazu steht aus; Befunde kommen hier unter „Review findings e144ec3“.
+- Stufe 1: fertig, `e144ec3` und `f40d619`, gepusht. Das Opus-Review ist gelaufen, siehe „Review findings e144ec3“.
 - Stufe 2: geplant, nichts umgesetzt. Nächster Schritt: Tests nach 2.5 schreiben, dann `kern.ts` nach 2.1–2.4, dann `traegtHinweis`, der Halbsatz in `CLAUDE.md` §3c, Version 0.19.1.
 - Verworfen: ein neuer Shell-Tokenizer (zu groß für die belegten Lücken); `if`/`while`/`until` als Trennwörter (schneiden Argumente ab, stattdessen Hüllen vor `git`); Marker im Zaun generell als Beispiel (der Compact-Befehl, der Review-Block und der Eskalationsblock stehen regelgemäß im Zaun, deshalb „Zaunkopf“); ein Hinweis im Zitat als echt (kein Vorkommen, und der Stil zeigt so seine Beispiele).
 - Nebenbefund, nicht im Bericht: Am 21.12. schickte das Panel „Komprimiert. Weiter mit dem nächsten Abschnitt.“ (`kern.ts:73`, `register.tsx:635`), obwohl die Antwort davor mit einer Frage endete. Der Auslöser (Auto-Modus `register.tsx:1009` oder Compact-Knopf `:3019`) ist nicht geprüft; gehört zu Stufe 5.
 - Bei Marius offen aus dem Review: S2, W4, W5, R1.
+
+## Review findings e144ec3
+
+Opus-Review am 21.12. (Subagent, high): kein Critical, kein High. Behoben in `f40d619`.
+
+| Nr. | Grad | Befund | Ergebnis |
+|---|---|---|---|
+| 1 | Medium | Die Kommentarregel verwarf den Rest der Zeile auch dort, wo die Shell keinen Kommentar liest (`a\ #b`, `${x:-a #b}`) | fixed: Der Text bleibt, nur die Anführungszeichen gehen |
+| 2 | Medium | Eine Klammer in Daten oder einem `case`-Muster ließ ein `cd` aus der inneren Shell hinaus | fixed: eigene Marken statt Klammern; behaltene Zeichenketten ohne Trennzeichen; nach `)` gilt das alte Verzeichnis nur in diesem Repo |
+| 3 | Medium | Backtick galt in bash in doppelten Anführungszeichen als Fluchtzeichen (bestand vorher) | fixed |
+| 4 | Medium | Innere Shells mit Optionswerten, `-ec`, `cmd /c`, Shell über Pfad in Anführungszeichen (bestand vorher) | fixed |
+| 5 | Low | `"$(git stash)"` und `` `git stash` `` wurden nicht gelesen (bestand vorher) | fixed |
+| 6 | Low | `freigeben <Pfad>` gab im Hook alle Sperren frei | fixed |
+| 7 | Low | Exponentielle Laufzeit in `HUELLE_ARG` | fixed |
+| 8 | Low | Quadratische Laufzeit der Shell-Prüfung | fixed |
+| 9 | Low | Eine Testzusicherung zu S7 griff nicht | fixed |
+| 10 | Low | Veralteter Kommentar | fixed |
+
+Geprüft: 54 Tests grün, fünf davon scheitern an `e144ec3`; der Differenzvergleich des Prüfers (22.846 Eingaben, beide Shells, zwei Verzeichnisse) zeigt gegen den Stand vor `e144ec3` und gegen `e144ec3` je 0 Fälle „vorher geschützt, jetzt nicht“.
+
+Bekannte Lücken, die bleiben (bestanden vorher, nicht Teil der Stufe): ein `cd` im Rumpf einer Funktion gilt als ausgeführt; `cat <<EOF | sh` mit einem Git-Aufruf im Rumpf; `find … -exec git rm`; ein `case`-Muster in einer gewöhnlichen Subshell, die in diesem Repo beginnt (`(case x in a) cd ../anders;; esac); git stash`).
 
 ## Anhang: Prototyp der Parser (Stufe 2)
 
