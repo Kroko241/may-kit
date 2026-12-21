@@ -714,6 +714,32 @@ test('auto mode per chat: /clear keeps it on, written back with the next prompt'
   expect(b.zustand.get('auto')).toBe(true)
 })
 
+// Review 05233ff, L1: the order to go on after the pause is a follow-up order like the others: what the person writes
+// before it enters overtakes it.
+test('pause: the order to carry on is dropped when the person writes between the end of the pause and its going out (L1)', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.person('go')
+  await b.beginn('t1')
+  b.pauseSetzen(true)
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG])
+  await b.ende('t1')
+  b.pauseSetzen(false)
+  // the poll lifts the pause and decides to go on; the order goes out a moment later
+  for (let i = 0; i < 300 && !b.toasts.join().includes('Pause over: this chat carries on'); i++) {
+    await b.uhr.advance(10)
+    await b.uhr.settle()
+  }
+  expect(b.toasts.join()).toContain('Pause over: this chat carries on')
+  expect(b.vomPlugin.filter(t => t === FORTSETZEN)).toEqual([])
+  await b.person('stop, do X instead')
+  await b.uhr.advance(200)
+  await b.uhr.settle()
+  expect(b.vomPlugin.filter(t => t === FORTSETZEN)).toEqual([])
+  expect(b.toasts.join()).toContain('Panel order dropped')
+})
+
 // 2026-12-05, pause: one order into the running turn, once; after the pause the chat carries on.
 test('pause: a running turn gets one order to stop, and one to carry on once the pause is lifted', async ($, on) => {
   const b = autoBuehne($, on, false)

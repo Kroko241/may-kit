@@ -693,10 +693,13 @@ function rundenWarterWecken($: Dollar, ende: RundenEnde) {
  */
 let eigenerAuftrag: { text: string; person: number; andere: number } | null = null
 
-/** Sends one follow-up order; true once it entered the session, false if it was dropped (said) or refused. */
-async function folgeAuftrag($: Dollar, text: string, spr: Sprache): Promise<boolean> {
+/**
+ * Sends one follow-up order; true once it entered the session, false if it was dropped (said) or refused. `seit`: the
+ * counts it was decided on, where that lies before the call (the order to go on after a pause, sent a moment later: L1).
+ */
+async function folgeAuftrag($: Dollar, text: string, spr: Sprache, seit?: { person: number; andere: number }): Promise<boolean> {
   const t = TEXTE[spr]
-  const marke = { text, person: personBei, andere: andereBei }
+  const marke = { text, person: seit?.person ?? personBei, andere: seit?.andere ?? andereBei }
   eigenerAuftrag = marke
   try {
     const r = await $.prompt.submit({ text, asUser: true })
@@ -1721,8 +1724,15 @@ async function weiterMachen($: Dollar, p: Pausiert, antwort?: string) {
   }
   if (offeneFrage(text) || letzteFrage) return $.ui.toast(t.pauseFrage)
   $.ui.toast(t.pauseWeiter)
-  // without wait: false, so it waits until the session rests
-  spaeter($, () => auftragSenden($, t => (p.art === 'konto' ? t.kontoFortsetzen : t.pauseFortsetzen), true))
+  // without wait: false, so it waits until the session rests; a message of the person's or another source's, or a
+  // pause, that comes before it enters overtakes it (review 05233ff, L1: the same check as every follow-up order)
+  const seit = { person: personBei, andere: andereBei }
+  const spr = await read($, sprache).catch((): Sprache => 'en')
+  spaeter($, async () => {
+    // written to in the moment before it goes: dropped here already (the submit hook checks the wait until the chat rests)
+    if (auftragUeberholt(seit, { person: personBei, andere: andereBei, pauseFremd: pauseAn && !pauseUebernommen })) return $.ui.toast(TEXTE[spr].auftragUeberholt)
+    return folgeAuftrag($, p.art === 'konto' ? TEXTE[spr].kontoFortsetzen : TEXTE[spr].pauseFortsetzen, spr, seit)
+  })
 }
 
 /** The lines the panel puts beside a prompt: the context line and the team line, read together (A19). */
