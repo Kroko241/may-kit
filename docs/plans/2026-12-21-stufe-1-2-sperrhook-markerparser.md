@@ -1,6 +1,6 @@
 # Plan: Stufe 1 (Befehlserkennung des Sperr-Hooks) und Stufe 2 (Markerparser des Panels)
 
-**Status (21.12.): Stufe 1 umgesetzt und geprüft (`e144ec3`, Review-Korrekturen `f40d619`, beide auf `dev`, gepusht). Stufe 2 umgesetzt (Panel 0.19.1, siehe „Stufe 2: umgesetzt“), Opus-Review offen.**
+**Status (21.12.): Stufe 1 umgesetzt und geprüft (`e144ec3`, Review-Korrekturen `f40d619`, beide auf `dev`, gepusht). Stufe 2 umgesetzt (Panel 0.19.1, `fd38798`, `6c86496`), Opus-Review gelaufen: H1 und M1 offen bei Opus, siehe „Review findings fd38798“.**
 
 Grundlage: `docs/reviews/2026-12-21-gesamtreview.md`, Abschnitt „Vorschlag der Stufen“, Befunde S1, S5, S6, S7 (Stufe 1) und K1, K2, K3, K6, K7, K9 (Stufe 2). Auftrag von Marius am 21.12.: „ja, fang mit stufe 1 und 2 an … entscheide das [Modell] und switche“.
 
@@ -108,7 +108,7 @@ Version: `mods/may-kit-panel/.claude-plugin/plugin.json` 0.19.0 → 0.19.1.
 ## Stand (21.12., nach dem Kontowechsel)
 
 - Stufe 1: fertig, `e144ec3` und `f40d619`, gepusht. Das Opus-Review ist gelaufen, siehe „Review findings e144ec3“.
-- Stufe 2: umgesetzt, siehe „Stufe 2: umgesetzt“ unten. Nächster Schritt: Opus-Review.
+- Stufe 2: umgesetzt, siehe „Stufe 2: umgesetzt“ unten. Review gelaufen; Rest: H1 und M1 (Eskalation).
 - Verworfen: ein neuer Shell-Tokenizer (zu groß für die belegten Lücken); `if`/`while`/`until` als Trennwörter (schneiden Argumente ab, stattdessen Hüllen vor `git`); Marker im Zaun generell als Beispiel (der Compact-Befehl, der Review-Block und der Eskalationsblock stehen regelgemäß im Zaun, deshalb „Zaunkopf“); ein Hinweis im Zitat als echt (kein Vorkommen, und der Stil zeigt so seine Beispiele).
 - Nebenbefund, nicht im Bericht: Am 21.12. schickte das Panel „Komprimiert. Weiter mit dem nächsten Abschnitt.“ (`kern.ts:73`, `register.tsx:635`), obwohl die Antwort davor mit einer Frage endete. Der Auslöser (Auto-Modus `register.tsx:1009` oder Compact-Knopf `:3019`) ist nicht geprüft; gehört zu Stufe 5.
 - Bei Marius offen aus dem Review: S2, W4, W5, R1.
@@ -120,6 +120,29 @@ Version: `mods/may-kit-panel/.claude-plugin/plugin.json` 0.19.0 → 0.19.1.
 - Auftragsblöcke (2.4): `ZAUN` mit `~~~`, Schließer gleiches Zeichen; Kopf nur mit höchstens drei Leerzeichen Einzug; innerer Block bei Zaunzeile mit Info-Text von mindestens der Länge des Auftragszauns (kürzere Zäune sind schon Text); offener Zaun am Ende zählt seine Köpfe als `verworfen`; `CLAUDE.md` §3c bekam den Halbsatz (vier Backticks).
 - Abweichung vom Plan: `traegtHinweis` zählt jeden Review-Block, nicht nur einen mit der Ja-Zeile (die Zeile wählt nur, welche Antwort die Zeile liest; `reviewInfo` und `hinweisArt` prüfen das Ja).
 - Belege: `claude plugin test mods/may-kit-panel` 313 grün (301 alte unverändert + 12 neue); 11 der 12 neuen scheitern am Stand vor Stufe 2 (der zwölfte prüft `gliedern` selbst); `claude plugin validate` bestanden; über 20.691 echte Antworten liefert `kern.ts` dieselben Zahlen wie der Prototyp (Wechsel 328, Compact 1.573, Reviews 390, Eskalationen 27, Tabellen 407) und weicht in keinem Fall vom Prototyp ab.
+
+## Review findings fd38798
+
+Opus high (Subagent), 21.12. Ein High, zwei Medium, sieben Low. Der Reviewer hat nichts im Worktree geändert; Experimente in `scratchpad\review-fd38798\`.
+
+| Befund | Ergebnis |
+|---|---|
+| **H1** `kern.ts:1101-1118`: Die Regel „Zaunzeile mit Info-Text im Auftragstext öffnet einen inneren Block“ verbraucht die nackte Zaunzeile, die nach CommonMark den Auftrag schließt. Ein Auftrag, der mit einem Codeblock endet, schluckt den nächsten Auftrag (still, `verworfen: 0`) oder gilt als verworfen, wenn er der letzte ist; alt wurden beide gelesen | **offen, an Opus eskaliert** (siehe unten) |
+| **M1** `kern.ts:1102-1118`: Quadratische Laufzeit derselben Regel, wenn der Auftrag nicht endet (360 KB: 8,7 s, alt 15 ms); praktisch nur bei künstlichen Eingaben | **offen, mit H1** (dieselbe Stelle, der Rückfall aus H1 behebt es) |
+| **M2** `ZAUNLINIE`, `ZAUN`: Ein Backtick-Öffner mit Backticks im Info-Text ist Inline-Code, öffnete aber einen Zaun, der nie schloss und den Rest der Antwort schluckte (Compact-Hinweis, Wechselhinweis dahinter gingen verloren) | fixed in `6c86496`, zwei Tests, die am Stand davor scheitern |
+| **L7** Tests zum Review-Block fingen den Fehler des Belegs nicht (alter Parser bestand sie) | fixed in `6c86496`: Block ohne Commits-Zeile plus Compact-Befehl mit `Commits:`, Migrationsnummer in einer Prosa-Zeile, CRLF |
+| **L1** Formen, die die alten Parser lasen (Wechselhinweis als Listenpunkt oder in Tabelle, Review-Marker als Überschrift oder fett, Tabelle mit vorangestellter Spalte) | discarded: vom Plan gewollt, in 20.691 echten Antworten kein Fall; Folge einer übersehenen Eskalation ist „kein Schritt“ (sichere Richtung) |
+| **L2** Review-Block frei mit Leerzeile direkt hinter dem Marker: `traegtHinweis` wahr, `reviewInfo` null | discarded: der Stil setzt die Felder direkt unter den Marker, kein Fall in den echten Antworten; harmlos (die Zeile liest die Nachricht, findet kein Review) |
+| **L3** Letzter Review-Block gewinnt: ein späterer Beispielblock im Zaun mit „No“ überdeckt einen echten davor; Eskalations- oder Review-Block als Zaunkopf zählt immer als echt | discarded: vor dem Commit schon so, vom Plan angenommen (Beispielblöcke stehen im Stil nicht als Zaunkopf) |
+| **L4** Compact-Befehl vor dem Hinweis wird zum nackten `/compact`; Befehl im Zaun erst in der zweiten Zeile wird nicht gefunden | discarded: widerspricht dem Stil (Befehl hinter dem Hinweis, als Zaunkopf, 1.574 von 1.574 echten Fällen); die Suche nach der ersten Zeile hieße, `/compact` in jedem Beispielzaun zu lesen |
+| **L5** Auftragskopf mit Tab-Einzug verschwindet still (weder Auftrag noch verworfen) | discarded: dieselbe Regel wie vier Leerzeichen (eingerückt = Beispiel), vom Plan gewollt; kein Fall |
+| **L6** Das Wort Effort gewinnt überall auf der Zeile (auch im Begründungssatz); `Haiku, low` ohne das Wort ergibt `high` | discarded: vom Stil nicht gedeckt (Effort steht im Hinweis als „Effort <Stufe>“); `high` ist die sichere Vorgabe |
+
+### Eskalation H1 (und M1)
+
+- Nach `CLAUDE.md` §5 gehen Critical/High an Opus; es gibt eine Entscheidung neu zu treffen, ob der Parser die Regel aus Plan §2.4 („die nächste nackte Zaunzeile schließt den inneren Block“) behalten darf. Der Plan sagte das so, die Folge (ein Auftrag mit einem Codeblock am Ende zieht den nächsten hinein) hat der Plan nicht gesehen.
+- Vorschlag des Reviewers, nicht entschieden: Endet der Auftrag mit innerem Block nicht (`ende < 0`) oder überquert die Suche eine Zeile, die zu einem Auftragskopf passt, auf die erste nackte Schließzeile ausreichender Länge zurückfallen (die alte Regel); Tests für beide Fehlerfälle und für die Laufzeit (4.000 Wiederholungen von [Kopf, ```x, ```y, ```], Grenze 1,5 s).
+- Fehlerfall 1: zwei Aufträge, der erste endet mit „```bash / npm test / ```“ im Text: Auftrag 2 steckt im Text von Auftrag 1, `verworfen: 0`. Fehlerfall 2: derselbe Auftrag als letzter: `{auftraege: [], verworfen: 1}`.
 
 ## Review findings e144ec3
 
