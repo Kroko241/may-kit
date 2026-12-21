@@ -185,6 +185,57 @@ test('auftraegeLesen: Auftrag mit eigenem Codeblock, Zaun aus Tilden, eingerück
   expect(auftraegeLesen(bl(F + 'md', 'WORKER ORDER → 1 · Sonnet high', F)).verworfen).toBe(0)
 })
 
+// Review fd38798, H1 und M1: der innere Block im Auftragstext zählt nur, wo die Zäune der Antwort genau eine Lesart lassen
+test('auftraegeLesen: ein Auftrag mit eigenem Codeblock im gleich kurzen Zaun wird nach dem gelesen, was ihm folgt', () => {
+  const F = '```'
+  const bl = (...z: string[]) => z.join('\n')
+  const K1 = 'WORKER ORDER → 1 · Sonnet high'
+  const K2 = 'WORKER ORDER → 2 · Opus high'
+  const a = (ziel: string, modell: string, text: string) => ({ ziel, modell, effort: 'high', compact: false, antwort: false, text })
+  // der Auftrag endet mit seinem Codeblock und hat nur eine Schließzeile (so zeigt ihn der Chat): der nächste Auftrag bleibt ein eigener
+  const endetMitBlock = [K1, F, 'Prüfen mit:', F + 'bash', 'npm test', F]
+  const kurz = bl('Prüfen mit:', F + 'bash', 'npm test')
+  expect(auftraegeLesen(bl(...endetMitBlock, '', K2, F, 'Stufe 4.', F))).toEqual({ auftraege: [a('1', 'sonnet', kurz), a('2', 'opus', 'Stufe 4.')], verworfen: 0 })
+  // derselbe Auftrag als letzter der Antwort geht hinaus, statt als verworfen zu gelten
+  expect(auftraegeLesen(bl(...endetMitBlock))).toEqual({ auftraege: [a('1', 'sonnet', kurz)], verworfen: 0 })
+  // dahinter ein Compact-Hinweis mit seinem Zaun: dessen Zaunzeile schließt nicht den Auftrag
+  expect(auftraegeLesen(bl(...endetMitBlock, '', '**Compact now:** fertig.', '', F, '/compact Weiter', F))).toEqual({ auftraege: [a('1', 'sonnet', kurz)], verworfen: 0 })
+  // geschachtelt geschrieben (innerer Block, Text, dann die Schließzeile des Auftrags): der ganze Text, auch vor einem zweiten Auftrag und vor einem Compact-Zaun
+  const geschachtelt = [K1, F, 'Führe aus:', F + 'bash', 'npm test', F, 'Dann melden.', F]
+  const ganz = bl('Führe aus:', F + 'bash', 'npm test', F, 'Dann melden.')
+  expect(auftraegeLesen(bl(...geschachtelt, '', K2, F, 'Stufe 4.', F))).toEqual({ auftraege: [a('1', 'sonnet', ganz), a('2', 'opus', 'Stufe 4.')], verworfen: 0 })
+  expect(auftraegeLesen(bl(...geschachtelt, '', '**Compact now:** fertig.', '', F, '/compact Weiter', F))).toEqual({ auftraege: [a('1', 'sonnet', ganz)], verworfen: 0 })
+  // zwei innere Blöcke
+  expect(auftraegeAus(bl(K1, F, F + 'bash', 'a', F, 'und', F + 'ts', 'b', F, F))[0]?.text).toBe(bl(F + 'bash', 'a', F, 'und', F + 'ts', 'b', F))
+  // beide Lesarten gehen auf (dahinter ein Block mit Info-Text): nicht geraten, nicht gesendet, als verworfen gezählt; der nächste Auftrag wird gelesen
+  expect(auftraegeLesen(bl(...geschachtelt, '', F + 'ts', 'x', F, '', K2, F, 'Stufe 4.', F))).toEqual({ auftraege: [a('2', 'opus', 'Stufe 4.')], verworfen: 1 })
+  // ein längerer Zaun um den Auftrag ist nie fraglich (CLAUDE.md §3c)
+  expect(auftraegeLesen(bl(K1, F + '`', 'Prüfen mit:', F + 'bash', 'npm test', F, F + '`', '', K2, F, 'Stufe 4.', F)).auftraege.map(x => x.ziel)).toEqual(['1', '2'])
+})
+
+test('auftraegeLesen: viele Aufträge mit innerem Block oder ohne Ende werden in linearer Zeit gelesen', () => {
+  const F = '```'
+  const lauf = (gruppe: string[], k: number) => {
+    const text = Array.from({ length: k }, () => gruppe.join('\n')).join('\n')
+    const t0 = Date.now()
+    const r = auftraegeLesen(text)
+    return { ms: Date.now() - t0, r }
+  }
+  // Review fd38798, M1: diese Gruppe lief quadratisch (4.000 Wiederholungen 1,7 s) und galt als verworfen
+  const m1 = lauf(['WORKER ORDER → 1 · Sonnet high', F + 'x', F + 'y', F], 4000)
+  expect(m1.r.auftraege).toHaveLength(4000)
+  expect(m1.r.verworfen).toBe(0)
+  expect(m1.ms).toBeLessThan(1500)
+  // ein innerer Block, der nie schließt, vor jedem nächsten Kopf
+  const offen = lauf(['WORKER ORDER → 1 · Sonnet high', F, F + '`x', 'a', F], 4000)
+  expect(offen.r.auftraege).toHaveLength(4000)
+  expect(offen.ms).toBeLessThan(1500)
+  // Aufträge ohne Schließzeile: der erste Zaun läuft bis zum Ende, die Köpfe darin zählen als verworfen
+  const ohne = lauf(['WORKER ORDER → 1 · Sonnet high', F + 'x', 'a'], 4000)
+  expect(ohne.r).toEqual({ auftraege: [], verworfen: 4000 })
+  expect(ohne.ms).toBeLessThan(1500)
+})
+
 // ── Antwort auf eine offene Frage ───────────────────────────────────────────────────────────────
 
 test('antwortAuf: geprüft trägt die Antwort die Zeit ihrer Frage; ohne Frage oder Eingabe der Person den Wert „ungeprüft“', () => {

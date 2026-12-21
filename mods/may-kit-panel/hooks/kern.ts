@@ -1058,16 +1058,85 @@ export function auftraegeAus(antwort: string): Auftrag[] {
 /** Looks like a header (`WORKER ORDER →` at the start of a line): what counts as a block the panel could not read. */
 const KOPF_AEHNLICH = /^WORKER ORDER\s*(?:→|->)/i
 
+type Zaunzeile = { zeichen: string; laenge: number; bar: boolean }
+/** A fence line: its character, its length and whether nothing else stands on it (only such a line closes a fence). */
+const zaunzeile = (z: string | undefined): Zaunzeile | null => {
+  const m = (z ?? '').match(ZAUN)
+  return m ? { zeichen: m[1]![0]!, laenge: m[1]!.length, bar: m[2]!.trim() === '' } : null
+}
+const kopfAehnlich = (z: string | undefined) => KOPF_AEHNLICH.test(kopfZeile(z ?? ''))
+
+/** Whether the lines from `ab` on leave no fence open up to the next header line or the answer's end: what follows a rightly read order. */
+function gehtAuf(zeilen: string[], ab: number): boolean {
+  let zaun: Zaunzeile | null = null
+  for (let j = ab; j < zeilen.length; j++) {
+    if (kopfAehnlich(zeilen[j])) return zaun === null
+    const f = zaunzeile(zeilen[j])
+    if (!f) continue
+    if (zaun === null) zaun = f
+    else if (f.bar && f.zeichen === zaun.zeichen && f.laenge >= zaun.laenge) zaun = null
+  }
+  return zaun === null
+}
+
+/**
+ * The line that closes an order's fence opened by `auf`, its text starting at line `ab`: -1 when nothing
+ * closes it. `klar` false: the text holds a code block of its own in a fence as short as the order's, and
+ * the answer does not say which of two readings is meant.
+ *
+ * The first reading is the chat's (CommonMark): the first bare fence line that is long enough closes the
+ * order, and a fence line with an info text (```bash) before it is text. The second is the nesting the
+ * writer may have meant: that line opens an inner block, the next bare line closes it, the one after it the
+ * order. Which one holds shows in what follows: after a rightly read order no fence is left open up to the
+ * next header or the answer's end ({@link gehtAuf}). Exactly one reading passing that test is taken; both or
+ * neither, and the order is not sent, since a guess would hand a worker a cut or an overlong text (review
+ * fd38798, H1: the nesting alone took the next order into the text of an order ending in a code block).
+ * CLAUDE.md §3c asks for a longer fence around such a text, which is never in doubt.
+ */
+function auftragsEnde(zeilen: string[], ab: number, auf: Zaunzeile): { ende: number; klar: boolean } {
+  const passt = (f: Zaunzeile | null): f is Zaunzeile => f !== null && f.zeichen === auf.zeichen && f.laenge >= auf.laenge
+  let e1 = -1
+  let innenVorher = false
+  for (let j = ab; j < zeilen.length; j++) {
+    const f = zaunzeile(zeilen[j])
+    if (!passt(f)) continue
+    if (f.bar) {
+      e1 = j
+      break
+    }
+    innenVorher = true
+  }
+  if (e1 < 0 || !innenVorher) return { ende: e1, klar: true }
+  // the nesting: it ends at the next header line behind the first reading's end (the next order), so the
+  // search stays within this order's stretch of the answer
+  let e2 = -1
+  let innen: number | null = null // the length of an inner block's fence, while one is open
+  for (let j = ab; j < zeilen.length; j++) {
+    if (j > e1 && kopfAehnlich(zeilen[j])) break
+    const f = zaunzeile(zeilen[j])
+    if (!f || f.zeichen !== auf.zeichen) continue
+    if (innen !== null) {
+      if (f.bar && f.laenge >= innen) innen = null
+    } else if (f.laenge >= auf.laenge) {
+      if (f.bar) {
+        e2 = j
+        break
+      }
+      innen = f.laenge
+    }
+  }
+  const erste = gehtAuf(zeilen, e1 + 1)
+  const zweite = e2 >= 0 && gehtAuf(zeilen, e2 + 1)
+  if (zweite && !erste) return { ende: e2, klar: true }
+  return { ende: e1, klar: erste && !zweite }
+}
+
 /**
  * {@link auftraegeAus} plus how many header lines outside a code block led to no order (unknown model or
- * flag, a flag twice, no code block after it, an empty or too long text): the controller says so instead of
- * dropping them without a word (review cc1d879, L5). A header inside a fence that stays open to the end of
- * the answer counts too: it was meant as an order (stage 2 of plan 2026-12-21-stufe-1-2).
- *
- * The order's text may hold a code block of its own: a fence line with an info text (```bash) of the same
- * character and at least the length of the order's fence opens an inner block, the next bare fence line
- * that is long enough closes it, and only the one after that closes the order. CLAUDE.md §3c asks for a
- * longer fence around such a text; this keeps the common slip from cutting the order short.
+ * flag, a flag twice, no code block after it, an empty or too long text, a text whose end is in doubt, see
+ * {@link auftragsEnde}): the controller says so instead of dropping them without a word (review cc1d879, L5).
+ * A header inside a fence that stays open to the end of the answer counts too: it was meant as an order
+ * (stage 2 of plan 2026-12-21-stufe-1-2).
  */
 export function auftraegeLesen(antwort: string): { auftraege: Auftrag[]; verworfen: number } {
   const zeilen = antwort.split(/\r?\n/)
@@ -1091,29 +1160,20 @@ export function auftraegeLesen(antwort: string): { auftraege: Auftrag[]; verworf
     const zusaetze = kopf ? kopf[4]!.split('·').map(s => s.trim().toLowerCase()).filter(Boolean) : []
     // a flag given twice is no header line
     if (kopf && new Set(zusaetze).size === zusaetze.length) {
-      const auf = zeilen[i + 1]?.match(ZAUN)
+      const auf = zaunzeile(zeilen[i + 1])
       if (!auf) {
         verworfen++
         continue
       }
-      const zeichen = auf[1]![0]!
-      const laenge = auf[1]!.length
-      let ende = -1
-      let innen: number | null = null // the length of an inner block's fence, while one is open
-      for (let j = i + 2; j < zeilen.length; j++) {
-        const zu = (zeilen[j] ?? '').match(ZAUN)
-        if (!zu || zu[1]![0] !== zeichen) continue
-        const bar = zu[2]!.trim() === ''
-        if (innen !== null) {
-          if (bar && zu[1]!.length >= innen) innen = null
-        } else if (bar) {
-          if (zu[1]!.length >= laenge) {
-            ende = j
-            break
-          }
-        } else if (zu[1]!.length >= laenge) innen = zu[1]!.length
-      }
+      const { ende, klar } = auftragsEnde(zeilen, i + 2, auf)
       if (ende < 0) {
+        // the fence line below the header then opens a fence that runs to the end: no later header is read
+        verworfen++
+        continue
+      }
+      if (!klar) {
+        // not sent; reading goes on behind the end the chat shows
+        i = ende
         verworfen++
         continue
       }
