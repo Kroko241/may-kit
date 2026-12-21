@@ -26,7 +26,7 @@ import {
   updateFaellig,
   UPDATE_ABSTAND_MS,
   modellWechseln,
-  modellRang,
+  modellStufe,
   modusAus,
   modusBefehl,
   nachAntwort,
@@ -1131,9 +1131,9 @@ test('a first switch up saves nothing: there is no way back down', async () => {
   expect(a.schritte.at(-1)).toEqual({ submit: 'Plan the task (now Opus xhigh).' })
   expect(a.vorher()).toBe(null)
   expect(a.geschrieben.filter(k => k === 'vorher')).toHaveLength(0)
-  expect(modellRang('claude-opus-5-5')).toBeGreaterThan(modellRang('sonnet'))
-  expect(modellRang('fable')).toBe(modellRang('opus'))
-  expect(modellRang('sonnet')).toBeGreaterThan(modellRang('claude-haiku-5-5'))
+  expect(modellStufe('claude-opus-5-5')).toBeGreaterThan(modellStufe('sonnet'))
+  expect(modellStufe('fable')).toBe(modellStufe('opus'))
+  expect(modellStufe('sonnet')).toBeGreaterThan(modellStufe('claude-haiku-5-5'))
 })
 
 test('a switch whose /model fails leaves nothing saved to go back to', async () => {

@@ -4,7 +4,7 @@ import type { CoreEngineInterface, ElementConstructor, Register, RenderChildren,
 import type { Befehl, Einstellungen, HaikuEintrag, Hinweis, Hintergrund, Mitglied, Modellwahl, ReviewHintergrund, Sprache, TeamRolle, TeamStand, Vorher } from '../types'
 import {
   modellKurz,
-  modellRang,
+  modellStufe,
   modellAus,
   umsetzBefehl,
   wahlNachAntwort,
@@ -78,7 +78,7 @@ import {
 import type { AutoSchritt, AutoWartet, HinweisArt, Auftrag, PersonWort, SeitTipp, UebergabeBeleg } from './kern.ts'
 export {
   modellKurz,
-  modellRang,
+  modellStufe,
   modellAus,
   umsetzBefehl,
   wahlNachAntwort,
@@ -733,7 +733,7 @@ async function modellSetzen($: Dollar, wahl: Modellwahl, aktuell: Vorher | null 
   // saved only now: a switch that stopped before /model leaves nothing to go back from. And only on a
   // switch that does not go up: auto mode goes "back up" to it for an escalation, and from a switch up
   // (Sonnet → Opus for a planning) that would lead down
-  const gemerkt = vorWechsel && modellRang(wahl.modell) <= modellRang(vorWechsel.modell) ? await vorherMerken($, vorWechsel) : false
+  const gemerkt = vorWechsel && modellStufe(wahl.modell) <= modellStufe(vorWechsel.modell) ? await vorherMerken($, vorWechsel) : false
   try {
     await $.command.run({ command: 'model', args: wahl.modell })
   } catch (err) {
@@ -745,7 +745,7 @@ async function modellSetzen($: Dollar, wahl: Modellwahl, aktuell: Vorher | null 
   // back up to (or above) the model saved before the first switch: "↺" would have nothing to restore,
   // and the next switch down saves the state from here (Opus xhigh, not Opus high)
   if (!gemerkt) {
-    const bisAuf = (v: Vorher | null) => v !== null && modellRang(wahl.modell) >= modellRang(v.modell)
+    const bisAuf = (v: Vorher | null) => v !== null && modellStufe(wahl.modell) >= modellStufe(v.modell)
     if (bisAuf(await read($, vorher).catch(() => null))) await update($, vorher, v => (bisAuf(v) ? null : v)).catch(() => undefined)
   }
   const befehle = await $.command.list().catch(() => [])
