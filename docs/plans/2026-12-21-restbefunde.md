@@ -194,3 +194,17 @@ Kein Critical. Behebung durch Opus high.
 | M1 A1 kehrt ohne Rundenmarke zurück | `register.tsx:589-600`, 2144 | alter Hinweis der Vorrunde wird erneut ausgeführt |
 | M2 Doppelklick löst Live, ⚡, ⏏ aus | `kern.ts:1438-1441` | zweiter Druck ohne Mindestabstand |
 | L1–L4 | `register.tsx:1706`, `kern.ts:1675`, 1681, 1707 | Weiter-Auftrag ohne Überholprüfung, sichtbarer Text entfernt, unsichtbare Zeichen, Warnung umgehbar |
+
+## Auftrag zum Abschluss (21.12.)
+
+Wort von Marius, wörtlich: „mach das fertig, das das am ende alles repariert und gefixt ist. das soll auch alles auf main sein und die readme usw sollen auf dem aktuellen stand sein. in deutsch und in englisch“. Das ist das Release-Wort für `dev` → `main`, mit der Bedingung: alles behoben und geprüft.
+
+Reihenfolge:
+1. Die drei Behebungen der Review-Funde abschließen (Panel, Sperr-Hook, Werkzeuge und Regeln).
+2. may-code `guard.ts`: die beiden Anfänge der automatischen Zeilen.
+3. P6 (A20, reines Verschieben).
+4. Ein Opus-Review der Behebungen an der Sicherheitslogik; Funde beheben.
+5. Doku auf den Endstand: `README.md`, `INSTALL.md` (englisch) und neu `README.de.md`, `INSTALL.de.md` (deutsch), gegenseitig verlinkt; `TODO.md`.
+6. Gesamtprüfung, PR #24 mit neuem Titel und Text, Merge (Merge-Commit), Klon auf `main` vorspulen, Installation prüfen.
+
+Nicht von hier prüfbar und deshalb nach dem Release offen: die Gerätetests (`TODO.md`).
