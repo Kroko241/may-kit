@@ -23,12 +23,14 @@ const os = require('os')
 const path = require('path')
 const readline = require('readline')
 
-// API list prices in $ per 1M tokens, state of 2026-12-21 (claude-api skill; a read from the cache is 0.1 x input
+// API list prices in $ per 1M tokens, state of 2026-12-21 (claude-api skill and platform.claude.com; a read from the cache is 0.1 x input
 // where the skill names nothing else). Cache write (1 h) = 2 x input. `ueber`: the price of a call above `ab`
 // tokens of context.
 const PRICES = {
+  'claude-opus-5-6': { in: 4, out: 20, read: 0.2 },
   'claude-opus-5-5': { in: 4, out: 20, read: 0.2 },
   'claude-opus-4-8': { in: 5, out: 25, read: 0.5 },
+  'claude-sonnet-5-6': { in: 2, out: 10, read: 0.1 },
   'claude-sonnet-5-5': { in: 2, out: 10, read: 0.1 },
   'claude-haiku-5-5': { in: 0.1, out: 0.5, read: 0.01, ueber: { ab: 100e3, in: 0.5, out: 2.5, read: 0.05 } },
   'claude-fable-5-2': { in: 8, out: 40, read: 0.2 },
