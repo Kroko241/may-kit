@@ -63,3 +63,10 @@ Arbeitsort: Worktree `may-kit-ohne-klick`, Branch `dev` (CLAUDE.md §8). Panel-V
 Danach: Commit auf `dev`, push, Installation prüfen (Memory „Immer pushen“). Release `dev` → `main` nur auf Marius' Wort.
 
 **Model:** für die Umsetzung Sonnet high (die Architektur steht fest, Pane und Store folgen bekannten Mustern im Panel, keine Sicherheitslogik) → **Next:** `/model` → Sonnet, Effort high · danach Opus-Review (Regeln der Modellwahl und Panel-Mechanik ändern sich).
+
+## Abweichungen und Review 9e4af7e (21.12.2026)
+
+- **E6 anders umgesetzt:** `/effort` wird bei Haiku nicht ausgelassen, sondern versucht. Lehnt Claude Code ab, bleibt der Wechsel stehen, der Auftrag geht raus, ein Toast sagt „Effort nicht gesetzt“; die Kontextzeile nennt dann keinen Effort. Grund: V1 war noch nicht geprüft.
+- **`output-styles/marius.md` unverändert:** Die Datei nennt nur `<model>`, keine Modellliste.
+- **Opus-Review (kein Critical/High, 2 Medium, 9 Low), behoben:** M1 Eine Eskalation aus Haiku landete über `vorher` bei Sonnet: Eine Eskalation geht jetzt mindestens zu Opus xhigh, wenn `vorher` unter Opus liegt (auch ohne Haiku), und das Haiku-Kriterium verbietet den Eskalationsblock. M2 Haikus Prüfbefehl läuft auch im Modus `fast`. L1 Effort nach abgelehntem `/effort` geleert. L2 Schalter zeigt „an“ erst nach gelungenem Speichern, sonst Toast. L3 keine Protokolleinträge für Kompaktier-Runden und leere Antworten. L4 alle Protokollfelder geprüft. L5 Pane öffnet vor den Speicher-Lesevorgängen. L6 Formulierungen in §3 und der Kopplungstabelle. L8 Tests für `/effort`-Fang, Eskalationsziel, Speicherfehler, Feldprüfung, leere Antwort.
+- **Verworfen:** L3 Race im Protokoll zwischen zwei gleichzeitigen Haiku-Runden (Pilotprotokoll, hinnehmbar). L7 Ablehnung „ungueltig“ ohne Grund in der Teamzeile (betrifft nur Chats, die nach dem Release nicht neu geladen wurden). Test für `isPlaced:true` fehlt weiter (die Testumgebung hängt keine Oberfläche an); V2 am Gerät prüft das.

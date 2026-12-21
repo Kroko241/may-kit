@@ -275,7 +275,15 @@ async function einstellungenLesen($: Dollar): Promise<Einstellungen> {
 /** Sets one switch: store first (all chats), then the atom (this window). */
 async function einstellungSetzen($: Dollar, feld: 'haiku' | 'sonnetXhigh', wert: boolean) {
   const neu: Einstellungen = { ...(await einstellungenLesen($)), [feld]: wert, at: Date.now() }
-  await $.store.set(EINST_KEY, neu).catch(() => undefined)
+  // the window shows only what the store holds: a failed write would switch back silently at the next prompt (review 9e4af7e, L2)
+  const gespeichert = await $.store.set(EINST_KEY, neu).then(
+    () => true,
+    () => false,
+  )
+  if (!gespeichert) {
+    $.ui.toast(TEXTE[await read($, sprache).catch((): Sprache => 'en')].einstellungen.nichtGespeichert)
+    return
+  }
   await update($, einstellungen, () => neu).catch(() => undefined)
 }
 
@@ -293,6 +301,8 @@ async function haikuProtokollLeeren($: Dollar) {
 
 /** A turn that ran on Haiku: what it ended with and whether it handed over (`art` next or eskalation), for the pilot. */
 async function haikuProtokollieren($: Dollar, antwort: string) {
+  // a compaction turn (VS Code) or an empty answer is no round of work (review 9e4af7e, L3)
+  if (verdichtung || !antwort.trim()) return
   const lauf = await laufendLesen($).catch(() => null)
   if (!lauf || modellKurz(lauf.modell) !== 'Haiku') return
   const wurzel = await wurzelLesen($)
@@ -310,10 +320,11 @@ async function haikuProtokollieren($: Dollar, antwort: string) {
 
 /** Opens the window; where the surface draws no panes the same content opens in the band (and closes there again). */
 async function einstellungenOeffnen($: Dollar) {
-  await einstellungenLesen($)
-  await haikuRundenLesen($)
   const t = TEXTE[await read($, sprache).catch((): Sprache => 'en')].einstellungen
+  // opened before any store read: the person's press is what places it at any width (review 9e4af7e, L5)
   const r = await $.ui.open({ id: EINST_PANE, title: t.titel, focus: true, closeOnEscape: true }).catch(() => ({ isPlaced: false as const }))
+  await einstellungenLesen($).catch(() => undefined)
+  await haikuRundenLesen($).catch(() => undefined)
   if (r.isPlaced) {
     await update($, einstellungenBand, () => false).catch(() => undefined)
     return
@@ -709,7 +720,8 @@ export async function modellWechseln($: Dollar, wahl: Modellwahl, s?: Sperre, ak
 /**
  * The part of a switch before its order: the compaction if one is due, /model, /effort. False when it
  * stopped (a compaction that did not run, a halt before /model); throws when /model or /effort fail, with
- * nothing switched that a "back" would have to undo. The switch's order and the worker's order (below)
+ * nothing switched that a "back" would have to undo. Not for /effort on Haiku (0.19.0): /model has run, a refused
+ * effort is only said. The switch's order and the worker's order (below)
  * both come after it.
  */
 async function modellSetzen($: Dollar, wahl: Modellwahl, aktuell: Vorher | null | undefined, spr: Sprache, halt?: Halt): Promise<boolean> {
@@ -744,6 +756,8 @@ async function modellSetzen($: Dollar, wahl: Modellwahl, aktuell: Vorher | null 
     } catch (err) {
       // Haiku (0.19.0, pilot step V1): a Claude Code that refuses an effort for Haiku must not undo the switch that ran
       if (wahl.modell !== 'haiku') throw err
+      // the old model's effort does not hold for Haiku: the prompt line names none until the next request reports one
+      zuletzt = zuletzt && { ...zuletzt, effort: null }
       $.ui.toast(t.effortNichtGesetzt(wahl.effort))
     }
   } else $.ui.toast(t.effortNichtGesetzt(wahl.effort))

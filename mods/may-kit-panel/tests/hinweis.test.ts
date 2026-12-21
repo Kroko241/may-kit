@@ -839,7 +839,7 @@ test('auto mode: an escalation goes back up with an order; on the stronger model
 
 // What the chain runs on: the switch attrappe, with commands and compactions that can fail, a clock
 // for the retry, and the writes to the plugin's state.
-function autoAttrappe(opts: { modellFehler?: string; compactFehler?: string[]; vorher?: unknown } = {}) {
+function autoAttrappe(opts: { modellFehler?: string; effortFehler?: string; compactFehler?: string[]; vorher?: unknown } = {}) {
   const schritte: unknown[] = []
   const toasts: string[] = []
   const geschrieben: string[] = []
@@ -855,6 +855,7 @@ function autoAttrappe(opts: { modellFehler?: string; compactFehler?: string[]; v
     command: {
       run: (a: { command: string }) => {
         schritte.push(a)
+        if (a.command === 'effort' && opts.effortFehler) return Promise.reject(new Error(opts.effortFehler))
         return a.command === 'model' && opts.modellFehler ? Promise.reject(new Error(opts.modellFehler)) : Promise.resolve({ text: '' })
       },
       list: () => Promise.resolve([{ name: 'model' }, { name: 'effort' }]),
@@ -1450,4 +1451,26 @@ test('haikuProtokollNeu: at most 50 entries, the oldest drop, junk in the store 
   expect((liste as { at: number }[])[0]?.at).toBe(5)
   expect(haikuProtokollNeu('kaputt', e(1))).toEqual([e(1)])
   expect(haikuProtokollAus([e(1), null, { at: 'x', kern: 'k' }, 3, e(2)])).toEqual([e(1), e(2)])
+  // every field is drawn: an object or an endless time would break the window (review 9e4af7e, L4)
+  expect(haikuProtokollAus([{ ...e(3), titel: { x: 1 } }, { ...e(4), at: Infinity }, { ...e(5), art: undefined }, e(6)])).toEqual([e(6)])
+})
+
+// Review 9e4af7e, M1: Sonnet high → Haiku saves Sonnet as "before"; Haiku's escalation block must reach Opus, not Sonnet.
+test('an escalation from below Opus rank goes to Opus xhigh, from Opus or Fable back to that model', () => {
+  const eskalation = 'OPUS ESCALATION RECOMMENDED\n- Problem: x'
+  expect(autoSchritte(lage(eskalation, { vorher: { modell: 'claude-sonnet-5-5', effort: 'high' } })).schritte[0]).toEqual({ art: 'zurueck', auf: { modell: 'opus', effort: 'xhigh' } })
+  expect(autoSchritte(lage(eskalation, { vorher: VORHER })).schritte[0]).toEqual({ art: 'zurueck', auf: VORHER })
+})
+
+// Review 9e4af7e, L8: the one changed branch of the switch chain.
+test('a refused /effort on Haiku keeps the switch and sends the order; on Sonnet it still stops it', async () => {
+  const haiku = autoAttrappe({ effortFehler: 'effort not supported' })
+  await modellWechseln(haiku.$, modellAus('**Next:** `/model` → Haiku, Effort medium. Mechanical.')!, undefined, { modell: 'claude-sonnet-5-5', effort: 'high' })
+  expect(haiku.schritte.slice(0, 2)).toEqual([{ command: 'model', args: 'haiku' }, { command: 'effort', args: 'medium' }])
+  expect(haiku.schritte.at(-1)).toHaveProperty('submit')
+  expect(haiku.toasts.join()).toContain('Effort not set: medium')
+
+  const sonnet = autoAttrappe({ effortFehler: 'effort not supported' })
+  await modellWechseln(sonnet.$, modellAus('**Next:** `/model` → Sonnet, Effort medium. Mechanical.')!, undefined, { modell: 'claude-opus-5-5', effort: 'xhigh' })
+  expect(sonnet.schritte.some(s => typeof s === 'object' && s !== null && 'submit' in s)).toBe(false)
 })

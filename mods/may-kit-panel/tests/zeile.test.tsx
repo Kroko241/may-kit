@@ -3196,9 +3196,35 @@ test('Haiku log: a turn that ran on Haiku is logged with its closing line and th
   expect(liste[0]?.art).toBe('next')
   await uhr.settle()
 
+  // an empty answer is no round (review 9e4af7e, L3)
+  antwort = '   '
+  await $.turn.start({ text: 'go', turnId: 'leer' })
+  await $.turn.complete({ answer: antwort, reason: 'answer', durationMs: 1, isAborted: false, turnId: 'leer' } as never)
+  expect(speicher.get('haikuProtokoll')).toHaveLength(1)
+
   modell = 'claude-sonnet-5-5'
   antwort = 'Done.'
   await $.turn.start({ text: 'go', turnId: 'h' + antwort.length })
   await $.turn.complete({ answer: antwort, reason: 'answer', durationMs: 1, isAborted: false, turnId: 'h' + antwort.length } as never)
   expect(speicher.get('haikuProtokoll')).toHaveLength(1)
+})
+
+// Review 9e4af7e, L2: a switch the store did not take is not shown as on.
+test('⚙: a switch whose store write fails stays off and says so', async ($, on) => {
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => (toasts.push(JSON.stringify(e)), { value: undefined }) as never)
+  on('store.get', () => ({ value: undefined }) as never)
+  on('store.set', (_, e, next) => (e.key === 'einstellungen' ? Promise.reject(new Error('lock timeout')) : next(e)))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  const zu = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await zu.press({ key: 'einstellungen' })
+  await zu.unmount()
+  const offen = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await offen.press({ key: 'einst-haiku-knopf' })
+  await offen.unmount()
+  const wieder = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await wieder.find({ key: 'einst-haiku-knopf' }))?.props.label).toBe('off')
+  await wieder.unmount()
+  expect(toasts.join()).toContain('Setting not saved')
 })

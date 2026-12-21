@@ -40,6 +40,7 @@ export const DE = {
     leeren: 'Protokoll leeren',
     schliessen: 'Schließen',
     nurBand: 'Dieses Fenster zeigt keine Panes: die Einstellungen stehen im Band.',
+    nichtGespeichert: 'Einstellung nicht gespeichert, bitte noch einmal drücken',
   },
   unterwegs: {
     review: 'Das Review wird schon gestartet',
@@ -286,6 +287,7 @@ export const EN: typeof DE = {
     leeren: 'Clear log',
     schliessen: 'Close',
     nurBand: 'This surface shows no panes: the settings open in the band.',
+    nichtGespeichert: 'Setting not saved, please press again',
   },
   unterwegs: {
     review: 'The review is already starting',
@@ -779,7 +781,9 @@ export function autoSchritte(l: AutoLage): { schritte: AutoSchritt[]; wartet: Au
 
   const schritte: AutoSchritt[] = []
   // while a subagent of the turn still works, its result comes in on this model: no way up yet
-  const hoch = l.vorher !== null && !l.agentenLaufen && eskalation ? l.vorher : null
+  // an escalation is Opus's (§4): from below Opus rank saved before the first switch (Sonnet high → Haiku, then the block)
+  // it goes to Opus xhigh, not back to that weaker model (review 9e4af7e, M1)
+  const hoch = l.vorher !== null && !l.agentenLaufen && eskalation ? (modellRang(l.vorher.modell) >= 3 ? l.vorher : { modell: 'opus', effort: 'xhigh' }) : null
   if (hoch) schritte.push({ art: 'zurueck', auf: hoch })
   if (eskalation) {
     // on the stronger model already there is nobody to hand it to: the person decides
@@ -837,7 +841,11 @@ export const HAIKU_PROTOKOLL_MAX = 50
 /** What the store holds under `haikuProtokoll`, checked: the entries that read as one, anything else dropped. */
 export function haikuProtokollAus(x: unknown): HaikuEintrag[] {
   return Array.isArray(x)
-    ? x.filter((e): e is HaikuEintrag => !!e && typeof e === 'object' && typeof (e as HaikuEintrag).at === 'number' && typeof (e as HaikuEintrag).kern === 'string')
+    ? x.filter((e): e is HaikuEintrag => {
+        if (!e || typeof e !== 'object') return false
+        const o = e as Record<string, unknown>
+        return typeof o.at === 'number' && Number.isFinite(o.at) && ['titel', 'ordner', 'kern', 'art'].every(f => typeof o[f] === 'string')
+      })
     : []
 }
 
