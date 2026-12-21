@@ -24,6 +24,7 @@ import {
   lebendig,
   zweiterDruck,
   BESTAETIGEN_MS,
+  BESTAETIGEN_AB_MS,
   zustellMeldung,
   seitTippDazu,
   vorherAus,
@@ -1224,13 +1225,25 @@ test('teamArgs (K13): Namen in Anführungszeichen dürfen Leerzeichen haben', ()
 test('zweiterDruck (C4): der erste Druck startet das Fenster, der zweite der gleichen Art darin geht, eine andere Art oder später beginnt neu', () => {
   const t0 = 1_000_000
   const erster = zweiterDruck(null, 'live', t0)
-  expect(erster).toEqual({ los: false, stand: { art: 'live', bis: t0 + BESTAETIGEN_MS } })
+  expect(erster).toEqual({ los: false, stand: { art: 'live', bis: t0 + BESTAETIGEN_MS, ab: t0 + BESTAETIGEN_AB_MS } })
   expect(zweiterDruck(erster.stand, 'live', t0 + 1000)).toEqual({ los: true, stand: null })
   // another kind starts its own window and drops the first one
-  expect(zweiterDruck(erster.stand, 'blitz', t0 + 1000)).toEqual({ los: false, stand: { art: 'blitz', bis: t0 + 1000 + BESTAETIGEN_MS } })
+  expect(zweiterDruck(erster.stand, 'blitz', t0 + 1000)).toEqual({ los: false, stand: { art: 'blitz', bis: t0 + 1000 + BESTAETIGEN_MS, ab: t0 + 1000 + BESTAETIGEN_AB_MS } })
   // too late: a new first press
-  expect(zweiterDruck(erster.stand, 'live', t0 + BESTAETIGEN_MS)).toEqual({ los: false, stand: { art: 'live', bis: t0 + 2 * BESTAETIGEN_MS } })
+  expect(zweiterDruck(erster.stand, 'live', t0 + BESTAETIGEN_MS)).toEqual({ los: false, stand: { art: 'live', bis: t0 + 2 * BESTAETIGEN_MS, ab: t0 + BESTAETIGEN_MS + BESTAETIGEN_AB_MS } })
   expect(BESTAETIGEN_MS).toBe(5000)
+})
+
+test('zweiterDruck: ein Doppelklick bestätigt nicht, der zweite Druck zählt erst ab 600 ms (review 05233ff, M2)', () => {
+  const t0 = 1_000_000
+  const erster = zweiterDruck(null, 'rechner', t0)
+  // the second click of a double click: nothing, the window stays
+  const doppel = zweiterDruck(erster.stand, 'rechner', t0 + 150)
+  expect(doppel.los).toBe(false)
+  expect(doppel.stand).toEqual(erster.stand)
+  expect(zweiterDruck(doppel.stand, 'rechner', t0 + BESTAETIGEN_AB_MS - 1).los).toBe(false)
+  expect(zweiterDruck(doppel.stand, 'rechner', t0 + BESTAETIGEN_AB_MS)).toEqual({ los: true, stand: null })
+  expect(BESTAETIGEN_AB_MS).toBe(600)
 })
 
 test('auftragText (K14): liegen Schreiben und Einreichen an verschiedenen Tagen, tragen beide Zeiten und die Wortzeilen ein Datum', () => {

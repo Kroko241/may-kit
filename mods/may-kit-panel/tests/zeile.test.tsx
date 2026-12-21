@@ -195,8 +195,11 @@ test('a second press on the spinner right after the start keeps the review runni
 })
 
 // What cannot be taken back goes on a second press within 5 s (C4): the first one only says so.
+// The second press counts from BESTAETIGEN_AB_MS after the first (review 05233ff, M2: a double click is no confirmation).
+const nachKurzem = () => new Promise(r => setTimeout(r, 650))
 const zweimal = async (ui: { press: (a: { key: string }) => Promise<unknown> }, key: string) => {
   await ui.press({ key })
+  await nachKurzem()
   await ui.press({ key })
 }
 
@@ -227,12 +230,13 @@ test('Live sends the release order; the lightning shows the mode and switches it
   await ui.press({ key: 'blitz' })
   await ui.press({ key: 'live' })
   expect(gesendet).toEqual([])
-  expect(toasts.join()).toContain('Press again (within 5 s): fast mode on')
-  expect(toasts.join()).toContain('Press again (within 5 s): “Release to production” goes out at once')
+  expect(toasts.join()).toContain('then press again (within 5 s): fast mode on')
+  expect(toasts.join()).toContain('then press again (within 5 s): “Release to production” goes out at once')
   // a press of another kind in between starts its own window: the first press of the other kind is gone, nothing goes
   await ui.press({ key: 'blitz' })
   expect(gesendet).toEqual([])
   // the second of the same kind goes
+  await nachKurzem()
   await ui.press({ key: 'blitz' })
   expect(gesendet).toEqual(['Mode fast'])
   await zweimal(ui, 'live')
@@ -1518,6 +1522,7 @@ test('machine switch, new machine: a second press after the takeover takes nothi
   await b.warten()
   const zeile = await $.ui.mount({ ...BAND, surface: 'vscode' })
   await zeile.press({ key: 'rechner' })
+  await nachKurzem()
   await zeile.press({ key: 'rechner' })
   await zeile.unmount()
   // one order, no pause started by the double press, the person is told what a second press would do
@@ -1542,6 +1547,7 @@ test('machine switch, new machine: a chat with a history takes none over; the fi
   expect(b.speicher.get('pause')).toBeUndefined()
   expect(b.vomPlugin).toEqual([])
   expect(b.toasts.join()).toContain('2 handovers lie in the repo')
+  await nachKurzem()
   await zeile.press({ key: 'rechner' })
   await zeile.unmount()
   expect(b.speicher.get('pause')).toMatchObject({ an: true, art: 'rechner' })
@@ -3821,6 +3827,49 @@ test("auto mode: a turn begun by a notification reads only its own messages, not
   expect(b.vomPlugin).toEqual([])
 })
 
+test("without the turn's mark (a slow or failed read, a turn whose start was missed) only the closing text counts (review 05233ff, M1)", async ($, on) => {
+  const b = autoBuehne($, on, true)
+  let verdichtet = 0
+  on('session.compact', () => (verdichtet++, ZUSAMMENFASSUNG) as never)
+  const u1 = { role: 'user', text: 'go', uuid: 'u1' }
+  const a1 = { role: 'assistant', text: OHNE_FRAGE_HINWEIS, uuid: 'a1' }
+  const a2 = { role: 'assistant', text: 'Three tests red, looking into it.', uuid: 'a2' }
+  b.zeilenSetzen([u1])
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  b.antwortSetzen(OHNE_FRAGE_HINWEIS)
+  await b.person('go')
+  await b.beginn('t1')
+  b.zeilenSetzen([u1, a1])
+  // a subagent still works: the compaction is held back
+  b.agentenSetzen([{ id: 'x', description: 'tests', type: 'general-purpose', status: 'running' }])
+  await b.ende('t1')
+  await b.warten()
+  expect(verdichtet).toBe(0)
+  // its report starts a turn (no row in the transcript); the read of the mark at its start fails
+  b.agentenSetzen([])
+  let fehlschlag = true
+  b.beiNachrichtenSetzen(a => {
+    if (fehlschlag && a.last === 1) throw new Error('slow host')
+  })
+  await $.prompt.submit({ text: 'Background task finished', wait: false, isMeta: true, origin: { kind: 'task-notification' } } as never)
+  b.antwortSetzen('Three tests red, looking into it.')
+  await b.beginn('t2', 'Background task finished')
+  fehlschlag = false
+  b.zeilenSetzen([u1, a1, a2])
+  await b.ende('t2')
+  await b.warten()
+  expect(verdichtet).toBe(0)
+  expect(b.vomPlugin).toEqual([])
+  // a turn whose start the panel did not see (a reload in it): the last turn's mark is not read again
+  const a3 = { role: 'assistant', text: 'Still red.', uuid: 'a3' }
+  b.antwortSetzen('Still red.')
+  b.zeilenSetzen([u1, a1, a2, a3])
+  await b.ende('t3')
+  await b.warten()
+  expect(verdichtet).toBe(0)
+  expect(b.vomPlugin).toEqual([])
+})
+
 test("when the turn's mark is gone, only the closing text counts (A1)", async ($, on) => {
   const b = autoBuehne($, on, true)
   let verdichtet = 0
@@ -4017,6 +4066,7 @@ test('new machine: a takeover whose order is refused gives the file back (A12)',
   // a second press takes it over now
   abweisen = false
   const nochmal = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await nachKurzem()
   await nochmal.press({ key: 'rechner' })
   await nochmal.unmount()
   // the refused order and the accepted one

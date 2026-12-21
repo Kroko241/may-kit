@@ -583,10 +583,13 @@ async function letzteAntwort($: Dollar): Promise<string> {
  * `ab`: the uuid of the newest message when the turn began (A1, review 2026-12-21): only what came after it is read. The
  * boundary "the last user message with text" is wrong where `session.messages()` leaves out meta messages (a subagent's
  * report starts a turn without one): the turn then reached back into the one before and read ITS hint again.
- * Without the mark, or with it gone (a compaction or a rewind in the turn, or a slow host) `schluss` is all there is:
- * the turn's closing text. Without `ab` (no uuids): the last 400 messages as before, not the whole transcript (A19).
+ * Without the mark (its read took over 1 s or failed, a reload in the middle of the turn), or with it gone (a compaction or
+ * a rewind in the turn) `schluss` is all there is: the turn's closing text (review 05233ff, M1: the read of the last
+ * messages reached back into the turn before and ran its hint again). Only on a host that gives no uuids at all
+ * (`hostOhneUuids`) the last 400 messages as before, not the whole transcript (A19).
  */
 async function rundeLesen($: Dollar, ab: string | null, schluss: string): Promise<{ antwort: string; inRunde: string }> {
+  if (ab === null && !hostOhneUuids) return { antwort: schluss, inRunde: schluss }
   if (ab !== null) {
     const neu = await mitFrist($, () => $.session.messages({ after: ab }))
     if (Array.isArray(neu)) {
@@ -2147,10 +2150,18 @@ async function rundeAbMerken($: Dollar) {
   const u = await letzteUuid($)
   if (nr === rundeAbNr) rundeAbUuid = u
 }
+/**
+ * Whether the host gives its messages no uuid (M1): learnt from the first read that returns a message, at the session's
+ * start or a turn's. Until then, and after a failed or slow read, the panel takes the host for one with uuids.
+ */
+let hostOhneUuids = false
 /** The uuid of the conversation's newest message, or null. */
 async function letzteUuid($: Dollar): Promise<string | null> {
   const msgs = (await mitFrist($, () => $.session.messages({ last: 1 }))) as { uuid?: string }[] | { deny: string } | null
-  return Array.isArray(msgs) ? (msgs.at(-1)?.uuid ?? null) : null
+  if (!Array.isArray(msgs) || msgs.length === 0) return null
+  const u = msgs.at(-1)?.uuid
+  hostOhneUuids = typeof u !== 'string' || u === ''
+  return typeof u === 'string' && u !== '' ? u : null
 }
 /**
  * Whether the message the last turn ended with is still in the conversation: a rewind by any path (double Esc
@@ -3081,6 +3092,8 @@ export const register: Register = on => {
     // before the clock polls: a reload of the panel must not forget the open question (review cc1d879, H2)
     await frageZurueckholen($).catch(() => undefined)
     await verteiltBisSetzen($).catch(() => undefined)
+    // whether the host gives uuids: known from the start where the conversation has a message (M1)
+    void letzteUuid($).catch(() => undefined)
     pauseUhrStarten($)
     // the takeover and the press to confirm are this process's: the atom `uebernommen` keeps what a reload must not forget
     uebernommenDatei = null
@@ -3318,6 +3331,9 @@ export const register: Register = on => {
     if (e.agentId === undefined) {
       // before any wait: where this turn began (A1), and what the chain it may start is compared with (A8)
       const ab = rundeAbUuid
+      // the mark is this turn's: a next turn whose start the panel missed (a reload) must not read from it (M1)
+      rundeAbUuid = null
+      rundeAbNr++
       const stand: KettenStand = { person: personBei, andere: andereBei, pause: pauseFolge }
       // taken first: what the controller's orders are judged by (M-d), and the order's end is not decided while this runs (M-a)
       // where the conversation ends now (C6): the controller reads no further than this, whatever a next turn adds while

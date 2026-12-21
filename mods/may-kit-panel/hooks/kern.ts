@@ -124,9 +124,9 @@ export const DE = {
   auftraegeName: 'Aufträge senden',
   // the second press for what cannot be taken back (C4): the first one only says so
   bestaetigen: {
-    live: 'Nochmal drücken (innerhalb 5 s): „Release nach production“ geht sofort ab.',
-    blitz: 'Nochmal drücken (innerhalb 5 s): Schnellmodus an, jede fertige Änderung geht dann ungefragt nach Production.',
-    rechner: 'Nochmal drücken (innerhalb 5 s): Rechnerwechsel für alle Chats auf diesem Rechner (Übergabe, Commit, Push).',
+    live: 'Kurz warten, dann nochmal drücken (innerhalb 5 s): „Release nach production“ geht sofort ab.',
+    blitz: 'Kurz warten, dann nochmal drücken (innerhalb 5 s): Schnellmodus an, jede fertige Änderung geht dann ungefragt nach Production.',
+    rechner: 'Kurz warten, dann nochmal drücken (innerhalb 5 s): Rechnerwechsel für alle Chats auf diesem Rechner (Übergabe, Commit, Push).',
   },
   autoAn: 'Automodus an (dieser Chat)',
   autoAus: 'Automodus aus (dieser Chat)',
@@ -210,7 +210,7 @@ export const DE = {
   rechnerAusToast: 'Rechnerwechsel-Pause aufgehoben; die Chats machen nicht von selbst weiter',
   kontoWaehrendRechner: 'Rechnerwechsel-Pause läuft: erst mit ⏏ aufheben',
   rechnerBestaetigen: (n: number) =>
-    `${n} ${n === 1 ? 'Übergabe liegt' : 'Übergaben liegen'} im Repo. Übernehmen geht in einem neuen Chat. Nochmal drücken (innerhalb 5 s) startet einen Rechnerwechsel für alle Chats.`,
+    `${n} ${n === 1 ? 'Übergabe liegt' : 'Übergaben liegen'} im Repo. Übernehmen geht in einem neuen Chat. Kurz warten und nochmal drücken (innerhalb 5 s), dann startet ein Rechnerwechsel für alle Chats.`,
   rechnerZurueck: 'Du bist wieder an diesem Rechner: Rechnerwechsel-Pause aufgehoben, die Chats machen nicht von selbst weiter',
   uebergabeUebernommen: (d: string) => `Übergabe ${d} übernommen`,
   uebergabeUmbenennen: (s: string) => `Tab umbenennen: /rename ${s}`,
@@ -427,9 +427,9 @@ export const EN: typeof DE = {
     'This chat’s role (controller or worker) and team; for a controller the living workers in brackets. A click opens the explanations, /team shows the state and commands.',
   auftraegeName: 'Send orders',
   bestaetigen: {
-    live: 'Press again (within 5 s): “Release to production” goes out at once.',
-    blitz: 'Press again (within 5 s): fast mode on, every finished change then goes to production unasked.',
-    rechner: 'Press again (within 5 s): machine switch for every chat on this machine (handover, commit, push).',
+    live: 'Wait a moment, then press again (within 5 s): “Release to production” goes out at once.',
+    blitz: 'Wait a moment, then press again (within 5 s): fast mode on, every finished change then goes to production unasked.',
+    rechner: 'Wait a moment, then press again (within 5 s): machine switch for every chat on this machine (handover, commit, push).',
   },
   autoAn: 'Auto mode on (this chat)',
   autoAus: 'Auto mode off (this chat)',
@@ -511,7 +511,7 @@ export const EN: typeof DE = {
   rechnerAusToast: 'Machine-switch pause lifted; the chats do not carry on by themselves',
   kontoWaehrendRechner: 'Machine-switch pause is on: lift it with ⏏ first',
   rechnerBestaetigen: (n: number) =>
-    `${n} ${n === 1 ? 'handover lies' : 'handovers lie'} in the repo. Taking one over works in a new chat. Press again (within 5 s) to start a machine switch for every chat.`,
+    `${n} ${n === 1 ? 'handover lies' : 'handovers lie'} in the repo. Taking one over works in a new chat. Wait a moment, then press again (within 5 s) to start a machine switch for every chat.`,
   rechnerZurueck: 'You are back on this machine: machine-switch pause lifted, the chats do not carry on by themselves',
   uebergabeUebernommen: (d: string) => `Handover ${d} taken over`,
   uebergabeUmbenennen: (s: string) => `Rename the tab: /rename ${s}`,
@@ -1432,12 +1432,18 @@ const DATUMSZAHL = /^(?:19|20)\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?:(?:
 /**
  * The second press for what cannot be taken back (C4): ⏏ starting the machine switch, ⚡ towards fast mode and Live.
  * The first press only says so and starts the window; a second of the same kind inside it goes. One state for all three.
+ * A second press sooner than BESTAETIGEN_AB_MS after the first is the same click twice (a double click), no
+ * confirmation: it does nothing, the window stays (review 05233ff, M2).
  */
 export const BESTAETIGEN_MS = 5000
-export type Bestaetigung = { art: 'live' | 'blitz' | 'rechner'; bis: number } | null
+export const BESTAETIGEN_AB_MS = 600
+export type Bestaetigung = { art: 'live' | 'blitz' | 'rechner'; bis: number; ab?: number } | null
 export function zweiterDruck(stand: Bestaetigung, art: NonNullable<Bestaetigung>['art'], jetzt: number): { los: boolean; stand: Bestaetigung } {
-  if (stand !== null && stand.art === art && jetzt < stand.bis) return { los: true, stand: null }
-  return { los: false, stand: { art, bis: jetzt + BESTAETIGEN_MS } }
+  if (stand !== null && stand.art === art && jetzt < stand.bis) {
+    const ab = stand.ab ?? stand.bis - BESTAETIGEN_MS + BESTAETIGEN_AB_MS
+    return jetzt >= ab ? { los: true, stand: null } : { los: false, stand }
+  }
+  return { los: false, stand: { art, bis: jetzt + BESTAETIGEN_MS, ab: jetzt + BESTAETIGEN_AB_MS } }
 }
 
 /** The commit hashes (7–40 hex characters) in a text, lower case, without repeats, at most 8; dates and time stamps of digits alone are none. */
