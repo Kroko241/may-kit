@@ -512,7 +512,7 @@ export function modellKurz(modell: string): string {
 }
 
 /** Up and down between models: Opus and Fable above Sonnet above Haiku, an unknown name lowest. */
-export function modellRang(modell: string): number {
+export function modellStufe(modell: string): number {
   return ({ Opus: 3, Fable: 3, Sonnet: 2, Haiku: 1 } as Record<string, number>)[modellKurz(modell)] ?? 0
 }
 
@@ -783,7 +783,7 @@ export function autoSchritte(l: AutoLage): { schritte: AutoSchritt[]; wartet: Au
   // while a subagent of the turn still works, its result comes in on this model: no way up yet
   // an escalation is Opus's (§4): from below Opus rank saved before the first switch (Sonnet high → Haiku, then the block)
   // it goes to Opus xhigh, not back to that weaker model (review 9e4af7e, M1)
-  const hoch = l.vorher !== null && !l.agentenLaufen && eskalation ? (modellRang(l.vorher.modell) >= 3 ? l.vorher : { modell: 'opus', effort: 'xhigh' }) : null
+  const hoch = l.vorher !== null && !l.agentenLaufen && eskalation ? (modellStufe(l.vorher.modell) >= 3 ? l.vorher : { modell: 'opus', effort: 'xhigh' }) : null
   if (hoch) schritte.push({ art: 'zurueck', auf: hoch })
   if (eskalation) {
     // on the stronger model already there is nobody to hand it to: the person decides
