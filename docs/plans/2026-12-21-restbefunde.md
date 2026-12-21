@@ -208,3 +208,5 @@ Reihenfolge:
 6. Gesamtprüfung, PR #24 mit neuem Titel und Text, Merge (Merge-Commit), Klon auf `main` vorspulen, Installation prüfen.
 
 Nicht von hier prüfbar und deshalb nach dem Release offen: die Gerätetests (`TODO.md`).
+
+**Stand zu Schritt 2:** erledigt, may-code `598d449` auf `main` gepusht (ungeprüft, Arbeitsmodus `fast`). Der Commit gehört mit ins Opus-Review aus Schritt 4.
