@@ -508,7 +508,7 @@ export const TEXTE: Record<Sprache, typeof DE> = { de: DE, en: EN }
 /** A short name for a model id or alias: `claude-opus-5-5` → `Opus`. */
 export function modellKurz(modell: string): string {
   const m = modell.match(/opus|sonnet|haiku|fable/i)?.[0]
-  return m ? m[0].toUpperCase() + m.slice(1).toLowerCase() : modell
+  return m ? m.charAt(0).toUpperCase() + m.slice(1).toLowerCase() : modell
 }
 
 /** Up and down between models: Opus and Fable above Sonnet above Haiku, an unknown name lowest. */
@@ -526,7 +526,7 @@ export function modellAus(antwort: string): Modellwahl | null {
   const compactBefehl = /\/compact\b/.test(zeile) ? compactAus(antwort) ?? '/compact' : null
   const plan = antwort.match(/^[ \t]*Plan:\s*`?([^`\s·]+)`?/m)?.[1] ?? null
   return {
-    modell: m[1].toLowerCase() as Modellwahl['modell'],
+    modell: m[1]!.toLowerCase() as Modellwahl['modell'],
     effort: (e?.[1]?.toLowerCase() ?? 'high') as Modellwahl['effort'],
     compactBefehl,
     compactOffen: compactBefehl !== null,
@@ -947,11 +947,12 @@ export function auftraegeLesen(antwort: string): { auftraege: Auftrag[]; verworf
     const z = zeilen[i] ?? ''
     if (zaun !== null) {
       const m = z.match(ZAUN)
-      if (m && m[1].length >= zaun.length && m[2].trim() === '') zaun = null
+      if (m && m[1]!.length >= zaun.length && m[2]!.trim() === '') zaun = null
       continue
     }
+    // the groups of KOPF and ZAUN always take part in a match (at worst empty): `!` below says so to the checker
     const kopf = z.trim().match(KOPF)
-    const zusaetze = kopf ? kopf[4].split('·').map(s => s.trim().toLowerCase()).filter(Boolean) : []
+    const zusaetze = kopf ? kopf[4]!.split('·').map(s => s.trim().toLowerCase()).filter(Boolean) : []
     // a flag given twice is no header line
     if (kopf && new Set(zusaetze).size === zusaetze.length) {
       const auf = zeilen[i + 1]?.match(ZAUN)
@@ -961,8 +962,8 @@ export function auftraegeLesen(antwort: string): { auftraege: Auftrag[]; verworf
       }
       let ende = -1
       for (let j = i + 2; j < zeilen.length; j++) {
-        const zu = zeilen[j].match(ZAUN)
-        if (zu && zu[1].length >= auf[1].length && zu[2].trim() === '') {
+        const zu = (zeilen[j] ?? '').match(ZAUN)
+        if (zu && zu[1]!.length >= auf[1]!.length && zu[2]!.trim() === '') {
           ende = j
           break
         }
@@ -978,9 +979,9 @@ export function auftraegeLesen(antwort: string): { auftraege: Auftrag[]; verworf
         continue
       }
       aus.push({
-        ziel: nameNorm(kopf[1]),
-        modell: kopf[2].toLowerCase() as Befehl['modell'],
-        effort: kopf[3].toLowerCase() as Befehl['effort'],
+        ziel: nameNorm(kopf[1]!),
+        modell: kopf[2]!.toLowerCase() as Befehl['modell'],
+        effort: kopf[3]!.toLowerCase() as Befehl['effort'],
         compact: zusaetze.includes('compact'),
         antwort: zusaetze.includes('answer'),
         text,
@@ -989,7 +990,7 @@ export function auftraegeLesen(antwort: string): { auftraege: Auftrag[]; verworf
     }
     if (KOPF_AEHNLICH.test(z.trim())) verworfen++
     const m = z.match(ZAUN)
-    if (m) zaun = m[1]
+    if (m) zaun = m[1]!
   }
   return { auftraege: aus, verworfen }
 }
@@ -1004,7 +1005,7 @@ export function titelAus(ende: string, abgeschnitten = false): string | null {
   if (abgeschnitten) zeilen.shift()
   let ai: string | null = null
   for (let i = zeilen.length - 1; i >= 0; i--) {
-    const z = zeilen[i]
+    const z = zeilen[i] ?? ''
     const eigen = z.includes('"type":"custom-title"')
     if (!eigen && (ai || !z.includes('"type":"ai-title"'))) continue
     let o: { customTitle?: unknown; aiTitle?: unknown } | null
@@ -1138,20 +1139,20 @@ export function zielWaehlen(ziel: string, team: string, alle: Mitglied[], modell
     if (!frei.length) return { grund: 'kein-freier' }
     const gleich = (m: Mitglied) => (m.modell && modellKurz(m.modell) === modellKurz(modell) ? 0 : 1)
     frei.sort((a, b) => gleich(a) - gleich(b) || a.seit - b.seit)
-    return { ok: frei[0] }
+    return { ok: frei[0]! }
   }
   const passend = arbeiter.filter(m => nameNorm(m.name) === wunsch)
   if (!passend.length) return { grund: 'unbekannt' }
   const lebende = passend.filter(m => lebendig(m, jetzt))
   if (!lebende.length) return { grund: 'tot' }
   if (lebende.length > 1) return { grund: 'mehrdeutig' }
-  return { ok: lebende[0] }
+  return { ok: lebende[0]! }
 }
 
 /** The one living controller of a team; 'mehrere' when two windows both claim it (no order is then accepted). */
 export function controllerVon(team: string, alle: Mitglied[], jetzt: number): Mitglied | 'keiner' | 'mehrere' {
   const c = alle.filter(m => m.team === team && m.rolle === 'controller' && lebendig(m, jetzt))
-  return c.length === 0 ? 'keiner' : c.length > 1 ? 'mehrere' : c[0]
+  return c.length === 0 ? 'keiner' : c.length > 1 ? 'mehrere' : c[0]!
 }
 
 const MODELLE = ['opus', 'sonnet', 'haiku', 'fable']
@@ -1275,13 +1276,16 @@ export function controllerVorher(antwort: string): string {
   for (const roh of String(antwort ?? '').split(/\r?\n/)) {
     const z = roh.trim()
     const lauf = /^(`{3,}|~{3,})(.*)$/.exec(z)
+    // both groups always take part in a match, the run at least three characters
+    const run = lauf?.[1] ?? ''
+    const rest = lauf?.[2] ?? ''
     if (zaun !== null) {
-      if (lauf && lauf[1][0] === zaun[0] && lauf[1].length >= zaun.length && lauf[2].trim() === '') zaun = null
+      if (lauf && run[0] === zaun[0] && run.length >= zaun.length && rest.trim() === '') zaun = null
       continue
     }
     // ```x``` on one line is inline code, no fence: it stays text
-    if (lauf && !(lauf[1][0] === '`' && lauf[2].includes('`'))) {
-      zaun = lauf[1]
+    if (lauf && !(run[0] === '`' && rest.includes('`'))) {
+      zaun = run
       continue
     }
     if (/^(REVIEW RECOMMENDATION|REVIEW-EMPFEHLUNG)\b/.test(z)) {

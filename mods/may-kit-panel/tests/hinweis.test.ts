@@ -191,7 +191,7 @@ test('after the review ran, a compact hint makes compact due with review ticked'
 // 2026-12-17: the review's own turn ended with a new recommendation for its fixes; it kept review due and held the Compact button back.
 test('a recommendation at the end of a running review is ignored, the row goes on to compact', async () => {
   const laeuft = { phase: 'review-laeuft' as const, reviewBefehl: 'Start review: commits 3f2a1b9', compactBefehl: null, reviewErledigt: false }
-  for (const [review, compact] of [[REVIEW, COMPACT], [REVIEW_DE, COMPACT_DE]]) {
+  for (const [review, compact] of [[REVIEW, COMPACT], [REVIEW_DE, COMPACT_DE]] as const) {
     const h = nachAntwort(laeuft, `${compact}\n\n${review}`)
     expect(h?.phase).toBe('compact')
     expect(h?.reviewErledigt).toBe(true)
@@ -501,6 +501,7 @@ test('the prompt line names the running model and effort, or only the rule', () 
   const regel = 'A new task that needs planning (CLAUDE.md §1) and every turn that changes files start with the model choice (§3, for planning §2): pick by the criteria as if nothing ran, then compare — same model → **Model:** line and carry on; other model, either way → **Next:** (before planning with the line Phase: planning). The panel\'s order "… (now <model> <effort>)." has settled the choice for its phase. At a cut point end with **Compact now:** (§3a); a review recommendation or an open question does not block it.'
   expect(kontextZeile({ modell: 'claude-opus-5-5', effort: 'high' })).toBe(`may-kit: running Opus high. ${regel}`)
   expect(kontextZeile({ modell: 'sonnet', effort: null })).toBe(`may-kit: running Sonnet. ${regel}`)
+  expect(kontextZeile({ modell: 'haiku', effort: 'medium' })).toBe(`may-kit: running Haiku medium. ${regel}`)
   expect(kontextZeile(null)).toBe(`may-kit: ${regel}`)
 })
 
