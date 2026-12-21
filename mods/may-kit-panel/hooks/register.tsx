@@ -20,6 +20,10 @@ import {
   compactAnweisung,
   gehtWeiter,
   auftragUeberholt,
+  eskaliert,
+  gleichesModell,
+  vorherBeimWechsel,
+  vorherNachWechsel,
   nachAntwort,
   offeneFrage,
   autoSchritte,
@@ -779,10 +783,12 @@ async function modellSetzen($: Dollar, wahl: Modellwahl, aktuell: Vorher | null 
   if (wahl.compactOffen && !(await verdichten($, wahl.compactBefehl, spr))) return false
   // no order point: /model and /effort need no network, so a pause lets them run and holds the order
   if (await halt?.(false)) return false
-  // saved only now: a switch that stopped before /model leaves nothing to go back from. And only on a
-  // switch that does not go up: auto mode goes "back up" to it for an escalation, and from a switch up
-  // (Sonnet → Opus for a planning) that would lead down
-  const gemerkt = vorWechsel && modellStufe(wahl.modell) <= modellStufe(vorWechsel.modell) ? await vorherMerken($, vorWechsel) : false
+  // saved only now: a switch that stopped before /model leaves nothing to go back from. The first switch saves the
+  // model before it in every direction (A18, review 2026-12-21): "↺" shows it, also after a switch up (Sonnet → Opus
+  // for a planning). Auto mode's way back up is the escalation's alone and goes through `eskalationsZiel`, so a saved
+  // weaker model never leads it down.
+  const neuGemerkt = vorherBeimWechsel(await read($, vorher).catch(() => null), vorWechsel ?? null, { modell: wahl.modell, effort: wahl.effort })
+  const gemerkt = neuGemerkt !== null ? await vorherMerken($, neuGemerkt) : false
   try {
     await $.command.run({ command: 'model', args: wahl.modell })
   } catch (err) {
@@ -791,12 +797,6 @@ async function modellSetzen($: Dollar, wahl: Modellwahl, aktuell: Vorher | null 
     throw err
   }
   zuletzt = nachBefehl(zuletzt ?? vorWechsel, 'model', wahl.modell)
-  // back up to (or above) the model saved before the first switch: "↺" would have nothing to restore,
-  // and the next switch down saves the state from here (Opus xhigh, not Opus high)
-  if (!gemerkt) {
-    const bisAuf = (v: Vorher | null) => v !== null && modellStufe(wahl.modell) >= modellStufe(v.modell)
-    if (bisAuf(await read($, vorher).catch(() => null))) await update($, vorher, v => (bisAuf(v) ? null : v)).catch(() => undefined)
-  }
   const befehle = await $.command.list().catch(() => [])
   if (befehle.some(c => c.name === 'effort')) {
     try {
@@ -810,6 +810,9 @@ async function modellSetzen($: Dollar, wahl: Modellwahl, aktuell: Vorher | null 
       $.ui.toast(t.effortNichtGesetzt(wahl.effort))
     }
   } else $.ui.toast(t.effortNichtGesetzt(wahl.effort))
+  // landed on exactly the saved model (and effort): "↺" has nothing to restore any more (A18)
+  const nachher = await read($, vorher).catch(() => null)
+  if (nachher !== null && vorherNachWechsel(nachher, { modell: wahl.modell, effort: zuletzt?.effort ?? null }) === null) await update($, vorher, () => null).catch(() => undefined)
   await update($, modellwahl, () => null).catch(() => undefined)
   return true
 }
@@ -891,7 +894,8 @@ export async function modellZuruecksetzen($: Dollar, v: Vorher, s?: Sperre, spr:
       await $.command.run({ command: 'effort', args: v.effort })
       zuletzt = nachBefehl(zuletzt, 'effort', v.effort)
     }
-    await update($, vorher, () => null).catch(() => undefined)
+    // only a saved model this lands on goes: an escalation to Opus xhigh leaves a saved Sonnet for "↺" (A18)
+    await update($, vorher, w => (w !== null && gleichesModell(w, v) && w.effort === v.effort ? null : w)).catch(() => undefined)
     $.ui.toast(t.zurueckAuf(`${modellKurz(v.modell)}${v.effort ? ` ${v.effort}` : ''}`))
     return true
   } catch (err) {
@@ -2943,6 +2947,10 @@ export const register: Register = on => {
         // wrote into the turn, and never while a step of its own or a button's still hands over. During
         // the pause the chain is held for afterwards. Each reason is said and logged (2026-12-05).
         let grund: AutoGrund | null = null
+        // read before the checks, so no wait lies between them and the chain's start (A8): the model from before the first
+        // switch, and the one running (only an escalation needs it: where it goes, A4)
+        const gemerkt = await read($, vorher).catch(() => null)
+        const laeuftJetzt = eskaliert(antwort) ? await laufendLesen($).catch(() => null) : null
         if (await read($, auto)) {
           if (e.reason !== 'answer') grund = 'abbruch'
           else if (e.answer.trim() === '') grund = 'leer'
@@ -2952,7 +2960,7 @@ export const register: Register = on => {
           else {
             // a review in the background holds up neither compaction nor a switch; any other subagent does
             const andere = andereAgenten(ids, hintergrund)
-            const plan = autoSchritte({ antwort, schluss: e.answer, alt, neu, wahl: wahlNeu, vorher: await read($, vorher), agentenLaufen: andere })
+            const plan = autoSchritte({ antwort, schluss: e.answer, alt, neu, wahl: wahlNeu, vorher: gemerkt, jetzt: laeuftJetzt, agentenLaufen: andere })
             const mitSchritt = plan.schritte.length > 0
             grund = !mitSchritt ? (plan.wartet ?? 'nichts') : pauseAn || warGewarnt ? 'pause' : 'ok'
             if (grund === 'pause') {

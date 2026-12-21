@@ -65,7 +65,7 @@ import {
   istRechnerBefehl,
   sperreDauer,
 } from '../hooks/register'
-import { auftragUeberholt, DE, EN, gliedern, meldetReview, traegtHinweis, einstellungenAus, einstellungsSatz, haikuProtokollAus, haikuProtokollNeu, HAIKU_PROTOKOLL_MAX, modellName } from '../hooks/kern.ts'
+import { auftragUeberholt, eskalationsZiel, vorherBeimWechsel, vorherNachWechsel, OPUS_XHIGH, DE, EN, gliedern, meldetReview, traegtHinweis, einstellungenAus, einstellungsSatz, haikuProtokollAus, haikuProtokollNeu, HAIKU_PROTOKOLL_MAX, modellName } from '../hooks/kern.ts'
 
 const REVIEW = [
   'Done: E12.c on dev.',
@@ -1126,16 +1126,24 @@ test('the turn\'s own answer: without falling back to an earlier turn', () => {
 // session already stood.
 // 2026-12-05: Sonnet high → Opus xhigh for a planning leads back to the model from before the first
 // switch. "↺" then has nothing to restore, and the next switch down saves Opus xhigh, not Opus high.
+// A18 (2026-12-21): only a switch that lands on exactly the saved model (and effort) forgets it; one that lands on the
+// same model with another effort, or on another family (Opus for a saved Fable), leaves it for "↺".
 test('a switch back to the model from before forgets it; a further switch down keeps it', async () => {
   const opusHigh = { modell: 'claude-opus-5-5', effort: 'high' }
+  const opusXhigh = { modell: 'claude-opus-5-5', effort: 'xhigh' }
   const hoch = autoAttrappe({ vorher: opusHigh })
   await modellWechseln(hoch.$, modellAus(PLANUNG)!, undefined, { modell: 'sonnet', effort: 'high' })
   expect(hoch.schritte).toEqual([{ command: 'model', args: 'opus' }, { command: 'effort', args: 'xhigh' }, { submit: 'Plan the task (now Opus xhigh).' }])
-  expect(hoch.vorher()).toBe(null)
-  // up to Fable ranks as Opus: forgotten too
+  // saved was Opus high, it lands on Opus xhigh: "↺" still shows Opus high
+  expect(hoch.vorher()).toEqual(opusHigh)
+  // saved was exactly Opus xhigh: forgotten
+  const genau = autoAttrappe({ vorher: opusXhigh })
+  await modellWechseln(genau.$, modellAus(PLANUNG)!, undefined, { modell: 'sonnet', effort: 'high' })
+  expect(genau.vorher()).toBe(null)
+  // up to Opus does not forget a saved Fable
   const fable = autoAttrappe({ vorher: opusHigh })
   await modellWechseln(fable.$, { ...modellAus(PLANUNG)!, modell: 'fable' }, undefined, { modell: 'sonnet', effort: 'high' })
-  expect(fable.vorher()).toBe(null)
+  expect(fable.vorher()).toEqual(opusHigh)
   // Sonnet high → Sonnet medium: "back" still means Opus high
   const runter = autoAttrappe({ vorher: opusHigh })
   await modellWechseln(runter.$, { ...modellAus(WEITER)!, compactOffen: false, effort: 'medium' }, undefined, { modell: 'sonnet', effort: 'high' })
@@ -1148,13 +1156,26 @@ test('a switch back to the model from before forgets it; a further switch down k
 })
 
 // Review ff09c6b: a first switch up saved the weaker model, and auto mode went "back up" to it, i.e. down,
-// at every stage end that followed.
-test('a first switch up saves nothing: there is no way back down', async () => {
+// at every stage end that followed. A18 (review 2026-12-21) turns it around: the first switch saves the model before it
+// in every direction ("↺" shows it), and the only way up, the escalation, goes through `eskalationsZiel`, which never
+// leads to a model below Opus rank.
+const SONNET_HIGH = { modell: 'claude-sonnet-5-5', effort: 'high' }
+const ESKALATION = 'OPUS ESCALATION RECOMMENDED\n- Problem: the plan assumes a column that does not exist'
+test('a first switch up saves the model before it; an escalation from it goes to Opus xhigh (A18)', async () => {
   const a = autoAttrappe()
-  await modellWechseln(a.$, modellAus(PLANUNG)!, undefined, { modell: 'claude-sonnet-5-5', effort: 'high' })
+  await modellWechseln(a.$, modellAus(PLANUNG)!, undefined, SONNET_HIGH)
   expect(a.schritte.at(-1)).toEqual({ submit: 'Plan the task (now Opus xhigh).' })
-  expect(a.vorher()).toBe(null)
-  expect(a.geschrieben.filter(k => k === 'vorher')).toHaveLength(0)
+  expect(a.vorher()).toEqual(SONNET_HIGH)
+  expect(autoSchritte(lage(ESKALATION, { vorher: a.vorher() as typeof SONNET_HIGH, jetzt: SONNET_HIGH })).schritte[0]).toEqual({ art: 'zurueck', auf: OPUS_XHIGH })
+  // the escalation runs: /model opus, /effort xhigh, the order; "↺" still shows Sonnet high
+  const e = autoAttrappe({ vorher: SONNET_HIGH })
+  await autoAusfuehren(e.$, autoSchritte(lage(ESKALATION, { vorher: SONNET_HIGH, jetzt: SONNET_HIGH })))
+  expect(e.schritte).toEqual([
+    { command: 'model', args: 'opus' },
+    { command: 'effort', args: 'xhigh' },
+    { submit: 'Take over the escalation: check the problem and decide anew (now Opus xhigh).' },
+  ])
+  expect(e.vorher()).toEqual(SONNET_HIGH)
   expect(modellStufe('claude-opus-5-5')).toBeGreaterThan(modellStufe('sonnet'))
   expect(modellStufe('fable')).toBe(modellStufe('opus'))
   expect(modellStufe('sonnet')).toBeGreaterThan(modellStufe('claude-haiku-5-5'))
@@ -1170,6 +1191,54 @@ test('a switch whose /model fails leaves nothing saved to go back to', async () 
   const gut = autoAttrappe()
   await modellWechseln(gut.$, { ...modellAus(WEITER)!, compactOffen: false }, undefined, VORHER)
   expect(gut.geschrieben.filter(k => k === 'vorher')).toHaveLength(1)
+})
+
+test('eskalationsZiel (A4): a saved model from Opus rank exactly, else Opus xhigh, nobody above Opus rank', () => {
+  const m = (modell: string, effort: string | null) => ({ modell, effort })
+  expect(eskalationsZiel(null, m('sonnet', 'high'))).toEqual(OPUS_XHIGH)
+  expect(eskalationsZiel(null, m('claude-haiku-5-5', 'medium'))).toEqual(OPUS_XHIGH)
+  expect(eskalationsZiel(null, m('mystery-1', 'high'))).toEqual(OPUS_XHIGH)
+  expect(eskalationsZiel(null, m('claude-opus-5-5', 'high'))).toBe(null)
+  expect(eskalationsZiel(null, m('claude-fable-5-2', 'high'))).toBe(null)
+  expect(eskalationsZiel(null, null)).toBe(null)
+  expect(eskalationsZiel(m('claude-fable-5-2', 'xhigh'), m('sonnet', 'high'))).toEqual(m('claude-fable-5-2', 'xhigh'))
+  expect(eskalationsZiel(m('sonnet', 'high'), m('haiku', 'medium'))).toEqual(OPUS_XHIGH)
+  expect(eskalationsZiel(m('mystery', 'high'), m('sonnet', 'high'))).toEqual(OPUS_XHIGH)
+  expect(eskalationsZiel(m('opus', 'xhigh'), m('opus', 'xhigh'))).toBe(null)
+  expect(eskalationsZiel(m('opus', 'xhigh'), m('opus', 'high'))).toEqual(m('opus', 'xhigh'))
+})
+
+test('an escalation without a saved model (A4): from below Opus to Opus xhigh, on Opus rank nobody; a working subagent holds it', () => {
+  expect(autoSchritte(lage(ESKALATION, { jetzt: SONNET_HIGH })).schritte.map(s => s.art)).toEqual(['zurueck', 'eskalation'])
+  expect(autoSchritte(lage(ESKALATION, { jetzt: SONNET_HIGH })).schritte[0]).toEqual({ art: 'zurueck', auf: OPUS_XHIGH })
+  expect(autoSchritte(lage(ESKALATION, { jetzt: { modell: 'claude-opus-5-5', effort: 'high' } })).schritte).toEqual([])
+  expect(autoSchritte(lage(ESKALATION, { jetzt: { modell: 'claude-fable-5-2', effort: 'high' } })).schritte).toEqual([])
+  expect(autoSchritte(lage(ESKALATION, { jetzt: SONNET_HIGH, agentenLaufen: true }))).toEqual({ schritte: [], wartet: 'agenten' })
+  // nothing known at all: no step, as before
+  expect(autoSchritte(lage(ESKALATION, { jetzt: null })).schritte).toEqual([])
+})
+
+test('vorherBeimWechsel / vorherNachWechsel (A18): the first switch saves, a landing on the saved model forgets', () => {
+  const m = (modell: string, effort: string | null) => ({ modell, effort })
+  const opusXhigh = m('opus', 'xhigh')
+  // the first switch up saves what ran before; a second keeps the first
+  expect(vorherBeimWechsel(null, m('claude-sonnet-5-5', 'high'), opusXhigh)).toEqual(m('claude-sonnet-5-5', 'high'))
+  expect(vorherBeimWechsel(m('claude-sonnet-5-5', 'high'), opusXhigh, m('sonnet', 'medium'))).toBe(null)
+  // nothing known before, or the same model and effort: nothing to save
+  expect(vorherBeimWechsel(null, null, opusXhigh)).toBe(null)
+  expect(vorherBeimWechsel(null, m('claude-opus-5-5', 'xhigh'), opusXhigh)).toBe(null)
+  // landing on the saved model with its effort forgets it; elsewhere it stays
+  expect(vorherNachWechsel(m('claude-sonnet-5-5', 'high'), m('sonnet', 'high'))).toBe(null)
+  expect(vorherNachWechsel(m('claude-sonnet-5-5', 'high'), opusXhigh)).toEqual(m('claude-sonnet-5-5', 'high'))
+  // Fable stays saved over Sonnet and then Opus xhigh
+  const fable = m('claude-fable-5-2', 'xhigh')
+  expect(vorherNachWechsel(fable, m('sonnet', 'high'))).toEqual(fable)
+  expect(vorherNachWechsel(fable, opusXhigh)).toEqual(fable)
+  // an unknown name stays saved
+  expect(vorherNachWechsel(m('mystery-7', 'high'), opusXhigh)).toEqual(m('mystery-7', 'high'))
+  // a saved effort that is not known counts as the same
+  expect(vorherNachWechsel(m('claude-sonnet-5-5', null), m('sonnet', 'high'))).toBe(null)
+  expect(vorherNachWechsel(null, opusXhigh)).toBe(null)
 })
 
 // 2026-12-09: "Parallel: Yes" in the block runs the review in the background while the next stage goes on.

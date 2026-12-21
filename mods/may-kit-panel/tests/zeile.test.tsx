@@ -3375,3 +3375,20 @@ test("when the turn's mark is gone, only the closing text counts (A1)", async ($
   expect(verdichtet).toBe(1)
   expect(b.vomPlugin).toEqual([WEITER_AUFTRAG])
 })
+
+// ── A4, A18: an escalation from a weaker model goes to Opus xhigh, also where nothing was saved ───────────────────
+test('auto mode: an escalation on a weaker model with nothing saved goes to Opus xhigh, "↺" shows the model before (A4, A18)', async ($, on) => {
+  const b = autoBuehne($, on, true)
+  const befehle: string[] = []
+  on('command.list', () => ({ value: [{ name: 'model' }, { name: 'effort' }] }) as never)
+  on('command.run', (_, e) => (befehle.push(`/${e.command} ${e.args}`), { text: '' }))
+  on('session.model', () => ({ value: 'claude-sonnet-5-5' }) as never)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  b.antwortSetzen('Stopped.\n\nOPUS ESCALATION RECOMMENDED\n- Problem: the plan assumes a column that does not exist')
+  await b.person('go')
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect(befehle).toEqual(['/model opus', '/effort xhigh'])
+  expect(b.vomPlugin).toEqual(['Take over the escalation: check the problem and decide anew (now Opus xhigh).'])
+})

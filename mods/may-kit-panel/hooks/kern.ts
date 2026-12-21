@@ -522,6 +522,40 @@ export function modellStufe(modell: string): number {
   return ({ Opus: 3, Fable: 3, Sonnet: 2, Haiku: 1 } as Record<string, number>)[modellKurz(modell)] ?? 0
 }
 
+/** Opus xhigh: where an escalation goes when no model of Opus rank was saved to go back to. */
+export const OPUS_XHIGH: Vorher = { modell: 'opus', effort: 'xhigh' }
+
+/** The same model family (the name as `/model` shows it): `claude-opus-5-5` and `opus` are the same, Fable is not Opus. */
+export const gleichesModell = (a: Vorher, b: Vorher) => modellKurz(a.modell) === modellKurz(b.modell)
+
+/**
+ * Where an escalation (CLAUDE.md §4) goes (A4, review 2026-12-21). A saved model of Opus rank (Fable counts) is taken
+ * exactly; below it, or without one, Opus xhigh. On Opus rank already (no saved model, or the one saved is the model
+ * running with the same effort) there is nobody to hand it to: null, the person decides. An unknown model name is below Opus.
+ */
+export function eskalationsZiel(vorher: Vorher | null, jetzt: Vorher | null): Vorher | null {
+  const ziel = vorher !== null ? (modellStufe(vorher.modell) >= 3 ? vorher : OPUS_XHIGH) : jetzt !== null && modellStufe(jetzt.modell) < 3 ? OPUS_XHIGH : null
+  if (ziel === null || (jetzt !== null && gleichesModell(ziel, jetzt) && ziel.effort === jetzt.effort)) return null
+  return ziel
+}
+
+/**
+ * What the first switch saves (A18): the model before it, in every direction (a switch up from Sonnet to Opus too, "↺"
+ * then shows Sonnet). Nothing once one is saved (a second switch keeps the first's), none for a switch onto the same
+ * model and effort. Every later way up goes through `eskalationsZiel`.
+ */
+export function vorherBeimWechsel(gemerkt: Vorher | null, vorWechsel: Vorher | null, ziel: Vorher): Vorher | null {
+  if (gemerkt !== null || vorWechsel === null) return null
+  return gleichesModell(vorWechsel, ziel) && vorWechsel.effort === ziel.effort ? null : vorWechsel
+}
+
+/** What stays saved after a switch to `jetzt`: nothing once it lands on the saved model (an effort not known counts as the same), else the saved one. */
+export function vorherNachWechsel(gemerkt: Vorher | null, jetzt: Vorher): Vorher | null {
+  if (gemerkt === null) return null
+  const effortGleich = gemerkt.effort === null || jetzt.effort === null || gemerkt.effort === jetzt.effort
+  return gleichesModell(gemerkt, jetzt) && effortGleich ? null : gemerkt
+}
+
 // ---------- Reading the markers (stage 2 of plan 2026-12-21-stufe-1-2, K1–K9) ----------
 // Every marker parser works on `gliedern`, the answer as lines tagged free / fence / quote, instead of a
 // regex over the whole answer: a marker counts where the style puts it (output-styles/marius.md), not
@@ -867,6 +901,8 @@ export type AutoLage = {
   neu: Hinweis | null
   wahl: Modellwahl | null
   vorher: Vorher | null
+  /** The model running now (A4): without a saved model an escalation from below Opus rank goes to Opus xhigh. */
+  jetzt?: Vorher | null
   /** A subagent of the main loop still works, other than a review in the background (that one holds nothing up). */
   agentenLaufen: boolean
 }
@@ -908,15 +944,17 @@ export function autoSchritte(l: AutoLage): { schritte: AutoSchritt[]; wartet: Au
 
   const schritte: AutoSchritt[] = []
   // while a subagent of the turn still works, its result comes in on this model: no way up yet
-  // an escalation is Opus's (§4): from below Opus rank saved before the first switch (Sonnet high → Haiku, then the block)
-  // it goes to Opus xhigh, not back to that weaker model (review 9e4af7e, M1)
-  const hoch = l.vorher !== null && !l.agentenLaufen && eskalation ? (modellStufe(l.vorher.modell) >= 3 ? l.vorher : { modell: 'opus', effort: 'xhigh' }) : null
+  // an escalation is Opus's (§4): `eskalationsZiel` names where it goes (A4, review 2026-12-21): the saved model from
+  // Opus rank up exactly (Fable included); a weaker one saved before the first switch (Sonnet high → Haiku, then the
+  // block), or none saved with a weaker model running, Opus xhigh (review 9e4af7e, M1). On Opus rank already it is null
+  const ziel = eskalation ? eskalationsZiel(l.vorher, l.jetzt ?? null) : null
+  const hoch = ziel !== null && !l.agentenLaufen ? ziel : null
   if (hoch) schritte.push({ art: 'zurueck', auf: hoch })
   if (eskalation) {
     // on the stronger model already there is nobody to hand it to: the person decides
     if (hoch) schritte.push({ art: 'eskalation', auf: hoch })
     // held back by a working subagent: said, not passed over in silence
-    return { schritte, wartet: l.vorher !== null && l.agentenLaufen ? 'agenten' : null }
+    return { schritte, wartet: ziel !== null && l.agentenLaufen ? 'agenten' : null }
   }
   if (review?.reviewBefehl) {
     schritte.push({ art: 'review', stand: review, befehl: review.reviewBefehl })
