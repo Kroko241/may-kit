@@ -6,7 +6,7 @@
 
 ## Offen
 
-- [ ] **Restbefunde des Gesamtreviews (Panel 0.20.0, Sperr-Hook 1.4.0): vor dem Release `dev` → `main`** (nur auf Marius' Wort; PR #24 mit den Stufen 1 und 2 zuerst oder zusammen). Plan `docs/plans/2026-12-21-restbefunde.md`, Abschnitt „Vor dem Release“.
+- [ ] **Restbefunde des Gesamtreviews (Panel 0.20.0, Sperr-Hook 1.4.0): vor dem Release `dev` → `main`** (nur auf Marius' Wort). PR #24 (Stufen 1 und 2) hat `dev` als Quelle und enthält damit auch diese Commits: erst nach dem Review mergen. Plan `docs/plans/2026-12-21-restbefunde.md`, Abschnitt „Vor dem Release“.
   - [ ] may-code, eigene Sitzung: `services/splint/src/guard.ts` muss die Anfänge „Aufträge nicht zugestellt (“ und „Orders not delivered (“ als automatische Zeilen kennen, sonst gilt der Anstoß-Prompt des Panels dort als Wort des Menschen.
   - [ ] Gerätetest Sperren: die `systemMessage` eines verweigerten Pre-Hooks erscheint; ein getipptes `baum frei` steht als `human` im Verlauf und gibt frei; Esc an der Berechtigungsabfrage gibt beim nächsten Prompt frei; eine Hintergrund-Sperre wird nach der Meldung frei.
   - [ ] Gerätetest Panel: Esc während `/compact`; Tippen während einer Komprimierung des Panels; Meldung eines Subagenten nach einem Compact-Hinweis; Komprimierung im Controller (keine Aufträge aus der Zusammenfassung); `/team` in VS Code (Herkunft des Befehls); Leiste ansehen (auch die Hervorhebung von 🏋 bei „○“) und `docs/panel.png` neu aufnehmen.
