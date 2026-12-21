@@ -11,6 +11,7 @@ import {
   eskaliert,
   offeneFrage,
   vonPerson,
+  rolleVonPerson,
   eingriff,
   compactAnweisung,
   compactAus,
@@ -1855,4 +1856,13 @@ test('traegtHinweis: Wechselhinweis (mit oder ohne Modell), Compact-Hinweis, Rev
   expect(traegtHinweis('Der Hinweis **Next:** steht im Stil.')).toBe(false)
   expect(traegtHinweis(bl(F, '**Next:** x', F))).toBe(false)
   expect(traegtHinweis('Fertig.')).toBe(false)
+})
+
+test('rolleVonPerson (C7): nur Tippen der Person setzt eine Team-Rolle, nicht eine unklare oder fehlende Herkunft', () => {
+  for (const kind of ['composer', 'bridge', 'slack-ping', 'sdk']) expect(rolleVonPerson({ origin: { kind } })).toBe(true)
+  for (const kind of ['unclassified', 'plugin', 'peer', 'task-notification']) expect(rolleVonPerson({ origin: { kind } })).toBe(false)
+  expect(rolleVonPerson({})).toBe(false)
+  expect(rolleVonPerson({ isMeta: true, origin: { kind: 'composer' } })).toBe(false)
+  // the looser reading stays for everything else
+  expect(vonPerson({ origin: { kind: 'unclassified' } })).toBe(true)
 })

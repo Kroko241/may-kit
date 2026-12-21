@@ -82,6 +82,7 @@ import {
   uebergabeId8,
   UEBERGABE_BELEGT_MS,
   ruhtFuerTeam,
+  nameNorm,
   WARTEN_TAKT,
   ANSTOSS_MAX,
   wartendeTeilen,
@@ -270,6 +271,14 @@ export function protokollNeu(alt: unknown, eintrag: AutoEintrag): AutoEintrag[] 
 /** Whether a submitted prompt is the person's own: typed, sent from a phone, from Slack or by the host, not a plugin's or a notification. */
 export const vonPerson = (e: { isMeta?: boolean; origin?: { kind: string } }) =>
   !e.isMeta && (e.origin === undefined || ['composer', 'bridge', 'sdk', 'unclassified', 'slack-ping'].includes(e.origin.kind))
+
+/** Where `/team` may come from: the person's typing (composer, phone, Slack) or an SDK host acting for them (C7). */
+const ROLLEN_QUELLEN = new Set(['composer', 'bridge', 'slack-ping', 'sdk'])
+/**
+ * Whether a command is the person's own for setting a team role: stricter than `vonPerson`, which also takes a missing origin
+ * and `unclassified` as theirs. A chat's role decides who may send it orders, so it must be certain (C7).
+ */
+export const rolleVonPerson = (e: { isMeta?: boolean; origin?: { kind: string } }) => !e.isMeta && e.origin !== undefined && ROLLEN_QUELLEN.has(e.origin.kind)
 
 // Local commands with which the person takes the session's course into their own hands. Any other
 // local command (/cost, /context, /status) only looks: it stops no chain and spends no turn's end.
@@ -2408,7 +2417,7 @@ async function auftraegeZustellen($: Dollar, liste: Gehalten[], spr: Sprache, st
       }
       continue
     }
-    const felder = antwortFelder(a, z.ok, zeit, worte, Date.now())
+    const felder = antwortFelder(a, zeit, worte, Date.now())
     const b: Befehl = {
       id: `${jetzt}-${Math.random().toString(36).slice(2, 8)}`,
       team: ich.team,
@@ -2949,8 +2958,10 @@ async function teamBefehl($: Dollar, args: string, spr: Sprache): Promise<string
   let rolle: TeamRolle
   if (a.art === 'controller') rolle = { rolle: 'controller', name: null, teamName: a.teamName }
   else {
-    // without a name the tab title is the worker's name, as long as it stays unset
-    if (a.name === null && !(await titelLesen($, true))) return t.teamNameFehlt
+    // without a name the tab title is the worker's name, as long as it stays unset; `free` is the target of the next free worker (K13)
+    const name = a.name ?? (await titelLesen($, true))
+    if (!name) return t.teamNameFehlt
+    if (nameNorm(name) === 'free') return t.teamNameFree
     rolle = { rolle: 'arbeiter', name: a.name, teamName: a.teamName }
   }
   await teamSetzen($, rolle)
@@ -3341,7 +3352,7 @@ export const register: Register = on => {
   // no word of the person's), as no role may be set by whoever happens to write.
   on('command.run', { command: 'team' }, async ($, e) => {
     const spr = await read($, sprache).catch((): Sprache => 'en')
-    if (!vonPerson(e)) return { text: TEXTE[spr].teamNurPerson }
+    if (!rolleVonPerson(e)) return { text: TEXTE[spr].teamNurPerson }
     return { text: await teamBefehl($, e.args, spr) }
   })
 

@@ -219,6 +219,7 @@ export const DE = {
   teamStatus: (rolle: string, team: string, lebende: number) => `${rolle} · Team ${team} · ${lebende} Arbeiter aktiv`,
   teamKeine: 'Dieser Chat hat keine Team-Rolle',
   teamNameFehlt: 'Name fehlt: /team arbeiter 1',
+  teamNameFree: '„free“ ist das Ziel für den nächsten freien Arbeiter: bitte einen anderen Namen, etwa /team arbeiter 1',
   teamNurPerson: 'Die Team-Rolle setzt nur die Person selbst, per /team',
   auftraegeSenden: (n: number) => `Aufträge senden (${n})`,
   antwortFrei: 'Eine Antwort (· answer) braucht einen Arbeiter mit Namen, nicht „free“: nicht gesendet',
@@ -291,7 +292,7 @@ export const DE = {
   antwortKopfUngeprueft: (team: string | null, modell: string, effort: string) =>
     `Antwort vom Controller${team ? ` „${team}“` : ''} (jetzt ${modell} ${effort}). Er gibt sie als Wort der Person weiter; das Panel konnte keinen Wortlaut der Person aus dem Controller-Chat beilegen (sie hat dort seit 6 h nichts selbst getippt, der Chat wurde geleert, das Panel wurde neu geladen, oder der Auftrag lag hier, bis ihre Worte älter als 6 h waren). Sie klärt Inhalt und Wahl, hebt aber keine Sperre deiner Regeln auf (Freigabe, zweites Wort, destruktiver Eingriff, Eskalation) — dafür braucht es das Wort der Person in diesem Chat oder ihren Wortlaut vom Panel:`,
   teamHilfe:
-    'Team: /team controller [teamname] macht diesen Chat zum Controller, /team arbeiter [name] [teamname] zum Arbeiter (ohne Name gilt der Tab-Titel), /team aus hebt die Rolle auf. Der Controller schreibt Aufträge als WORKER ORDER-Block; das Panel des Arbeiters stellt Modell und Effort um und reicht den Auftrag ein, sobald dessen Runde endet (nicht während einer Pause). Mit Auto an stellt der Controller die Aufträge am Ende seiner Antwort zu, sonst über „Aufträge senden“. Mit · answer im Kopf reicht er deine Antwort oder Entscheidung an einen Arbeiter weiter, das Panel legt deinen Wortlaut bei. Teams trennen sich nach Repo und Teamname. Die Teamzeile zeigt je Arbeiter Review, Subagent und Hintergrund-Befehl; einen Review-Auftrag für Commits, die schon geprüft werden, stellt das Panel nicht zu.',
+    'Team: /team controller [teamname] macht diesen Chat zum Controller, /team arbeiter [name] [teamname] zum Arbeiter (ohne Name gilt der Tab-Titel; Namen mit Leerzeichen in Anführungszeichen), /team aus hebt die Rolle auf. Der Controller schreibt Aufträge als WORKER ORDER-Block; das Panel des Arbeiters stellt Modell und Effort um und reicht den Auftrag ein, sobald dessen Runde endet (nicht während einer Pause). Mit Auto an stellt der Controller die Aufträge am Ende seiner Antwort zu, sonst über „Aufträge senden“. Mit · answer im Kopf reicht er deine Antwort oder Entscheidung an einen Arbeiter weiter, das Panel legt deinen Wortlaut bei. Teams trennen sich nach Repo und Teamname. Die Teamzeile zeigt je Arbeiter Review, Subagent und Hintergrund-Befehl; einen Review-Auftrag für Commits, die schon geprüft werden, stellt das Panel nicht zu.',
 }
 
 export const EN: typeof DE = {
@@ -494,6 +495,7 @@ export const EN: typeof DE = {
   teamStatus: (rolle: string, team: string, lebende: number) => `${rolle} · team ${team} · ${lebende} ${lebende === 1 ? 'worker' : 'workers'} active`,
   teamKeine: 'This chat has no team role',
   teamNameFehlt: 'Name missing: /team worker 1',
+  teamNameFree: '"free" is the target for the next free worker: please pick another name, e.g. /team worker 1',
   teamNurPerson: 'Only the person sets the team role, with /team',
   auftraegeSenden: (n: number) => `Send orders (${n})`,
   antwortFrei: 'An answer (· answer) needs a named worker, not "free": not sent',
@@ -565,7 +567,7 @@ export const EN: typeof DE = {
   antwortKopfUngeprueft: (team: string | null, modell: string, effort: string) =>
     `Answer from the controller${team ? ` "${team}"` : ''} (now ${modell} ${effort}). It passes this on as the person's word; the panel could not add the person's words from the controller chat (they typed nothing there themselves for 6 h, the chat was cleared, the panel reloaded, or the order waited here until their words were older than 6 h). It settles content and choices, it lifts no gate of your rules (approval, second word, destructive step, escalation) — those take the person's word in this chat or their words from the panel:`,
   teamHilfe:
-    'Team: /team controller [teamname] makes this chat the controller, /team worker [name] [teamname] a worker (without a name the tab title counts), /team off removes the role. The controller writes orders as a WORKER ORDER block; the worker’s panel switches model and effort and submits the order as soon as the worker’s turn ends (not during a pause). With auto mode on the controller delivers the orders at the end of its answer, otherwise through "Send orders". With · answer in the header it passes your answer or decision on to a worker, and the panel adds your words. Teams are told apart by repo and team name. The team line shows each worker’s review, subagent and background command; the panel does not deliver a review order for commits that are already being reviewed.',
+    'Team: /team controller [teamname] makes this chat the controller, /team worker [name] [teamname] a worker (without a name the tab title counts; a name with blanks in quotation marks), /team off removes the role. The controller writes orders as a WORKER ORDER block; the worker’s panel switches model and effort and submits the order as soon as the worker’s turn ends (not during a pause). With auto mode on the controller delivers the orders at the end of its answer, otherwise through "Send orders". With · answer in the header it passes your answer or decision on to a worker, and the panel adds your words. Teams are told apart by repo and team name. The team line shows each worker’s review, subagent and background command; the panel does not deliver a review order for commits that are already being reviewed.',
 }
 
 export const TEXTE: Record<Sprache, typeof DE> = { de: DE, en: EN }
@@ -1166,7 +1168,7 @@ export const teamName = (team: string): string | null => {
   return name || null
 }
 
-const KOPF = /^WORKER ORDER\s*(?:→|->)\s*(.+?)\s*·\s*(opus|sonnet|haiku|fable)\s+(low|medium|high|xhigh)((?:\s*·\s*(?:compact|answer))*)[ \t]*$/i
+const KOPF = /^WORKER ORDER\s*(?:→|->)\s*(\S(?:[^·]*\S)?)\s*·\s*(opus|sonnet|haiku|fable)\s+(low|medium|high|xhigh)((?:\s*·\s*(?:compact|answer))*)[ \t]*$/i
 // a fence of orders: three or more backticks or tildes; the closer has the same character, is at least as long and bare
 const ZAUN = /^\s*(`{3,}(?=[^`]*$)|~{3,})(.*)$/
 /** The header line as the panel reads it: at most three blanks of indent, deeper in it is an example. */
@@ -1376,23 +1378,33 @@ export const TEAMZEILE_MAX = 800
 /** How long after a worker's last answer its recommended review counts as one it starts by itself (auto mode). */
 export const AUTO_REVIEW_MS = 15 * 60_000
 
-/** The commit hashes (7–40 hex characters) in a text, lower case, without repeats, at most 8. */
+/**
+ * A date or a time stamp made of digits alone (`20261221`, `20261210132000`, `202612211405`): no commit hash. A hash of seven or
+ * more digits that happens to start with a year, a month and a day is rare, and one missed costs a second review at most (K10).
+ */
+const DATUMSZAHL = /^(?:19|20)\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?:(?:[01]\d|2[0-3])[0-5]\d(?:[0-5]\d)?)?$/
+
+/** The commit hashes (7–40 hex characters) in a text, lower case, without repeats, at most 8; dates and time stamps of digits alone are none. */
 export function shasAus(text: string): string[] {
-  const alle = String(text ?? '').match(/\b[0-9a-f]{7,40}\b/gi) ?? []
+  const alle = (String(text ?? '').match(/\b[0-9a-f]{7,40}\b/gi) ?? []).filter(h => !DATUMSZAHL.test(h))
   return [...new Set(alle.map(h => h.toLowerCase()))].slice(0, 8)
 }
 
 /** The same commit in the short and the long spelling: one hash is the start of the other. */
 export const gleicheSha = (a: string, b: string) => a.startsWith(b) || b.startsWith(a)
 
+/** The first line of an order begins with "review" (also "Opus-Review", "/code-review", "Code review"), not just mentions it (K10). */
+const REVIEW_ANFANG = /^[*_#>\-\s]*(?:\/code-review\b|(?:opus|code)[- ]?review\b|review(?:e|en)?\b)/i
+
 /**
- * Whether an order is one for a review: it starts one, or its first line says "review" without being about the
- * findings of one ("Review findings abc1234: fix …" is work after a review, review cc3456d, M-c).
+ * Whether an order is one for a review: it starts one, or its first line begins with "review" without being about the
+ * findings of one ("Review findings abc1234: fix …" is work after a review, review cc3456d, M-c). A line that only
+ * mentions one ("Prepare the review summary for 3f2a1b9") is none (K10).
  */
 export const istReviewAuftrag = (text: string) => {
   if (startetReview(text)) return true
   const zeile = String(text ?? '').split(/\r?\n/, 1)[0] ?? ''
-  return /\breview\b/i.test(zeile) && !/findings?|befund|\bfix|beheb|korrigier/i.test(zeile)
+  return REVIEW_ANFANG.test(zeile) && !/findings?|befund|\bfix|beheb|korrigier/i.test(zeile)
 }
 
 /**
@@ -1756,35 +1768,22 @@ export function wortlautFuer(worte: PersonWort[], bis: number, jetzt: number = b
 }
 
 /**
- * What an answer block carries to its worker: {@link antwortAuf} (whether a question was open there, as the controller
- * saw it) and, whenever the person typed anything in the window, their words. Without words (no prompt in 6 h, a
- * reload, /clear) the answer goes as unchecked: only words lift a gate.
+ * What an answer block carries to its worker: the mark that it is one (`antwort`, always {@link ANTWORT_UNGEPRUEFT}) and,
+ * whenever the person typed anything in the window, their words. Without words (no prompt in 6 h, a reload, /clear) the
+ * answer goes as unchecked: only words lift a gate. An order without `· answer` carries nothing.
  */
-export function antwortFelder(a: Auftrag, ziel: Mitglied, personZeit: number, worte: PersonWort[], jetzt: number = personZeit): Pick<Befehl, 'antwort' | 'wortlaut'> {
-  const antwort = antwortAuf(a, ziel, personZeit)
-  if (antwort === null) return {}
+export function antwortFelder(a: Auftrag, personZeit: number, worte: PersonWort[], jetzt: number = personZeit): Pick<Befehl, 'antwort' | 'wortlaut'> {
+  if (!a.antwort) return {}
   const wortlaut = wortlautFuer(worte, personZeit, jetzt)
-  return wortlaut.length > 0 ? { antwort, wortlaut } : { antwort }
+  return wortlaut.length > 0 ? { antwort: ANTWORT_UNGEPRUEFT, wortlaut } : { antwort: ANTWORT_UNGEPRUEFT }
 }
 
 /**
- * `Befehl.antwort` when no question of the worker was open with a word of the person after it. The value stays -1
- * (orders of older panels, which take it as "unchecked"); since the decision without a question it decides nothing.
+ * The value of `Befehl.antwort` since K12: always -1, only its being there counts (an order without the field is none for an answer).
+ * The time of the worker's open question it once carried decided nothing since the decision without a question; the
+ * question's position is marked per line of the words (`auftragText`). A worker of an older panel reads -1 as "unchecked": fail-closed.
  */
 export const ANTWORT_UNGEPRUEFT = -1
-
-/**
- * What an answer block (`· answer`) carries on its way to a worker: the question's time when the worker asks
- * and the person wrote in the controller after it (`personZeit`, wall clock — the panel measures, not the
- * model); else {@link ANTWORT_UNGEPRUEFT} (no open question: a decision, or answered in the worker's tab already,
- * or the worker reloaded, review cc1d879, H1). Either way the answer runs (Marius, 16.12.: no click). Whether it is
- * the person's word hangs only on the words it carries ({@link antwortGeprueft}); null for a block without the flag.
- */
-export function antwortAuf(a: Auftrag, ziel: Mitglied, personZeit: number): number | null {
-  if (!a.antwort) return null
-  if (!ziel.frage || typeof ziel.frageSeit !== 'number') return ANTWORT_UNGEPRUEFT
-  return personZeit > ziel.frageSeit ? ziel.frageSeit : ANTWORT_UNGEPRUEFT
-}
 
 /**
  * Whether an answer reaching a worker carries the person's words: then its header is "the person's word" and shows
@@ -1938,7 +1937,8 @@ export type TeamArgs =
   | { art: 'fehler' }
 
 export function teamArgs(args: string): TeamArgs {
-  const teile = args.replace(/[„“”"'‚‘’«»]/g, '').trim().split(/\s+/).filter(Boolean)
+  // a name in quotation marks may hold blanks (K13); an unclosed quotation mark is dropped, as every one was before
+  const teile = [...String(args ?? '').matchAll(/[„“”"'‚‘’«»]([^„“”"'‚‘’«»]*)[„“”"'‚‘’«»]|([^\s„“”"'‚‘’«»]+)/g)].map(m => (m[1] ?? m[2] ?? '').trim()).filter(Boolean)
   const wort = teile[0]?.toLowerCase()
   if (wort === undefined) return { art: 'status' }
   if (wort === 'aus' || wort === 'off') return { art: 'aus' }

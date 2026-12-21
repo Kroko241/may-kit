@@ -127,9 +127,10 @@ export type Befehl = {
   text: string
   at: number
   /**
-   * The order is an answer or decision of the person (`· answer`): the worker's `frageSeit` when a question was
-   * open there and the person wrote after it, else -1. Set by the controller's panel alone; it decides nothing
-   * since the decision without a question (plan docs/plans/2026-12-16-team-ohne-bestaetigung.md).
+   * The order is an answer or decision of the person (`· answer`): since K12 always -1, only its being there counts
+   * (older panels wrote the worker's `frageSeit` here; the worker reads any number as "unchecked"). Set by the
+   * controller's panel alone; it decides nothing since the decision without a question (plan
+   * docs/plans/2026-12-16-team-ohne-bestaetigung.md).
    */
   antwort?: number
   /**

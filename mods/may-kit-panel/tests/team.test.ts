@@ -23,7 +23,6 @@ import {
   VORHER_RUHE_MS,
   wortKennung,
   annehmen,
-  antwortAuf,
   antwortFelder,
   antwortGeprueft,
   auftraegeAus,
@@ -244,18 +243,6 @@ test('auftraegeLesen: viele Aufträge mit innerem Block oder ohne Ende werden in
 })
 
 // ── Antwort auf eine offene Frage ───────────────────────────────────────────────────────────────
-
-test('antwortAuf: geprüft trägt die Antwort die Zeit ihrer Frage; ohne Frage oder Eingabe der Person den Wert „ungeprüft“', () => {
-  const auftrag = { ziel: '1', modell: 'sonnet' as const, effort: 'high' as const, compact: false, antwort: true, text: 'Ja.' }
-  const fragt = mitglied({ frage: true, frageSeit: JETZT })
-  expect(antwortAuf({ ...auftrag, antwort: false }, fragt, JETZT + 1)).toBeNull()
-  // review cc1d879, H1: no open question (answered in the worker's tab, a reload) is never checked as the person's answer
-  expect(antwortAuf(auftrag, mitglied({}), JETZT + 1)).toBe(ANTWORT_UNGEPRUEFT)
-  expect(antwortAuf(auftrag, mitglied({ frage: true }), JETZT + 1)).toBe(ANTWORT_UNGEPRUEFT)
-  expect(antwortAuf(auftrag, fragt, JETZT + 1)).toBe(JETZT)
-  expect(antwortAuf(auftrag, fragt, JETZT)).toBe(ANTWORT_UNGEPRUEFT)
-  expect(antwortAuf(auftrag, fragt, 0)).toBe(ANTWORT_UNGEPRUEFT)
-})
 
 test('antwortGeprueft: Wort der Person ist eine Antwort mit ihrem Wortlaut, mit oder ohne Frage; ohne Wortlaut nie', () => {
   const wortlaut = [{ at: JETZT + 1, text: 'Ja.' }]
@@ -904,19 +891,16 @@ test('wortlautFuer: was bis zum Stand der Runde kam, ohne Frage als Grenze, höc
   expect(wortlautFuer([{ at: JETZT, text: 'ja', vorher: 'y'.repeat(900) }], JETZT)[0]!.vorher!.length).toBe(VORHER_ZEICHEN)
 })
 
-test('antwortFelder: Wortlaut, sobald welcher da ist, mit oder ohne Frage; ohne Wortlaut ungeprüft, ein Auftrag ohne answer trägt nichts', () => {
+test('antwortFelder (K12): die Antwort trägt immer -1, den Wortlaut, sobald welcher da ist; ein Auftrag ohne answer trägt nichts', () => {
   const auftrag = { ziel: '1', modell: 'sonnet' as const, effort: 'high' as const, compact: false, antwort: true, text: 'Ja.' }
-  const fragt = mitglied({ frage: true, frageSeit: JETZT })
   const worte = [{ at: JETZT - 5, text: 'vorher' }, { at: JETZT + 5, text: 'A' }]
-  expect(antwortFelder(auftrag, fragt, JETZT + 5, worte)).toEqual({ antwort: JETZT, wortlaut: worte })
-  // a decision without a question of the worker carries the words with antwort -1 (Marius, 16.12.)
-  expect(antwortFelder(auftrag, mitglied({}), JETZT + 5, worte)).toEqual({ antwort: ANTWORT_UNGEPRUEFT, wortlaut: worte })
-  // the question is open, but the person wrote nothing after it: -1, the words before it still go along
-  expect(antwortFelder(auftrag, fragt, JETZT - 1, worte)).toEqual({ antwort: ANTWORT_UNGEPRUEFT, wortlaut: [{ at: JETZT - 5, text: 'vorher' }] })
+  expect(antwortFelder(auftrag, JETZT + 5, worte)).toEqual({ antwort: ANTWORT_UNGEPRUEFT, wortlaut: worte })
+  // the words typed after the turn's time are not in it: only the earlier one goes along
+  expect(antwortFelder(auftrag, JETZT - 1, worte)).toEqual({ antwort: ANTWORT_UNGEPRUEFT, wortlaut: [{ at: JETZT - 5, text: 'vorher' }] })
   // no words were kept (a reload, /clear): unchecked
-  expect(antwortFelder(auftrag, fragt, JETZT + 5, [])).toEqual({ antwort: JETZT })
-  expect(antwortFelder(auftrag, mitglied({}), 0, worte)).toEqual({ antwort: ANTWORT_UNGEPRUEFT })
-  expect(antwortFelder({ ...auftrag, antwort: false }, fragt, JETZT + 5, worte)).toEqual({})
+  expect(antwortFelder(auftrag, JETZT + 5, [])).toEqual({ antwort: ANTWORT_UNGEPRUEFT })
+  expect(antwortFelder(auftrag, 0, worte)).toEqual({ antwort: ANTWORT_UNGEPRUEFT })
+  expect(antwortFelder({ ...auftrag, antwort: false }, JETZT + 5, worte)).toEqual({})
 })
 
 test('befehlAus: ein ungültiger Wortlaut fällt weg, die Antwort bleibt und liest sich dann ungeprüft', () => {
@@ -986,4 +970,46 @@ test('ruhtFuerTeam: nur wer nichts von allem tut, ruht (C9)', () => {
   const ruhig = { laufend: false, rundeEndet: false, schritt: false, sperre: false, komprimiert: false }
   expect(ruhtFuerTeam(ruhig)).toBe(true)
   for (const k of Object.keys(ruhig) as (keyof typeof ruhig)[]) expect(ruhtFuerTeam({ ...ruhig, [k]: true })).toBe(false)
+})
+
+test('auftraegeLesen: Kopfzeilen mit langen Leerraumläufen in linearer Zeit (K8)', () => {
+  const N = 20_000
+  const sp = ' '.repeat(N)
+  const lagen = [
+    `WORKER ORDER → ${sp}x`,
+    `WORKER ORDER → 1${sp}x`,
+    `WORKER ORDER → 1 ·${sp}x`,
+    `WORKER ORDER → 1 · Sonnet${sp}x`,
+    `WORKER ORDER → 1 · Sonnet high · compact${sp}x`,
+  ]
+  for (const kopf of lagen) {
+    const t0 = performance.now()
+    const r = auftraegeLesen([kopf, '```', 'Mach etwas.', '```'].join('\n'))
+    expect(performance.now() - t0).toBeLessThan(100)
+    expect(r.auftraege).toEqual([])
+    expect(r.verworfen).toBe(1)
+  }
+  // the readable headers read as before
+  expect(auftraegeLesen(['WORKER ORDER → 1 · Sonnet high · compact', '```', 'Los.', '```'].join('\n')).auftraege[0]).toMatchObject({ ziel: '1', modell: 'sonnet', effort: 'high', compact: true })
+  expect(auftraegeLesen(['WORKER ORDER   ->   „Max M“  ·  Opus   xhigh  ·  answer', '```', 'Los.', '```'].join('\n')).auftraege[0]).toMatchObject({ ziel: 'max m', modell: 'opus', effort: 'xhigh', antwort: true })
+})
+
+test('istReviewAuftrag und shasAus (K10): nur wer mit „review“ beginnt, bestellt eins; Datums- und Zeitzahlen sind keine Commits', () => {
+  for (const nein of ['Prepare the review summary for 3f2a1b9', 'After the review of abc1234 passes, merge it'])
+    expect(istReviewAuftrag(nein)).toBe(false)
+  for (const ja of ['Opus-Review von abc1234', '**Review** 3f2a1b9', '/code-review 3f2a1b9', 'Code review of abc1234', 'Start review: commits 3f2a1b9'])
+    expect(istReviewAuftrag(ja)).toBe(true)
+  expect(istReviewAuftrag('Review findings abc1234: fix the two Medium ones')).toBe(false)
+  expect(shasAus('Plan vom 20261221, Migration 20261210132000, 202612211405, Commit 1234567 und abc1234')).toEqual(['1234567', 'abc1234'])
+})
+
+test('teamArgs (K13): Namen in Anführungszeichen dürfen Leerzeichen haben', () => {
+  expect(teamArgs('worker „Max M“ api')).toEqual({ art: 'arbeiter', name: 'Max M', teamName: 'api' })
+  expect(teamArgs('worker "Max M"')).toEqual({ art: 'arbeiter', name: 'Max M', teamName: null })
+  expect(teamArgs('worker Max M')).toEqual({ art: 'arbeiter', name: 'Max', teamName: 'M' })
+  expect(teamArgs('controller „Team A“')).toEqual({ art: 'controller', teamName: 'Team A' })
+  expect(teamArgs('worker „Max')).toEqual({ art: 'arbeiter', name: 'Max', teamName: null })
+  expect(teamArgs('arbeiter 1')).toEqual({ art: 'arbeiter', name: '1', teamName: null })
+  expect(teamArgs('')).toEqual({ art: 'status' })
+  expect(teamArgs('off')).toEqual({ art: 'aus' })
 })

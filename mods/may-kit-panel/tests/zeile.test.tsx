@@ -1787,6 +1787,35 @@ test('/team worker 1 during a compaction: the entry says "busy", the same rule t
   expect(b.speicher.get('mitglied:s-1')).toMatchObject({ rolle: 'arbeiter', ruht: false })
 })
 
+test('/team: a command of unclear origin sets no role, the person\'s typing does (C7)', async ($, on) => {
+  const b = teamBuehne($, on, 's-1')
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  for (const origin of [{ kind: 'unclassified' as const }, { kind: 'plugin' as const }, undefined]) {
+    const r = (await $.command.run({ ...teamLauf('controller'), origin } as never)) as { text?: string }
+    expect(r.text).toBe('Only the person sets the team role, with /team')
+  }
+  await b.warten()
+  expect(b.speicher.has('mitglied:s-1')).toBe(false)
+  const ok = (await $.command.run({ ...teamLauf('controller'), origin: { kind: 'sdk' } } as never)) as { text?: string }
+  expect(ok.text).toContain('Team role set')
+  await b.warten()
+  expect(b.speicher.get('mitglied:s-1')).toMatchObject({ rolle: 'controller' })
+})
+
+test('/team worker free: the name of the next-free target is refused, no role is set (K13)', async ($, on) => {
+  const b = teamBuehne($, on, 's-1')
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  for (const args of ['worker free', 'worker „Free“']) {
+    const r = (await $.command.run(teamLauf(args) as never)) as { text?: string }
+    expect(r.text).toContain('"free" is the target for the next free worker')
+  }
+  await b.warten()
+  expect(b.speicher.has('mitglied:s-1')).toBe(false)
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect(await ui.find({ key: 'team' })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('/team controller: the chip counts the living workers of its team, not those of another team', async ($, on) => {
   const b = teamBuehne($, on, 'c-1')
   const jetzt = Date.now()
@@ -2196,7 +2225,7 @@ test('controller: after the person wrote, an answer block carries the question i
   await b.beginn('t1')
   await b.ende('t1')
   await b.warten()
-  expect(b.speicher.get('befehl:w1')).toMatchObject({ an: 'w1', antwort: frageSeit, wortlaut: [{ text: 'Tell 1: yes.' }] })
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ an: 'w1', antwort: -1, wortlaut: [{ text: 'Tell 1: yes.' }] })
 })
 
 test('controller: without a word of the person since the question, the answer goes out unchecked, without a toast', async ($, on) => {
@@ -2237,7 +2266,7 @@ test('controller, auto off: the press on "Send orders" is no word of the person;
   await ui.press({ key: 'auftraege' })
   await b.warten()
   await ui.unmount()
-  expect(b.speicher.get('befehl:w1')).toMatchObject({ antwort: frageSeit, wortlaut: [{ text: 'Tell 1: yes.' }] })
+  expect(b.speicher.get('befehl:w1')).toMatchObject({ antwort: -1, wortlaut: [{ text: 'Tell 1: yes.' }] })
 })
 
 test('controller, auto off: a question asked after the answer was held is not answered by the press', async ($, on) => {
@@ -2394,10 +2423,12 @@ test('controller, auto off: what the person typed before and after the question 
   await ui.unmount()
   // both go along; the worker marks "Status?" before its question and "And one more thing" after it (team.test.ts)
   const b1 = b.speicher.get('befehl:w1') as { antwort: number; wortlaut?: { at: number; text: string }[] }
-  expect(b1.antwort).toBeGreaterThan(0)
+  // K12: the order carries -1; where the question stood is told by the time the worker's entry holds
+  const fragte = (b.speicher.get('mitglied:w1') as { frageSeit: number }).frageSeit
+  expect(b1.antwort).toBe(-1)
   expect(b1.wortlaut?.map(w => w.text)).toEqual(['Status?', 'And one more thing'])
-  expect(b1.wortlaut![0]!.at).toBeLessThan(b1.antwort)
-  expect(b1.wortlaut![1]!.at).toBeGreaterThan(b1.antwort)
+  expect(b1.wortlaut![0]!.at).toBeLessThan(fragte)
+  expect(b1.wortlaut![1]!.at).toBeGreaterThan(fragte)
 })
 
 // the person reads the answer before typing: past VORHER_RUHE_MS of real time (the panel measures with Date.now)
