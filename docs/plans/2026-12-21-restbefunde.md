@@ -142,3 +142,30 @@ Pflicht (Sicherheitslogik in S und P4, Installer und Auto-Update in W, Regeln in
 
 **Next:** first `/compact`, then `/model` → Sonnet, Effort high. Plan steht, die Umsetzung leitet Sonnet und gibt die Spuren an Subagenten (Opus high für Sperr-Hook und K4/K5).
 Plan: `docs/plans/2026-12-21-restbefunde.md` · then Opus review
+
+## Stand der Umsetzung (21.12., angehalten auf Wunsch von Marius)
+
+Alles auf `dev`, nichts live, Arbeitsbaum sauber, 39 Commits seit dem Plan (`0153b07`).
+
+| Spur | Stand | Belege |
+|---|---|---|
+| G Ruleset | fertig | Ruleset „main nur per PR“ aktiv (deletion, non_fast_forward, pull_request) |
+| S Sperr-Hook | fertig, 1.4.0 | 13 Commits, 108 Tests (vorher 54); drei Security-Review-Runden eingearbeitet |
+| W Werkzeuge | fertig | 10 Commits, Testdateien einzeln grün (chrome-geteilt 74, install 5, set-user-settings 12, verbrauch-analyse 2, auto-analyse 3) |
+| R Regeln | fertig | 5 Commits; `CLAUDE.md` 36.179 → 25.372 Zeichen (Ziel 12.000 weniger knapp verfehlt: −10.807) |
+| P1 Panel Auto | fertig | 8 Commits |
+| P2 Panel Team | fertig | 6 Commits, Panel jetzt 367 Tests (vorher 316) |
+| **P3** | **offen, als Nächstes** | A2, A3, A15, A7-Kommentar; Teamzeile nennt `regeln/team.md` (auch die Kommentare in `kern.ts`/`register.tsx`, die noch „§3c“ sagen); Review-Block liest „Fable“ |
+| P4 | offen (Opus high) | K4, K11, K5 samt Zustellgrund `kennung` (P2 hat dafür Stellen vorbereitet, im Code kommentiert) |
+| P5 | offen | `plugin.json` 0.19.1 → 0.20.0, `claude plugin validate` |
+| D | offen, nach P4 | Doku-Teile aller Teilpläne; dazu `TODO.md` mit Gerätetests |
+| Review, danach P6 | offen | drei parallele Opus-Subagenten (S; P1–P5; W, R, D) |
+
+**Abweichungen und Hinweise aus den Rückmeldungen (für Review und Doku):**
+- S: Freigabe nie allein nach `origin`; jede Freigabe wird gegen das Transkript bestätigt; unlesbares Transkript gibt nichts frei. Ungelöst, fürs Review: UUID-Bindung des Prompts (der Prompt-Hook bekommt keine), Reset-Ziel in Backticks, `sitzung.transkript` beschreibbar (kann nur eine Sperre lösen).
+- W: Tabs, die eine Aktion öffnet, zählen nicht mehr als eigen; die Seiten-ID kommt nur aus `new_page`. Ein viertes Security-Review (Zeilenzahl gegen alle Tabs) wurde bewusst nicht umgesetzt (Wettläufe im geteilten Chrome), Review entscheidet. Der Modustest in `set-user-settings` läuft nur auf macOS/Linux.
+- R: In `regeln/team.md` Tippfehler der alten §3c korrigiert („records no word …“); Review prüft die Datei Satz für Satz gegen die alte §3c (`git show 80273fa`).
+- P1: A6 wird in `hinweis.test.ts` getestet (nicht in `zeile`); C12-Zeile hat 103 Zeichen.
+- P2: Hervorhebung des 🏋-Knopfes unverändert (leuchtet jetzt bei „○“, Sperre aus): Marius soll das ansehen. Texte für `CLAUDE.md`/README zu C1, C4, C10, C11 stehen noch aus (R, D).
+
+**Weitermachen:** `git fetch`, `git status -sb` (sauber, gleich `origin/dev`); dann P3 als Sonnet-Subagent nach dem Ablauf oben, P4 danach mit Opus high. Vor dem Release weiter offen: PR #24, may-code `guard.ts`, die gelisteten Gerätetests.
