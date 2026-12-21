@@ -65,7 +65,7 @@ describe("install.ps1", () => {
     assert.ok(fs.lstatSync(path.join(claude, "CLAUDE.md")).isSymbolicLink());
     assert.ok(fs.lstatSync(path.join(claude, "output-styles")).isSymbolicLink());
     const cfg = JSON.parse(fs.readFileSync(path.join(claude, "settings.json"), "utf8"));
-    assert.equal(cfg.outputStyle, "Marius");
+    assert.equal(cfg.outputStyle, "ChatGPT"); // Phil's fork: his style
     assert.match(cfg.env.CLAUDE_CODE_PLUGIN_DIRS, /may-kit-panel/);
     assert.match(cfg.env.CLAUDE_CODE_PLUGIN_DIRS, /may-kit-sperren/);
     assert.match(r.stdout, /skipped {3}chrome/);
