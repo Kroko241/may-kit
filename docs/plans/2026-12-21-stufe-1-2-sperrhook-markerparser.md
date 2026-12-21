@@ -1,6 +1,6 @@
 # Plan: Stufe 1 (Befehlserkennung des Sperr-Hooks) und Stufe 2 (Markerparser des Panels)
 
-**Status (21.12.): Stufe 1 umgesetzt und geprüft (`e144ec3`, Review-Korrekturen `f40d619`, beide auf `dev`, gepusht). Stufe 2 ist fertig geplant und offen.**
+**Status (21.12.): Stufe 1 umgesetzt und geprüft (`e144ec3`, Review-Korrekturen `f40d619`, beide auf `dev`, gepusht). Stufe 2 umgesetzt (Panel 0.19.1, siehe „Stufe 2: umgesetzt“), Opus-Review offen.**
 
 Grundlage: `docs/reviews/2026-12-21-gesamtreview.md`, Abschnitt „Vorschlag der Stufen“, Befunde S1, S5, S6, S7 (Stufe 1) und K1, K2, K3, K6, K7, K9 (Stufe 2). Auftrag von Marius am 21.12.: „ja, fang mit stufe 1 und 2 an … entscheide das [Modell] und switche“.
 
@@ -108,10 +108,18 @@ Version: `mods/may-kit-panel/.claude-plugin/plugin.json` 0.19.0 → 0.19.1.
 ## Stand (21.12., nach dem Kontowechsel)
 
 - Stufe 1: fertig, `e144ec3` und `f40d619`, gepusht. Das Opus-Review ist gelaufen, siehe „Review findings e144ec3“.
-- Stufe 2: geplant, nichts umgesetzt. Nächster Schritt: Tests nach 2.5 schreiben, dann `kern.ts` nach 2.1–2.4, dann `traegtHinweis`, der Halbsatz in `CLAUDE.md` §3c, Version 0.19.1.
+- Stufe 2: umgesetzt, siehe „Stufe 2: umgesetzt“ unten. Nächster Schritt: Opus-Review.
 - Verworfen: ein neuer Shell-Tokenizer (zu groß für die belegten Lücken); `if`/`while`/`until` als Trennwörter (schneiden Argumente ab, stattdessen Hüllen vor `git`); Marker im Zaun generell als Beispiel (der Compact-Befehl, der Review-Block und der Eskalationsblock stehen regelgemäß im Zaun, deshalb „Zaunkopf“); ein Hinweis im Zitat als echt (kein Vorkommen, und der Stil zeigt so seine Beispiele).
 - Nebenbefund, nicht im Bericht: Am 21.12. schickte das Panel „Komprimiert. Weiter mit dem nächsten Abschnitt.“ (`kern.ts:73`, `register.tsx:635`), obwohl die Antwort davor mit einer Frage endete. Der Auslöser (Auto-Modus `register.tsx:1009` oder Compact-Knopf `:3019`) ist nicht geprüft; gehört zu Stufe 5.
 - Bei Marius offen aus dem Review: S2, W4, W5, R1.
+
+## Stufe 2: umgesetzt (21.12., Sonnet high)
+
+- `kern.ts`: `gliedern` (exportiert, Typ `Zeile`), `modellAus`, `compactAus`, `reviewInfo` (über `reviewText`), `meldetReview`, `eskaliert`, `hinweisArt` nach 2.1/2.2; `traegtHinweis` jetzt exportiert aus `kern.ts`, `register.tsx` importiert sie. `offeneFrage` und `HINWEISZEILE` unverändert.
+- Effort (2.3): `Effort:` mit Doppelpunkt oder ohne, ersatzweise die Stufe direkt hinter dem Modell (`MODELL` um `(low|medium|high|xhigh)` erweitert, das Wort `Effort` hat Vorrang); `max` und fehlend fallen still auf `high`, ein Test hält das fest.
+- Auftragsblöcke (2.4): `ZAUN` mit `~~~`, Schließer gleiches Zeichen; Kopf nur mit höchstens drei Leerzeichen Einzug; innerer Block bei Zaunzeile mit Info-Text von mindestens der Länge des Auftragszauns (kürzere Zäune sind schon Text); offener Zaun am Ende zählt seine Köpfe als `verworfen`; `CLAUDE.md` §3c bekam den Halbsatz (vier Backticks).
+- Abweichung vom Plan: `traegtHinweis` zählt jeden Review-Block, nicht nur einen mit der Ja-Zeile (die Zeile wählt nur, welche Antwort die Zeile liest; `reviewInfo` und `hinweisArt` prüfen das Ja).
+- Belege: `claude plugin test mods/may-kit-panel` 313 grün (301 alte unverändert + 12 neue); 11 der 12 neuen scheitern am Stand vor Stufe 2 (der zwölfte prüft `gliedern` selbst); `claude plugin validate` bestanden; über 20.691 echte Antworten liefert `kern.ts` dieselben Zahlen wie der Prototyp (Wechsel 328, Compact 1.573, Reviews 390, Eskalationen 27, Tabellen 407) und weicht in keinem Fall vom Prototyp ab.
 
 ## Review findings e144ec3
 

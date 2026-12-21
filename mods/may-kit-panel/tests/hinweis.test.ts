@@ -64,7 +64,7 @@ import {
   rechnerPauseAlt,
   istRechnerBefehl,
 } from '../hooks/register'
-import { DE, EN, einstellungenAus, einstellungsSatz, haikuProtokollAus, haikuProtokollNeu, HAIKU_PROTOKOLL_MAX, modellName } from '../hooks/kern.ts'
+import { DE, EN, gliedern, meldetReview, traegtHinweis, einstellungenAus, einstellungsSatz, haikuProtokollAus, haikuProtokollNeu, HAIKU_PROTOKOLL_MAX, modellName } from '../hooks/kern.ts'
 
 const REVIEW = [
   'Done: E12.c on dev.',
@@ -1474,4 +1474,138 @@ test('a refused /effort on Haiku keeps the switch and sends the order; on Sonnet
   const sonnet = autoAttrappe({ effortFehler: 'effort not supported' })
   await modellWechseln(sonnet.$, modellAus('**Next:** `/model` → Sonnet, Effort medium. Mechanical.')!, undefined, { modell: 'claude-opus-5-5', effort: 'xhigh' })
   expect(sonnet.schritte.some(s => typeof s === 'object' && s !== null && 'submit' in s)).toBe(false)
+})
+
+// ── Markerparser (Stufe 2 des Plans 2026-12-21-stufe-1-2): ein Marker zählt dort, wo der Stil ihn setzt ──
+
+const F = '```'
+const bl = (...zeilen: string[]) => zeilen.join('\n')
+
+test('gliedern: frei, Zaunkopf, Zaunzeilen, Zitat; ~~~ und längere Zäune; ein offener Zaun läuft bis zum Ende', () => {
+  const z = gliedern(bl('frei', '> zitat', F + 'bash', '', 'kopf', 'innen', F, '~~~~', 'a', '~~~', 'b', '~~~~', 'danach', F, 'offen'))
+  expect(z.map(l => l.art)).toEqual(['frei', 'zitat', 'zaun', 'innen', 'kopf', 'innen', 'zaun', 'zaun', 'kopf', 'innen', 'innen', 'zaun', 'frei', 'zaun', 'kopf'])
+  expect(z[4]).toEqual({ t: 'kopf', art: 'kopf', block: 1 })
+  // ein Zitat mit bis zu drei Leerzeichen davor, vier Leerzeichen sind Code im Einzug und kein Zitat
+  expect(gliedern('   > a')[0]!.art).toBe('zitat')
+  expect(gliedern('    > a')[0]!.art).toBe('frei')
+})
+
+test('Wechselhinweis: zählt frei am Zeilenanfang mit Modell, nicht in Zaun, Zitat, Prosa oder als Listenpunkt', () => {
+  const hinweis = '**Next:** `/model` → Sonnet, Effort high. Grund.'
+  expect(modellAus(hinweis)?.modell).toBe('sonnet')
+  expect(modellAus(bl(F, hinweis, F))).toBeNull()
+  expect(modellAus(bl('> ' + hinweis))).toBeNull()
+  expect(modellAus('Der Stil nennt ' + hinweis)).toBeNull()
+  expect(modellAus('- ' + hinweis)).toBeNull()
+  // ohne Modell auf derselben Zeile ist es kein Wechsel
+  expect(modellAus(bl('**Next:** zuerst `/compact`.', 'danach `/model` → Sonnet'))).toBeNull()
+  // ein Beispiel im Fließtext davor verdeckt den echten Hinweis nicht mehr
+  expect(modellAus(bl('Siehe die Zeile **Next:** `/model` → Haiku, Effort low im Stil.', '', hinweis))?.modell).toBe('sonnet')
+})
+
+test('Wechselhinweis: bei mehreren gewinnt der letzte', () => {
+  const w = modellAus(bl('**Next:** `/model` → Haiku, Effort low. a', '', '**Next:** `/model` → Opus, Effort xhigh. b'))
+  expect(w?.modell).toBe('opus')
+  expect(w?.effort).toBe('xhigh')
+})
+
+test('Plan und Planung zählen nur in den freien Zeilen des Hinweises, Plan nur mit Pfad in derselben Zeile', () => {
+  const kopf = '**Next:** `/model` → Opus, Effort xhigh. Offen.'
+  expect(modellAus(bl(kopf, 'Plan: docs/plans/a.md · then Opus review'))?.plan).toBe('docs/plans/a.md')
+  expect(modellAus(bl(kopf, 'Plan:', 'docs/plans/a.md'))?.plan).toBeNull()
+  expect(modellAus(bl(kopf, 'Phase: planning'))?.planung).toBe(true)
+  // eine Planungszeile nach einer Leerzeile oder im Zaun gehört nicht zum Hinweis
+  expect(modellAus(bl(kopf, '', 'Phase: planning'))?.planung).toBe(false)
+  expect(modellAus(bl(kopf, F, 'Plan: docs/plans/b.md', 'Phase: planning', F))).toMatchObject({ plan: null, planung: false })
+  // ein früheres "Plan:" in Prosa vor dem Hinweis zählt nicht
+  expect(modellAus(bl('Plan: docs/plans/alt.md', '', kopf))?.plan).toBeNull()
+  expect(modellAus(bl(kopf, 'Phase: planning done'))?.planung).toBe(false)
+})
+
+test('Effort: mit Doppelpunkt gelesen, ersatzweise die Stufe hinter dem Modell, max und fehlend fallen still auf high', () => {
+  expect(modellAus('**Next:** `/model` → Sonnet, Effort: medium. x')?.effort).toBe('medium')
+  expect(modellAus('**Next:** `/model` → Sonnet high. x')?.effort).toBe('high')
+  expect(modellAus('**Next:** `/model` → Haiku low. x')?.effort).toBe('low')
+  // das Wort Effort hat Vorrang vor der Stufe hinter dem Modell
+  expect(modellAus('**Next:** `/model` → Sonnet medium, Effort xhigh. x')?.effort).toBe('xhigh')
+  expect(modellAus('**Next:** `/model` → Opus, Effort max. x')?.effort).toBe('high')
+  expect(modellAus('**Next:** `/model` → Opus. x')?.effort).toBe('high')
+})
+
+test('Compact-Befehl: Zaunkopf hinter dem Hinweis; eine /compact-Zeile in Prosa davor oder ein Beispiel-Zaun nach einem Wort davor zählt nicht', () => {
+  const cmd = '/compact Weiter mit Stufe 3; Basis plan.md'
+  const hinweis = bl('**Compact now:** Stufe 2 fertig.', '', F, cmd, F)
+  expect(compactAus(hinweis)).toBe(cmd)
+  // in Prosa vor dem Hinweis genannt, dahinter der echte Befehl
+  expect(compactAus(bl('Der Befehl lautet', '/compact Beispiel nur', '', hinweis))).toBe(cmd)
+  // ohne Hinweis kein Befehl
+  expect(compactAus(bl(F, cmd, F))).toBeNull()
+  // der Hinweis im Zaun oder im Zitat ist ein Beispiel
+  expect(compactAus(bl(F, '**Compact now:** x', cmd, F))).toBeNull()
+  expect(compactAus(bl('> **Compact now:** x', F, cmd, F))).toBeNull()
+  // eine freie Zeile gilt ersatzweise, der Zaunkopf geht vor
+  expect(compactAus(bl('**Compact now:** x', cmd))).toBe(cmd)
+  expect(compactAus(bl('**Compact now:** x', '/compact frei', F, cmd, F))).toBe(cmd)
+  // Wechselhinweis nach dem Compact-Hinweis, der Befehl steht hinter dem ersten
+  expect(compactAus(bl('**Compact now:** x', F, cmd, F, '', '**Next:** `/model` → Sonnet, Effort high. y'))).toBe(cmd)
+})
+
+test('Eskalation: der Marker allein auf der Zeile, frei oder als Zaunkopf; sonst ein Beispiel', () => {
+  expect(eskaliert(bl('OPUS ESCALATION RECOMMENDED', '- Problem: x'))).toBe(true)
+  expect(eskaliert(bl(F, 'OPUS ESCALATION RECOMMENDED', '- Problem: x', F))).toBe(true)
+  expect(eskaliert(bl(F, 'beispiel', 'OPUS ESCALATION RECOMMENDED', F))).toBe(false)
+  expect(eskaliert('Schreib OPUS ESCALATION RECOMMENDED, wenn der Plan nicht reicht.')).toBe(false)
+  expect(eskaliert('**OPUS ESCALATION RECOMMENDED**')).toBe(false)
+  expect(eskaliert('> OPUS ESCALATION RECOMMENDED')).toBe(false)
+})
+
+test('Review-Block: Felder nur im Block, fette Feldnamen, große SHAs klein, bei mehreren der letzte', () => {
+  const block = (commits: string) => bl('REVIEW RECOMMENDATION', '- Opus review recommended: Yes', '- Model / Effort: Opus / high', '- Parallel: No', '- Commits: ' + commits)
+  expect(reviewInfo(bl(F, block('abc1234 DEF5678'), F))?.shas).toEqual(['abc1234', 'def5678'])
+  // fette Feldnamen
+  expect(reviewInfo(bl('REVIEW RECOMMENDATION', '- **Opus review recommended:** Yes', '- **Commits:** abc1234'))?.shas).toEqual(['abc1234'])
+  // eine Commits-Zeile in Prosa vor dem Block oder im Compact-Befehl danach ist keine
+  expect(reviewInfo(bl('Commits: 1111111 stehen unten.', '', block('abc1234')))?.shas).toEqual(['abc1234'])
+  expect(reviewInfo(bl(block('abc1234'), '', '/compact Commits: 2222222'))?.shas).toEqual(['abc1234'])
+  // eine Migrationsnummer ist kein SHA, weil sie nicht in der Commits-Zeile des Blocks steht
+  expect(reviewInfo(bl(block('abc1234'), '', 'Migration 20261210132000 läuft.'))?.shas).toEqual(['abc1234'])
+  // das Beispiel im Zaun mitten im Text zählt nicht, wenn der Marker nicht am Kopf steht
+  expect(reviewInfo(bl(F, 'siehe unten', block('abc1234'), F))).toBeNull()
+  // der letzte Block gewinnt
+  expect(reviewInfo(bl(block('aaaaaaa'), '', 'Danach neu:', '', block('bbbbbbb')))?.shas).toEqual(['bbbbbbb'])
+  // ein Zitat ist ein Beispiel
+  expect(reviewInfo(bl('> REVIEW RECOMMENDATION', '> - Opus review recommended: Yes', '> - Commits: abc1234'))).toBeNull()
+  // frei zählen die Felder bis zur ersten Leerzeile; Parallel hinter der Leerzeile gehört nicht dazu
+  expect(reviewInfo(bl(block('abc1234'), '', 'Parallel: Yes'))?.parallel).toBe(false)
+  expect(reviewInfo(bl('REVIEW RECOMMENDATION', '- Opus review recommended: Yes', '- Parallel: Yes', '- Commits: abc1234'))?.parallel).toBe(true)
+})
+
+test('Ergebnistabelle: der Kopf frei am Zeilenanfang; im Fließtext, im Zaun oder im Zitat nicht', () => {
+  expect(meldetReview(bl('7 Befunde', '| Finding | Result |', '|---|---|'))).toBe(true)
+  expect(meldetReview(bl('| Befund | Ergebnis |', '|---|---|'))).toBe(true)
+  expect(meldetReview('Die Tabelle | Finding | Result | steht unten.')).toBe(false)
+  expect(meldetReview(bl(F, '| Finding | Result |', F))).toBe(false)
+  expect(meldetReview('> | Finding | Result |')).toBe(false)
+})
+
+test('hinweisArt: Reihenfolge Eskalation, Wechsel, Review, Compact; ein Beispiel im Zaun trägt keinen Hinweis', () => {
+  expect(hinweisArt(bl('OPUS ESCALATION RECOMMENDED', '', '**Next:** `/model` → Opus, Effort xhigh. x'))).toBe('eskalation')
+  expect(hinweisArt('**Next:** `/model` → Opus, Effort xhigh. x')).toBe('next')
+  expect(hinweisArt(bl('REVIEW RECOMMENDATION', '- Opus review recommended: Yes', '- Commits: abc1234'))).toBe('review')
+  // Review ohne Commits zählt weiter als Review, mit "No" nicht
+  expect(hinweisArt(bl('REVIEW RECOMMENDATION', '- Opus review recommended: Yes'))).toBe('review')
+  expect(hinweisArt(bl('REVIEW RECOMMENDATION', '- Opus review recommended: No'))).toBeNull()
+  expect(hinweisArt('**Compact now:** fertig.')).toBe('compact')
+  expect(hinweisArt('Das Muster heißt **Compact now:** und kommt ans Ende.')).toBeNull()
+  expect(hinweisArt(bl(F, '**Compact now:** x', F))).toBeNull()
+})
+
+test('traegtHinweis: Wechselhinweis (mit oder ohne Modell), Compact-Hinweis, Review-Block und Ergebnistabelle, nur wo sie zählen', () => {
+  expect(traegtHinweis('**Next:** zuerst `/compact`.')).toBe(true)
+  expect(traegtHinweis('**Compact now:** x')).toBe(true)
+  expect(traegtHinweis(bl('REVIEW RECOMMENDATION', '- Opus review recommended: Yes'))).toBe(true)
+  expect(traegtHinweis(bl('| Finding | Result |', '|---|---|'))).toBe(true)
+  expect(traegtHinweis('Der Hinweis **Next:** steht im Stil.')).toBe(false)
+  expect(traegtHinweis(bl(F, '**Next:** x', F))).toBe(false)
+  expect(traegtHinweis('Fertig.')).toBe(false)
 })

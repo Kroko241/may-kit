@@ -158,6 +158,31 @@ test('auftraegeLesen: zählt Köpfe, aus denen kein Auftrag wurde, nicht aber Be
   expect(auftraegeLesen(['````', 'WORKER ORDER → 1 · Gpt high', '````', 'WORKER ORDER blocks go to workers.'].join('\n')).verworfen).toBe(0)
 })
 
+test('auftraegeLesen: Auftrag mit eigenem Codeblock, Zaun aus Tilden, eingerückter Kopf, offener Zaun am Ende', () => {
+  const F = '```'
+  const bl = (...z: string[]) => z.join('\n')
+  // der Auftragstext hat einen inneren Block mit Info-Text: die nackte Zaunzeile schließt ihn, erst die danach den Auftrag
+  const innen = bl('WORKER ORDER → 1 · Sonnet high', F, 'Führe aus:', F + 'bash', 'npm test', F, 'Dann melden.', F, 'Danach.')
+  expect(auftraegeLesen(innen)).toEqual({
+    auftraege: [{ ziel: '1', modell: 'sonnet', effort: 'high', compact: false, antwort: false, text: bl('Führe aus:', F + 'bash', 'npm test', F, 'Dann melden.') }],
+    verworfen: 0,
+  })
+  // ein längerer Zaun um den Auftrag lässt den inneren Block als Text
+  const lang = bl('WORKER ORDER → 1 · Sonnet high', F + '`', F + 'bash', 'npm test', F, F + '`')
+  expect(auftraegeAus(lang)[0]?.text).toBe(bl(F + 'bash', 'npm test', F))
+  // ein Zaun aus Tilden ist ein Zaun: der Beispielkopf darin zählt nicht; ein Auftrag kann auch in ~~~ stehen
+  const tilde = bl('~~~', 'WORKER ORDER → 1 · Gpt high', '~~~', 'WORKER ORDER → 2 · Sonnet low', '~~~', 'Text', '~~~')
+  expect(auftraegeLesen(tilde)).toEqual({ auftraege: [{ ziel: '2', modell: 'sonnet', effort: 'low', compact: false, antwort: false, text: 'Text' }], verworfen: 0 })
+  // ein Tilden-Zaun wird nur mit Tilden geschlossen
+  expect(auftraegeLesen(bl('~~~', F, 'WORKER ORDER → 1 · Sonnet high', '~~~'))).toEqual({ auftraege: [], verworfen: 0 })
+  // tiefer als drei Leerzeichen eingerückt ist die Kopfzeile ein Beispiel: kein Auftrag, kein verworfener Kopf
+  expect(auftraegeLesen(bl('    WORKER ORDER → 1 · Sonnet high', F, 'A', F))).toEqual({ auftraege: [], verworfen: 0 })
+  expect(auftraegeAus(bl('   WORKER ORDER → 1 · Sonnet high', F, 'A', F))).toHaveLength(1)
+  // endet die Antwort in einem offenen Zaun, zählen die Köpfe darin als verworfen; ein geschlossener Zaun nicht
+  expect(auftraegeLesen(bl(F + 'md', 'WORKER ORDER → 1 · Sonnet high', 'WORKER ORDER → 2 · Opus high'))).toEqual({ auftraege: [], verworfen: 2 })
+  expect(auftraegeLesen(bl(F + 'md', 'WORKER ORDER → 1 · Sonnet high', F)).verworfen).toBe(0)
+})
+
 // ── Antwort auf eine offene Frage ───────────────────────────────────────────────────────────────
 
 test('antwortAuf: geprüft trägt die Antwort die Zeit ihrer Frage; ohne Frage oder Eingabe der Person den Wert „ungeprüft“', () => {

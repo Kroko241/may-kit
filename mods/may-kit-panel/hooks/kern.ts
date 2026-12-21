@@ -516,23 +516,112 @@ export function modellStufe(modell: string): number {
   return ({ Opus: 3, Fable: 3, Sonnet: 2, Haiku: 1 } as Record<string, number>)[modellKurz(modell)] ?? 0
 }
 
-/** The model switch of a "**Next:**" hint (CLAUDE.md §3; the former "**Weiter:**" counts too), or null when the answer has none. */
-export function modellAus(antwort: string): Modellwahl | null {
-  const zeile = antwort.match(/\*\*(?:Weiter|Next):\*\*([^\n]*)/)?.[1]
-  if (!zeile) return null
-  const m = zeile.match(/\/model`?\s*(?:→|->)\s*(Opus|Sonnet|Haiku|Fable)\b/i)
+// ---------- Reading the markers (stage 2 of plan 2026-12-21-stufe-1-2, K1–K9) ----------
+// Every marker parser works on `gliedern`, the answer as lines tagged free / fence / quote, instead of a
+// regex over the whole answer: a marker counts where the style puts it (output-styles/marius.md), not
+// where a sentence, a fenced example or a quoted pattern merely mentions it. Over 20,673 real answers
+// the markers stood at the start of a line (switch hint 334 of 354, review marker 425 of 462) or at the
+// head of a fence (the /compact command 1,574 times, never as a free line); in a quote none stood.
+
+const NEXT = /^\*\*(?:Weiter|Next):\*\*/
+const COMPACT_NOW = /^\*\*(?:Compact now|Jetzt komprimieren):\*\*/
+const ESK = /^(?:OPUS ESCALATION RECOMMENDED|OPUS-ESKALATION EMPFOHLEN)$/
+const REVIEW = /^(?:REVIEW RECOMMENDATION|REVIEW-EMPFEHLUNG)$/
+const TABELLE = /^\|\s*(?:Finding|Befund)\s*\|\s*(?:Result|Ergebnis)\s*\|/
+const ZITAT = /^[ \t]{0,3}>/
+const ZAUNLINIE = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/
+const MODELL = /\/model`?\s*(?:→|->)\s*(Opus|Sonnet|Haiku|Fable)\b(?:[ \t]+(low|medium|high|xhigh)\b)?/i
+
+/**
+ * One line of an answer: `t` its trimmed text; `art` 'frei' (outside any fence), 'kopf' (the first
+ * non-blank line of a fence), 'innen' (a further line of a fence), 'zaun' (a fence line itself), 'zitat'
+ * (a line quoted with `>`: the style shows its examples that way); `block` numbers the fences (0 outside).
+ */
+export type Zeile = { t: string; art: 'frei' | 'kopf' | 'innen' | 'zaun' | 'zitat'; block: number }
+
+/**
+ * The answer line by line. A fence opens with three or more backticks or tildes (at most three blanks of
+ * indent) and closes with the same character, at least as long, nothing else on the line; one left open
+ * runs to the end.
+ */
+export function gliedern(antwort: string): Zeile[] {
+  const aus: Zeile[] = []
+  let zaun: string | null = null
+  let block = 0
+  let kopfOffen = false
+  for (const roh of String(antwort).split(/\r?\n/)) {
+    const t = roh.trim()
+    const m = roh.match(ZAUNLINIE)
+    if (zaun === null) {
+      if (m) {
+        zaun = m[1]!
+        block++
+        kopfOffen = true
+        aus.push({ t, art: 'zaun', block })
+      } else aus.push({ t, art: ZITAT.test(roh) ? 'zitat' : 'frei', block: 0 })
+      continue
+    }
+    if (m && m[1]![0] === zaun[0] && m[1]!.length >= zaun.length && m[2]!.trim() === '') {
+      zaun = null
+      aus.push({ t, art: 'zaun', block })
+      continue
+    }
+    aus.push({ t, art: kopfOffen && t ? 'kopf' : 'innen', block })
+    if (t) kopfOffen = false
+  }
+  return aus
+}
+
+/** Index of the last free line that is a switch hint with a model on the same line (a list item is none), or -1. */
+function wechselZeile(z: Zeile[]): number {
+  for (let i = z.length - 1; i >= 0; i--) if (z[i]!.art === 'frei' && NEXT.test(z[i]!.t) && MODELL.test(z[i]!.t)) return i
+  return -1
+}
+
+/** Whether a line is a hint a `/compact …` command belongs to: a "**Compact now:**" or a "**Next:**" hint, free at the start of a line. */
+const hinweisZeile = (l: Zeile) => l.art === 'frei' && (COMPACT_NOW.test(l.t) || NEXT.test(l.t))
+
+/** The `/compact …` command behind line `ab`: the head of the first fence that starts with it, else the first free line that does. */
+function compactHinter(z: Zeile[], ab: number): string | null {
+  let freie: string | null = null
+  for (let i = ab + 1; i < z.length; i++) {
+    const l = z[i]!
+    if (!/^\/compact\b/.test(l.t)) continue
+    if (l.art === 'kopf') return l.t
+    if (l.art === 'frei' && freie === null) freie = l.t
+  }
+  return freie
+}
+
+/**
+ * The model switch of a "**Next:**" hint (CLAUDE.md §3; the former "**Weiter:**" counts too), or null when
+ * the answer has none. The hint counts free at the start of a line with a model on that line; of several
+ * the last wins. Effort: `Effort high` (or with a colon), else the level right behind the model name;
+ * none (or `max`, which the panel does not carry) is `high`. `Plan:` and `Phase: planning` count only in
+ * the free lines of the hint's own paragraph, `Plan:` only with the path on its own line.
+ */
+export function modellAus(antwort: string, z: Zeile[] = gliedern(antwort)): Modellwahl | null {
+  const i = wechselZeile(z)
+  if (i < 0) return null
+  const zeile = z[i]!.t.replace(NEXT, '')
+  const m = zeile.match(MODELL)
   if (!m) return null
-  const e = zeile.match(/Effort\s+(low|medium|high|xhigh)\b/i)
-  const compactBefehl = /\/compact\b/.test(zeile) ? compactAus(antwort) ?? '/compact' : null
-  const plan = antwort.match(/^[ \t]*Plan:\s*`?([^`\s·]+)`?/m)?.[1] ?? null
+  const e = zeile.match(/Effort:?\s+(low|medium|high|xhigh)\b/i)?.[1] ?? m[2]
+  const compactBefehl = /\/compact\b/.test(zeile) ? compactAus(antwort, z) ?? '/compact' : null
+  let plan: string | null = null
+  let planung = false
+  for (let j = i + 1; j < z.length && z[j]!.art === 'frei' && z[j]!.t !== ''; j++) {
+    const p = z[j]!.t.match(/^Plan:[ \t]*`?([^`\s·]+)`?/)
+    if (p && plan === null) plan = p[1]!
+    if (/^Phase:[ \t]*planning$/i.test(z[j]!.t)) planung = true
+  }
   return {
     modell: m[1]!.toLowerCase() as Modellwahl['modell'],
-    effort: (e?.[1]?.toLowerCase() ?? 'high') as Modellwahl['effort'],
+    effort: (e?.toLowerCase() ?? 'high') as Modellwahl['effort'],
     compactBefehl,
     compactOffen: compactBefehl !== null,
     plan,
-    // only the hint's own block, and only the marker alone on its line ("Phase: planning done" is prose)
-    planung: /^[ \t]*Phase:[ \t]*planning[ \t]*$/im.test(antwort.slice(antwort.search(/\*\*(?:Weiter|Next):\*\*/))),
+    planung,
   }
 }
 
@@ -557,25 +646,38 @@ export const gehoertZumWechsel = (befehl?: string) => befehl === 'compact' || be
 /** What a REVIEW RECOMMENDATION (or the former REVIEW-EMPFEHLUNG) asks for; null without one or without commits. */
 export type ReviewInfo = { shas: string[]; modell: string; effort: string; parallel: boolean }
 
-/** The REVIEW RECOMMENDATION block: from its marker up to the closing fence or the first blank line. */
-const reviewBlock = (antwort: string) => {
-  const ab = antwort.slice(Math.max(0, antwort.search(/REVIEW RECOMMENDATION|REVIEW-EMPFEHLUNG/)))
-  return ab.split(/```|\r?\n[ \t]*\r?\n/)[0] ?? ''
+/**
+ * The last REVIEW RECOMMENDATION block as text (its field lines, `*` removed), or null without one. The
+ * marker stands alone on its line, free or as the head of a fence; the fields count only in the block:
+ * in a fence up to its end, free up to the first blank line or the next fence.
+ */
+function reviewText(z: Zeile[]): string | null {
+  for (let i = z.length - 1; i >= 0; i--) {
+    const l = z[i]!
+    if (!REVIEW.test(l.t) || (l.art !== 'kopf' && l.art !== 'frei')) continue
+    const zeilen: string[] = []
+    if (l.art === 'kopf') for (let j = i + 1; j < z.length && z[j]!.block === l.block && z[j]!.art !== 'zaun'; j++) zeilen.push(z[j]!.t)
+    else for (let j = i + 1; j < z.length && z[j]!.art === 'frei' && z[j]!.t !== ''; j++) zeilen.push(z[j]!.t)
+    return zeilen.map(t => t.replace(/\*/g, '')).join('\n')
+  }
+  return null
 }
 
+const REVIEW_JA = /(?:Opus review recommended|Opus-Review empfohlen):\s*(?:Yes|Ja)/i
+
 export function reviewInfo(antwort: string): ReviewInfo | null {
-  if (!/REVIEW RECOMMENDATION|REVIEW-EMPFEHLUNG/.test(antwort) || !/(?:Opus review recommended|Opus-Review empfohlen):\s*(?:Yes|Ja)/i.test(antwort)) return null
-  const zeile = antwort.match(/Commits:\s*([^\n]*)/)?.[1] ?? ''
-  const shas = zeile.match(/\b[0-9a-f]{7,40}\b/g) ?? []
+  const b = reviewText(gliedern(antwort))
+  if (b === null || !REVIEW_JA.test(b)) return null
+  const zeile = b.match(/Commits:\s*([^\n]*)/)?.[1] ?? ''
+  const shas = (zeile.match(/\b[0-9a-f]{7,40}\b/gi) ?? []).map(s => s.toLowerCase())
   if (shas.length === 0) return null
-  const m = antwort.match(/(?:Model|Modell)\s*\/\s*Effort:\s*(Opus|Sonnet)\s*\/\s*(low|medium|high|xhigh)\b/i)
+  const m = b.match(/(?:Model|Modell)\s*\/\s*Effort:\s*(Opus|Sonnet)\s*\/\s*(low|medium|high|xhigh)\b/i)
   return {
     shas,
     modell: m?.[1] ?? 'Opus',
     effort: (m?.[2] ?? 'high').toLowerCase(),
-    // 2026-12-09: the next stage goes on while the review runs; without the field, No. Read in the block
-    // alone (up to its fence or a blank line): a "Parallel:" line elsewhere is prose
-    parallel: /^[ \t]*-?[ \t]*Parallel:[ \t]*(?:Yes|Ja)\b/im.test(reviewBlock(antwort)),
+    // 2026-12-09: the next stage goes on while the review runs; without the field, No
+    parallel: /^[ \t]*-?[ \t]*Parallel:[ \t]*(?:Yes|Ja)\b/im.test(b),
   }
 }
 
@@ -627,10 +729,17 @@ export function schwerlastUmschalten(text: string): string {
 export const startetReview = (text: string, befehl?: string) =>
   befehl === 'code-review' || /^\s*(?:Review starten|Start review)\b/i.test(text)
 
-/** The `/compact …` line of a compact hint (a line of its own, as §3a prescribes), or null. */
-export function compactAus(antwort: string): string | null {
-  if (!/Compact now|Jetzt komprimieren|\*\*(?:Weiter|Next):\*\*/.test(antwort)) return null
-  return antwort.match(/^[ \t]*(\/compact\b[^\n]*)$/m)?.[1]?.trim() ?? null
+/**
+ * The `/compact …` line of a compact hint (§3a): behind the last hint ("**Compact now:**" or "**Next:**",
+ * free at the start of a line), the head of the first fence that starts with it, else a free line that does.
+ * Found nothing there, the same search behind the answer's first hint (a switch hint that came after a
+ * compact hint, the command standing behind the first). A `/compact` in prose before the hint is none.
+ */
+export function compactAus(antwort: string, z: Zeile[] = gliedern(antwort)): string | null {
+  const ab = z.findLastIndex(hinweisZeile)
+  if (ab < 0) return null
+  const erster = z.findIndex(hinweisZeile)
+  return compactHinter(z, ab) ?? (erster !== ab ? compactHinter(z, erster) : null)
 }
 
 /** The instructions of a `/compact …` line, what `$.session.compact` takes; undefined when there are none. */
@@ -652,7 +761,7 @@ export const gehtWeiter = (antwort: string, wechselOffen: boolean) =>
 export const weiterBefehl = (sprache: Sprache = 'en') => TEXTE[sprache].weiter
 
 /** Whether an answer reports the review's result (the table "Finding | Result", or "Befund | Ergebnis", §5 step 3). */
-export const meldetReview = (antwort: string) => /\|\s*(?:Finding|Befund)\s*\|\s*(?:Result|Ergebnis)\s*\|/.test(antwort)
+export const meldetReview = (antwort: string) => gliedern(antwort).some(l => l.art === 'frei' && TABELLE.test(l.t))
 
 /**
  * Next state after an answer; `alt` is the state before it. `agentenLaufen`: a subagent of the
@@ -719,7 +828,7 @@ export function offeneFrage(antwort: string): boolean {
 }
 
 /** Whether an answer is the executing model's escalation (CLAUDE.md §4). */
-export const eskaliert = (antwort: string) => /OPUS ESCALATION RECOMMENDED|OPUS-ESKALATION EMPFOHLEN/.test(antwort)
+export const eskaliert = (antwort: string) => gliedern(antwort).some(l => (l.art === 'frei' || l.art === 'kopf') && ESK.test(l.t))
 
 export type AutoSchritt =
   | { art: 'modell'; wahl: Modellwahl }
@@ -813,11 +922,23 @@ export function autoSchritte(l: AutoLage): { schritte: AutoSchritt[]; wartet: Au
 export type HinweisArt = 'review' | 'compact' | 'next' | 'eskalation'
 
 export function hinweisArt(antwort: string): HinweisArt | null {
+  const z = gliedern(antwort)
   if (eskaliert(antwort)) return 'eskalation'
-  if (modellAus(antwort)) return 'next'
-  if (/REVIEW RECOMMENDATION|REVIEW-EMPFEHLUNG/.test(antwort) && /(?:Opus review recommended|Opus-Review empfohlen):\s*(?:Yes|Ja)/i.test(antwort)) return 'review'
-  if (/Compact now|Jetzt komprimieren/.test(antwort)) return 'compact'
+  if (modellAus(antwort, z)) return 'next'
+  const b = reviewText(z)
+  if (b !== null && REVIEW_JA.test(b)) return 'review'
+  if (z.some(l => l.art === 'frei' && COMPACT_NOW.test(l.t))) return 'compact'
   return null
+}
+
+/**
+ * Whether an answer carries something the row acts on: a switch hint (with or without a model on its
+ * line), a compact hint, a review recommendation or a review's result table. Each only where it counts
+ * as a marker (see {@link gliedern}); an example in a fence or a mention in prose carries nothing.
+ */
+export function traegtHinweis(antwort: string): boolean {
+  const z = gliedern(antwort)
+  return z.some(l => hinweisZeile(l)) || reviewText(z) !== null || z.some(l => l.art === 'frei' && TABELLE.test(l.t))
 }
 
 /**
@@ -918,7 +1039,10 @@ export const teamName = (team: string): string | null => {
 }
 
 const KOPF = /^WORKER ORDER\s*(?:→|->)\s*(.+?)\s*·\s*(opus|sonnet|haiku|fable)\s+(low|medium|high|xhigh)((?:\s*·\s*(?:compact|answer))*)[ \t]*$/i
-const ZAUN = /^\s*(`{3,})(.*)$/
+// a fence of orders: three or more backticks or tildes; the closer has the same character, is at least as long and bare
+const ZAUN = /^\s*(`{3,}|~{3,})(.*)$/
+/** The header line as the panel reads it: at most three blanks of indent, deeper in it is an example. */
+const kopfZeile = (z: string) => z.replace(/^ {0,3}/, '')
 
 /**
  * The `WORKER ORDER` blocks of an answer, in order. A block is a header line on its own, then at once a
@@ -936,22 +1060,33 @@ const KOPF_AEHNLICH = /^WORKER ORDER\s*(?:→|->)/i
 /**
  * {@link auftraegeAus} plus how many header lines outside a code block led to no order (unknown model or
  * flag, a flag twice, no code block after it, an empty or too long text): the controller says so instead of
- * dropping them without a word (review cc1d879, L5).
+ * dropping them without a word (review cc1d879, L5). A header inside a fence that stays open to the end of
+ * the answer counts too: it was meant as an order (stage 2 of plan 2026-12-21-stufe-1-2).
+ *
+ * The order's text may hold a code block of its own: a fence line with an info text (```bash) of the same
+ * character and at least the length of the order's fence opens an inner block, the next bare fence line
+ * that is long enough closes it, and only the one after that closes the order. CLAUDE.md §3c asks for a
+ * longer fence around such a text; this keeps the common slip from cutting the order short.
  */
 export function auftraegeLesen(antwort: string): { auftraege: Auftrag[]; verworfen: number } {
   const zeilen = antwort.split(/\r?\n/)
   const aus: Auftrag[] = []
   let verworfen = 0
   let zaun: string | null = null // the fence that is open outside any order block
+  let imZaun = 0 // header lines seen inside it
   for (let i = 0; i < zeilen.length; i++) {
     const z = zeilen[i] ?? ''
     if (zaun !== null) {
       const m = z.match(ZAUN)
-      if (m && m[1]!.length >= zaun.length && m[2]!.trim() === '') zaun = null
+      if (m && m[1]![0] === zaun[0] && m[1]!.length >= zaun.length && m[2]!.trim() === '') {
+        zaun = null
+        imZaun = 0
+      } else if (KOPF_AEHNLICH.test(kopfZeile(z))) imZaun++
       continue
     }
     // the groups of KOPF and ZAUN always take part in a match (at worst empty): `!` below says so to the checker
-    const kopf = z.trim().match(KOPF)
+    const kopfText = kopfZeile(z).trimEnd()
+    const kopf = kopfText.match(KOPF)
     const zusaetze = kopf ? kopf[4]!.split('·').map(s => s.trim().toLowerCase()).filter(Boolean) : []
     // a flag given twice is no header line
     if (kopf && new Set(zusaetze).size === zusaetze.length) {
@@ -960,13 +1095,22 @@ export function auftraegeLesen(antwort: string): { auftraege: Auftrag[]; verworf
         verworfen++
         continue
       }
+      const zeichen = auf[1]![0]!
+      const laenge = auf[1]!.length
       let ende = -1
+      let innen: number | null = null // the length of an inner block's fence, while one is open
       for (let j = i + 2; j < zeilen.length; j++) {
         const zu = (zeilen[j] ?? '').match(ZAUN)
-        if (zu && zu[1]!.length >= auf[1]!.length && zu[2]!.trim() === '') {
-          ende = j
-          break
-        }
+        if (!zu || zu[1]![0] !== zeichen) continue
+        const bar = zu[2]!.trim() === ''
+        if (innen !== null) {
+          if (bar && zu[1]!.length >= innen) innen = null
+        } else if (bar) {
+          if (zu[1]!.length >= laenge) {
+            ende = j
+            break
+          }
+        } else if (zu[1]!.length >= laenge) innen = zu[1]!.length
       }
       if (ende < 0) {
         verworfen++
@@ -988,11 +1132,15 @@ export function auftraegeLesen(antwort: string): { auftraege: Auftrag[]; verworf
       })
       continue
     }
-    if (KOPF_AEHNLICH.test(z.trim())) verworfen++
+    if (KOPF_AEHNLICH.test(kopfZeile(z))) verworfen++
     const m = z.match(ZAUN)
-    if (m) zaun = m[1]!
+    if (m) {
+      zaun = m[1]!
+      imZaun = 0
+    }
   }
-  return { auftraege: aus, verworfen }
+  // a fence left open to the end: the headers in it were meant as orders
+  return { auftraege: aus, verworfen: verworfen + (zaun !== null ? imZaun : 0) }
 }
 
 /**

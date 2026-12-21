@@ -23,6 +23,7 @@ import {
   offeneFrage,
   autoSchritte,
   hinweisArt,
+  traegtHinweis,
   kontextZeile,
   einstellungenAus,
   haikuProtokollAus,
@@ -472,10 +473,6 @@ export function hintergrundVorbei(antwort: string, laufend: readonly string[], h
   if (!h.reviewer) return laufend.length === 0
   return !h.reviewer.some(id => laufend.includes(id))
 }
-
-/** Whether an answer carries something the row acts on: a review recommendation, a compact or switch hint, a review's result table. */
-const traegtHinweis = (text: string) =>
-  /REVIEW RECOMMENDATION|REVIEW-EMPFEHLUNG|Compact now|Jetzt komprimieren|\*\*(?:Weiter|Next):\*\*/.test(text) || meldetReview(text)
 
 /** Feedback of a blocking Stop hook (may-kit's own model-line.mjs did this until it was removed), handed to the model as a user message: part of the turn, no prompt. */
 const istHookRueckmeldung = (text: string) => /^\s*Stop hook feedback:|may-kit, CLAUDE\.md §3:/.test(text)
