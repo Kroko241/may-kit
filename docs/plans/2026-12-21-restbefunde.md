@@ -210,3 +210,5 @@ Reihenfolge:
 Nicht von hier prüfbar und deshalb nach dem Release offen: die Gerätetests (`TODO.md`).
 
 **Stand zu Schritt 2:** erledigt, may-code `598d449` auf `main` gepusht (ungeprüft, Arbeitsmodus `fast`). Der Commit gehört mit ins Opus-Review aus Schritt 4.
+
+**Stand zu Schritt 1, Werkzeuge und Regeln:** erledigt (`267bf1a`, `87905a1`, alle 12 Funde). Ins Opus-Review aus Schritt 4: `267bf1a` – gegen einen Titel mit Zeilenumbruch in `new_page` schützt jetzt nur noch Chromes Titelprüfung (Test angepasst).
