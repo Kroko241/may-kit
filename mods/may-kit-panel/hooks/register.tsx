@@ -2780,6 +2780,15 @@ function gehalteneNachAutoAn($: Dollar, spr: Sprache): Promise<void> {
 /** The clone whose `regeln/team.md` the team line names, once found: kitFinden asks git twice, not with every prompt. */
 let regelnKlon: string | null = null
 
+/**
+ * The path of regeln/team.md in the clone this panel was loaded from, or null. The controller's team line and a
+ * worker's order name it; it never comes from the text of an order.
+ */
+async function regelnPfad($: Dollar): Promise<string | null> {
+  regelnKlon ??= await kitFinden($).catch(() => null)
+  return regelnKlon ? `${regelnKlon}/regeln/team.md` : null
+}
+
 /** The team line for the controller's prompt (English): null unless the chat is a controller with a living worker beside it. */
 async function teamZeileLesen($: Dollar): Promise<string | null> {
   const rolle = await read($, team).catch(() => null)
@@ -2789,8 +2798,7 @@ async function teamZeileLesen($: Dollar): Promise<string | null> {
   const jetzt = Date.now()
   const alle = await mitgliederLesen($)
   if (!alle.some(m => m.team === ich.team && m.sessionId !== ich.sessionId && lebendig(m, jetzt))) return null
-  regelnKlon ??= await kitFinden($).catch(() => null)
-  return teamZeile(ich, alle, await befehleLesen($), jetzt, regelnKlon ? `${regelnKlon}/regeln/team.md` : null)
+  return teamZeile(ich, alle, await befehleLesen($), jetzt, await regelnPfad($))
 }
 
 // ---------- Worker: take over the controller's order ----------
@@ -2948,6 +2956,8 @@ async function auftragAusfuehren($: Dollar, b: Befehl, nehmen: () => Promise<boo
       await mitgliedSchreiben($, { quittung: quittung('fehler', 'compaction') })
       return $.ui.toast(t.auftragNichtAusgefuehrt('compaction'))
     }
+    // where the rules for workers stand, from this panel's own clone (a worker gets no team line)
+    const regeln = await regelnPfad($)
     if (await halt()) return zurueckLegen(stopGrund())
     // The order is entered before it goes in: that starts the report over, and the turn's end (which may come
     // before submit returns) writes the new one behind it.
@@ -2957,7 +2967,7 @@ async function auftragAusfuehren($: Dollar, b: Befehl, nehmen: () => Promise<boo
     ketteNeu()
     await mitgliedSchreiben($, { auftrag: eintrag })
     gelaufen = false
-    const r = await $.prompt.submit({ text: auftragText(b, spr, frage, Date.now()) })
+    const r = await $.prompt.submit({ text: auftragText(b, spr, frage, Date.now(), undefined, undefined, regeln) })
     if (r.drop !== undefined) {
       auftragAktiv = false
       rundeReview = null
