@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, w
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { klassifizieren, bereinigen, functionsNamen, cliAufruf, gueltigerBereich, titelAusTranskript, autoDauer, minuten, statusAus, freigabeWort, personPruefen, hookModusAufruf } from "../hooks/sperren.mjs";
+import { klassifizieren, bereinigen, functionsNamen, cliAufruf, gueltigerBereich, titelAusTranskript, autoDauer, minuten, statusAus, freigabeWort, personPruefen, hookModusAufruf, pfadZiele, baumKonflikte, indexZiele, resetZiel, schreibtKopf } from "../hooks/sperren.mjs";
 
 const bash = (command) => klassifizieren({ tool_name: "Bash", tool_input: { command } });
 
@@ -1349,4 +1349,267 @@ test("baum frei from the panel or a forged note releases nothing", MIT_GIT, () =
   r = preMit(d, "aaaa", "git reset --hard", { transcript_path: verlauf(d, "b.jsonl", [getippt("x")]) });
   assert.ok(gestoppt(r));
   assert.match(grund(r), /verworfen/);
+});
+
+// ---------- review 2026-12-21, S2: the tree is protected by other sessions' files, not by their activity ----------
+
+const laeuft = (r) => r.status === 0 && !gestoppt(r);
+const sitzungAendern = (d, sitzung, f) => {
+  const datei = join(zustandVon(d), `sitzung-${sitzung}.json`);
+  const s = JSON.parse(readFileSync(datei, "utf8"));
+  f(s);
+  writeFileSync(datei, JSON.stringify(s));
+};
+
+test("another session's uncommitted file blocks a reset, also after that session ended", MIT_GIT, () => {
+  const d = gitRepo();
+  bearbeitet(d, "bbbb", "a.ts");
+  lauf(d, "ende", { session_id: "bbbb" });
+  const r = preMit(d, "aaaa", "git reset --hard");
+  assert.ok(gestoppt(r));
+  assert.match(grund(r), /a\.ts/);
+  assert.match(grund(r), /beendet/);
+  assert.match(grund(r), /baum frei/);
+  assert.match(JSON.parse(r.stdout).systemMessage, /baum frei/);
+});
+
+test("... and while it has been idle for two hours", MIT_GIT, () => {
+  const d = gitRepo();
+  bearbeitet(d, "bbbb", "a.ts");
+  sitzungAendern(d, "bbbb", (s) => (s.zuletzt = Date.now() - 120 * MIN));
+  const r = preMit(d, "aaaa", "git reset --hard");
+  assert.ok(gestoppt(r));
+  assert.match(grund(r), /ruht seit/);
+});
+
+test("a foreign file someone committed since counts no more", MIT_GIT, () => {
+  const d = gitRepo();
+  bearbeitet(d, "bbbb", "a.ts");
+  // B's edit lies seconds before the commit (a commit date in the future would postdate A's edit too)
+  writeFileSync(join(zustandVon(d), "dateien-bbbb.json"), JSON.stringify({ "a.ts": Date.now() - 10_000 }));
+  git(d, ["commit", "-q", "-am", "b"]);
+  bearbeitet(d, "aaaa", "a.ts");
+  assert.ok(laeuft(preMit(d, "aaaa", "git stash")));
+  assert.equal(akte(d, "bbbb")?.["a.ts"], undefined);
+});
+
+test("a foreign file reset since counts no more, and its record goes", MIT_GIT, () => {
+  const d = gitRepo();
+  bearbeitet(d, "bbbb", "a.ts");
+  git(d, ["checkout", "--", "a.ts"]);
+  assert.ok(laeuft(preMit(d, "aaaa", "git stash")));
+  assert.equal(akte(d, "bbbb"), null);
+});
+
+test("untracked files count only for clean and stash -u", MIT_GIT, () => {
+  const d = gitRepo();
+  bearbeitet(d, "bbbb", "neu.ts");
+  assert.ok(laeuft(preMit(d, "aaaa", "git stash")));
+  assert.ok(gestoppt(preMit(d, "aaaa", "git stash -u")));
+  assert.ok(gestoppt(preMit(d, "aaaa", "git stash push --include-untracked")));
+  assert.ok(gestoppt(preMit(d, "aaaa", "git clean -fd")));
+});
+
+test("a checkout of the own path runs; a foreign path and the whole tree do not", MIT_GIT, () => {
+  const d = gitRepo();
+  bearbeitet(d, "bbbb", "b.ts");
+  bearbeitet(d, "aaaa", "a.ts");
+  mkdirSync(join(d, "sub"));
+  assert.ok(laeuft(preMit(d, "aaaa", "git checkout -- a.ts")));
+  assert.ok(laeuft(preMit(d, "aaaa", "git restore a.ts")));
+  for (const c of ["git checkout -- b.ts", "git checkout -- .", "git restore sub/", "git restore sub", "git checkout main", "git restore -s HEAD~1 b.ts"]) {
+    assert.ok(gestoppt(preMit(d, "aaaa", c)), c);
+  }
+});
+
+test("files of no known session count only while another session is active", MIT_GIT, () => {
+  const d = gitRepo();
+  writeFileSync(join(d, "a.ts"), "ohne Hook\n");
+  promptHook(d, "bbbb", "x");
+  const r = preMit(d, "aaaa", "git stash");
+  assert.ok(gestoppt(r));
+  assert.match(grund(r), /ohne bekannte Session/);
+  lauf(d, "ende", { session_id: "bbbb" });
+  assert.ok(laeuft(preMit(d, "aaaa", "git stash")));
+});
+
+test("without git the rule of 1.3.5 holds: blocked while another session is active", OPT, () => {
+  const d = repo();
+  promptHook(d, "bbbb", "x");
+  assert.ok(gestoppt(preMit(d, "aaaa", "git stash")));
+  assert.ok(laeuft(preMit(repo(), "aaaa", "git stash")));
+});
+
+test("umlauts in a path: the file is named as it is", MIT_GIT, () => {
+  const d = gitRepo();
+  bearbeitet(d, "bbbb", "ä.ts");
+  const r = preMit(d, "aaaa", "git stash");
+  assert.ok(gestoppt(r));
+  assert.match(grund(r), /ä\.ts/);
+});
+
+test("baum frei covers only what was foreign when it was typed", MIT_GIT, () => {
+  const d = gitRepo();
+  bearbeitet(d, "bbbb", "a.ts");
+  const v = verlauf(d, "a.jsonl", [getippt("baum frei")]);
+  promptHook(d, "aaaa", "baum frei", v);
+  assert.ok(laeuft(preMit(d, "aaaa", "git reset --hard", { transcript_path: v })));
+  bearbeitet(d, "bbbb", "b.ts");
+  const r = preMit(d, "aaaa", "git stash", { transcript_path: v });
+  assert.ok(gestoppt(r));
+  assert.match(grund(r), /b\.ts/);
+  assert.doesNotMatch(grund(r), /a\.ts/);
+});
+
+test("baumKonflikte and pfadZiele: which files a command rewrites", () => {
+  const a = (command) => klassifizieren({ tool_name: "Bash", tool_input: { command } }).gits;
+  const k = (p) => resolve(process.env.CLAUDE_PROJECT_DIR || process.cwd(), p);
+  const schl = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
+  assert.equal(pfadZiele(a("git checkout main")[0]), null);
+  assert.deepEqual([...pfadZiele(a("git checkout -- a.ts B.ts")[0])], ["a.ts", schl("B.ts")]);
+  assert.equal(pfadZiele(a("git checkout -- .")[0]), null);
+  assert.equal(pfadZiele(a("git checkout -- '*.ts'")[0]), null);
+  assert.deepEqual([...pfadZiele(a("git restore -s HEAD~1 --staged --worktree a.ts")[0])], ["a.ts"]);
+  assert.equal(pfadZiele(a("git restore --pathspec-from-file=x")[0]), null);
+  assert.equal(pfadZiele(a("git restore mods/")[0]), null);
+  assert.equal(pfadZiele(a("git stash")[0]), null);
+  assert.ok(k("a.ts"));
+  const lage = {
+    eintraege: [
+      { sitzung: "bbbb", pfad: "a.ts", t: 1, xy: " M" },
+      { sitzung: "bbbb", pfad: "neu.ts", t: 2, xy: "??" },
+      { sitzung: "aaaa", pfad: "c.ts", t: 3, xy: " M" },
+    ],
+    eigene: new Set(["c.ts"]),
+    unbekannt: [{ pfad: "x.ts", xy: " M" }],
+  };
+  const paare = (r) => r.map((x) => `${x.sitzung}:${x.pfad}`).sort();
+  assert.deepEqual(paare(baumKonflikte(a("git stash"), lage, "aaaa", false)), ["bbbb:a.ts"]);
+  assert.deepEqual(paare(baumKonflikte(a("git stash -u"), lage, "aaaa", true)), ["bbbb:a.ts", "bbbb:neu.ts", "null:x.ts"]);
+  assert.deepEqual(paare(baumKonflikte(a("git checkout -- c.ts"), lage, "aaaa", true)), []);
+  assert.deepEqual(paare(baumKonflikte(a("git reset --hard; git stash"), lage, "aaaa", false)), ["bbbb:a.ts"]);
+  assert.deepEqual(paare(baumKonflikte(a("git commit -m x"), lage, "aaaa", true)), []);
+});
+
+// ---------- review 2026-12-21, S3: add and commit take no foreign files ----------
+
+test("add -A, add . and commit -a take no foreign file", MIT_GIT, () => {
+  const d = gitRepo();
+  bearbeitet(d, "bbbb", "b.ts");
+  for (const c of ["git add -A", "git add .", "git commit -a -m x", "git add -u"]) {
+    const r = preMit(d, "aaaa", c);
+    assert.ok(gestoppt(r), c);
+    assert.match(grund(r), /Index oder Commit/, c);
+  }
+});
+
+test("own and shared paths are staged; a foreign one is not", MIT_GIT, () => {
+  const d = gitRepo();
+  bearbeitet(d, "bbbb", "b.ts");
+  bearbeitet(d, "bbbb", "c.ts");
+  bearbeitet(d, "aaaa", "a.ts");
+  bearbeitet(d, "aaaa", "c.ts");
+  assert.ok(laeuft(preMit(d, "aaaa", "git add a.ts")));
+  assert.ok(laeuft(preMit(d, "aaaa", "git add c.ts")));
+  assert.ok(gestoppt(preMit(d, "aaaa", "git add b.ts")));
+});
+
+test("a commit without --only takes what is staged: blocked by a foreign staged file", MIT_GIT, () => {
+  const d = gitRepo();
+  bearbeitet(d, "bbbb", "b.ts");
+  git(d, ["add", "b.ts"]);
+  assert.ok(gestoppt(preMit(d, "aaaa", "git commit -m x")));
+  assert.ok(laeuft(preMit(d, "aaaa", "git commit --only a.ts -m x")));
+  assert.ok(laeuft(preMit(d, "aaaa", "git commit a.ts -m x")));
+  assert.ok(gestoppt(preMit(d, "aaaa", "git commit -i a.ts -m x")));
+});
+
+test("a dry run, and a repo without foreign records, stage freely", MIT_GIT, () => {
+  const d = gitRepo();
+  bearbeitet(d, "bbbb", "b.ts");
+  assert.ok(laeuft(preMit(d, "aaaa", "git add -n -A")));
+  const e = gitRepo();
+  bearbeitet(e, "aaaa", "a.ts");
+  assert.ok(laeuft(preMit(e, "aaaa", 'git add -A && git commit -m "x y"')));
+});
+
+test("indexZiele: what an add or commit takes", () => {
+  const z = (command) => indexZiele(klassifizieren({ tool_name: "Bash", tool_input: { command } }).gits[0]);
+  const kurzform = (r) => (r.art === "pfade" ? `pfade{${[...r.pfade].join(",")}}` : r.art);
+  for (const [c, erwartet] of [
+    ['git commit -am "x y"', "tracked"],
+    ["git commit -mfix a.ts", "pfade{a.ts}"],
+    ["git commit -m x -- a.ts", "pfade{a.ts}"],
+    ["git commit -Sabc -m x", "index"],
+    ["git commit --amend --no-edit", "index"],
+    ["git commit -n -m x", "index"],
+    ["git commit --author me -m x", "index"],
+    ["git add -A", "breit"],
+    ["git add src/", "breit"],
+    ["git add a.ts b.ts", "pfade{a.ts,b.ts}"],
+    ["git add -n .", "keine"],
+    ["git add -u", "tracked"],
+    ["git add --pathspec-from-file x", "breit"],
+  ]) {
+    assert.equal(kurzform(z(c)), erwartet, c);
+  }
+  assert.equal(z("git commit -i a.ts -m x").mitIndex, true);
+});
+
+// ---------- review 2026-12-21, S11: commits of other sessions are not rewritten ----------
+
+/** The session commits a file the way Claude Code runs it: pre hook, the command, post hook. */
+const committen = (d, sitzung, datei, nr) => {
+  writeFileSync(join(d, datei), `// ${sitzung} ${nr}\n`);
+  const felder = { session_id: sitzung, tool_use_id: nr, tool_input: { command: `git commit --only ${datei} -m ${nr}` } };
+  assert.equal(lauf(d, "pre", felder).status, 0);
+  assert.equal(git(d, ["commit", "-q", "--only", datei, "-m", nr]).status, 0);
+  lauf(d, "post", felder);
+};
+
+test("amending another session's commit is blocked, the own one is not", MIT_GIT, () => {
+  const d = gitRepo();
+  committen(d, "bbbb", "a.ts", "c1");
+  const r = preMit(d, "aaaa", "git commit --amend --no-edit");
+  assert.ok(gestoppt(r));
+  assert.match(grund(r), /Commit [0-9a-f]{7}/);
+  assert.match(grund(r), /einen Commit einer anderen Session/);
+  committen(d, "aaaa", "b.ts", "c2");
+  assert.ok(laeuft(preMit(d, "aaaa", "git commit --amend --no-edit")));
+});
+
+test("a reset past another session's commit is blocked; a reset of paths is not", MIT_GIT, () => {
+  const d = gitRepo();
+  committen(d, "bbbb", "a.ts", "c1");
+  assert.ok(gestoppt(preMit(d, "aaaa", "git reset --soft HEAD~1")));
+  assert.ok(laeuft(preMit(d, "aaaa", "git reset HEAD a.ts")));
+  assert.ok(laeuft(preMit(d, "aaaa", "git reset a.ts")));
+});
+
+test("a commit no hook saw can be amended", MIT_GIT, () => {
+  const d = gitRepo();
+  writeFileSync(join(d, "a.ts"), "x\n");
+  git(d, ["commit", "-q", "-am", "ohne Hook"]);
+  assert.ok(laeuft(preMit(d, "aaaa", "git commit --amend --no-edit")));
+});
+
+test("baum frei releases the rewrite of a foreign commit too", MIT_GIT, () => {
+  const d = gitRepo();
+  committen(d, "bbbb", "a.ts", "c1");
+  const v = verlauf(d, "a.jsonl", [getippt("baum frei")]);
+  promptHook(d, "aaaa", "baum frei", v);
+  assert.ok(laeuft(preMit(d, "aaaa", "git commit --amend --no-edit", { transcript_path: v })));
+});
+
+test("resetZiel and schreibtKopf", () => {
+  assert.equal(resetZiel(" --soft HEAD~1"), "HEAD~1");
+  assert.equal(resetZiel(" HEAD a.ts"), null);
+  assert.equal(resetZiel(" HEAD~1 -- a.ts"), null);
+  assert.equal(resetZiel(" --hard"), null);
+  assert.equal(resetZiel(" --pathspec-from-file=x HEAD~1"), null);
+  assert.equal(schreibtKopf({ sub: "commit", rest: " --amend --no-edit" }), "amend");
+  assert.equal(schreibtKopf({ sub: "reset", rest: " --hard HEAD" }), null);
+  assert.equal(schreibtKopf({ sub: "reset", rest: " --hard @" }), null);
+  assert.equal(schreibtKopf({ sub: "reset", rest: " --hard origin/main" }), "reset");
+  assert.equal(schreibtKopf({ sub: "commit", rest: " -m x" }), null);
 });

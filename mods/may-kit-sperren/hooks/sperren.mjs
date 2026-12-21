@@ -493,7 +493,7 @@ export function gitBefehle(bereinigt, start = root, wurzel = root, ps = false) {
     const c = m[1].match(/-C\s+(\S+)/);
     const ziel = c ? pfadAus(c[1], hier) : hier;
     if (!innerhalb(ziel, wurzel)) continue;
-    treffer.push({ sub: m[2].toLowerCase(), rest: m[3] });
+    treffer.push({ sub: m[2].toLowerCase(), rest: m[3], ziel });
   }
   return treffer;
 }
@@ -504,6 +504,227 @@ export function schreibtBaum({ sub, rest }) {
   if (sub === "reset") return /--(?:hard|merge|keep)\b/.test(rest);
   if (sub === "restore") return !(/--staged\b/.test(rest) && !/--worktree\b/.test(rest));
   return ["checkout", "switch", "pull", "clean"].includes(sub);
+}
+
+const woerterVon = (rest) => String(rest || "").trim().split(/\s+/).filter(Boolean);
+
+/**
+ * The key of a path a git call names, or null when it may stand for more than one file: empty, ".", "..",
+ * a pathspec with magic (":") or a glob, a variable, a directory (also by a trailing slash).
+ */
+function pfadSchluessel(wort, basis) {
+  if (!wort || wort === '""' || wort === "." || wort === ".." || wort.startsWith(":") || /[*?[\]$~]/.test(wort) || /[\\/]$/.test(wort)) return null;
+  const voll = resolve(basis ?? root, wort);
+  try {
+    if (statSync(voll).isDirectory()) return null;
+  } catch {
+    // no such file (yet): one path
+  }
+  return schluessel(voll);
+}
+
+/**
+ * The files a checkout or restore rewrites, as keys; null for the whole tree (review 2026-12-21, S2).
+ * checkout only by the paths behind "--" (without, it switches a branch); restore by its words, the value
+ * of -s/--source skipped. Anything unsure is the whole tree.
+ */
+export function pfadZiele({ sub, rest, ziel = null }) {
+  const woerter = woerterVon(rest);
+  let pfade;
+  if (sub === "checkout") {
+    const i = woerter.indexOf("--");
+    if (i < 0) return null;
+    pfade = woerter.slice(i + 1);
+  } else if (sub === "restore") {
+    pfade = [];
+    let strich = false;
+    for (let i = 0; i < woerter.length; i++) {
+      const w = woerter[i];
+      if (!strich) {
+        if (w === "--") {
+          strich = true;
+          continue;
+        }
+        if (w.startsWith("--pathspec-from-file")) return null;
+        if (w === "-s" || w === "--source") {
+          i++;
+          continue;
+        }
+        if (w.startsWith("-")) continue;
+      }
+      pfade.push(w);
+    }
+  } else return null;
+  if (!pfade.length) return null;
+  const ziele = new Set();
+  for (const w of pfade) {
+    const k = pfadSchluessel(w, ziel);
+    if (k === null) return null;
+    ziele.add(k);
+  }
+  return ziele;
+}
+
+/** Whether a stash takes untracked files too (-u, -a, --include-untracked, --all). */
+function stashUngetrackt(rest) {
+  for (const w of woerterVon(rest)) {
+    if (w === "--") break;
+    if (w === "--include-untracked" || w === "--all") return true;
+    if (/^-[A-Za-z]+$/.test(w)) {
+      for (const c of w.slice(1)) {
+        if (c === "m") break; // the rest is the message
+        if (c === "u" || c === "a") return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * The files of other sessions a command rewriting the tree would hit (review 2026-12-21, S2). An
+ * untracked file counts only for clean and stash with -u/-a; a checkout or restore of named paths only
+ * for those. Files of no known session count only while another session is active.
+ */
+export function baumKonflikte(aufrufe, lage, id, andereAktiv) {
+  const aus = new Map();
+  for (const a of aufrufe) {
+    if (!schreibtBaum(a)) continue;
+    const ungetrackt = a.sub === "clean" || (a.sub === "stash" && stashUngetrackt(a.rest));
+    const ziele = pfadZiele(a);
+    const trifft = (pfad, xy) => (xy !== "??" || ungetrackt) && (!ziele || ziele.has(pfad));
+    for (const e of lage.eintraege || []) {
+      if (e.sitzung !== id && trifft(e.pfad, e.xy)) aus.set(`${e.sitzung}\0${e.pfad}`, { art: "baum", sitzung: e.sitzung, pfad: e.pfad, t: e.t });
+    }
+    if (andereAktiv) {
+      for (const u of lage.unbekannt || []) if (trifft(u.pfad, u.xy)) aus.set(`\0${u.pfad}`, { art: "baum", sitzung: null, pfad: u.pfad, t: null });
+    }
+  }
+  return [...aus.values()];
+}
+
+// options of git commit that take a value (the next word, unless joined by "=")
+const COMMIT_WERT = new Set(["--message", "--file", "--reuse-message", "--reedit-message", "--fixup", "--squash", "--author", "--date", "--cleanup", "--template", "--trailer"]);
+
+/**
+ * What an add or commit puts into the index or a commit (review 2026-12-21, S3): "keine" (a dry run),
+ * "breit" (everything, untracked too), "tracked" (every tracked change), "pfade" (the named ones; with
+ * `mitIndex` what is staged as well), "index" (what is staged).
+ */
+export function indexZiele({ sub, rest, ziel = null }) {
+  const woerter = woerterVon(rest);
+  let breit = false;
+  let tracked = false;
+  let trocken = false;
+  let mitIndex = false;
+  const pfade = [];
+  let i = 0;
+  for (; i < woerter.length; i++) {
+    const w = woerter[i];
+    if (w === "--") {
+      i++;
+      break;
+    }
+    if (w.startsWith("--")) {
+      const name = w.split("=")[0];
+      if (sub === "add" && (name === "--all" || name === "--no-ignore-removal")) breit = true;
+      else if (sub === "add" && name === "--update") tracked = true;
+      else if (sub === "add" && name === "--dry-run") trocken = true;
+      else if (sub === "commit" && name === "--all") tracked = true;
+      else if (sub === "commit" && name === "--include") mitIndex = true;
+      else if (name === "--pathspec-from-file") {
+        breit = true;
+        if (!w.includes("=")) i++;
+      } else if (sub === "commit" && COMMIT_WERT.has(name) && !w.includes("=")) i++;
+      continue;
+    }
+    if (/^-[A-Za-z]+$/.test(w)) {
+      for (let j = 1; j < w.length; j++) {
+        const c = w[j];
+        if (sub === "add") {
+          if (c === "A") breit = true;
+          else if (c === "u") tracked = true;
+          else if (c === "n") trocken = true;
+        } else if (sub === "commit") {
+          if (c === "a") tracked = true;
+          else if (c === "i") mitIndex = true;
+          else if (c === "S") break; // the rest of the group is the key
+          else if ("mFCct".includes(c)) {
+            if (j === w.length - 1) i++; // its value is the next word, else the rest of the group
+            break;
+          }
+        }
+      }
+      continue;
+    }
+    if (w.startsWith("-")) continue;
+    pfade.push(w);
+  }
+  for (; i < woerter.length; i++) pfade.push(woerter[i]);
+  const schluessel_ = new Set();
+  for (const w of pfade) {
+    const k = pfadSchluessel(w, ziel);
+    if (k === null) breit = true;
+    else schluessel_.add(k);
+  }
+  if (sub === "add") {
+    if (trocken) return { art: "keine" };
+    if (breit) return { art: "breit" };
+    if (tracked) return { art: "tracked" };
+    return schluessel_.size ? { art: "pfade", pfade: schluessel_ } : { art: "keine" };
+  }
+  if (tracked) return { art: "tracked" };
+  if (breit) return { art: "breit" };
+  if (schluessel_.size) return { art: "pfade", pfade: schluessel_, mitIndex };
+  return { art: "index" };
+}
+
+/**
+ * Other sessions' files an add or commit would take (review 2026-12-21, S3). A file the session edited
+ * too does not count (the datei hook warns about it). Files of no known session never block here.
+ */
+export function indexKonflikte(aufrufe, lage, id) {
+  const fremd = (lage.eintraege || []).filter((e) => e.sitzung !== id && !lage.eigene?.has(e.pfad));
+  const gestaget = (xy) => !" ?!".includes(String(xy)[0]);
+  const aus = new Map();
+  for (const a of aufrufe) {
+    if (a.sub !== "add" && a.sub !== "commit") continue;
+    const z = indexZiele(a);
+    for (const e of fremd) {
+      const trifft =
+        z.art === "breit" ||
+        (z.art === "tracked" && e.xy !== "??") ||
+        (z.art === "pfade" && (z.pfade.has(e.pfad) || (z.mitIndex && gestaget(e.xy)))) ||
+        (z.art === "index" && gestaget(e.xy));
+      if (trifft) aus.set(`${e.sitzung}\0${e.pfad}`, { art: "index", sitzung: e.sitzung, pfad: e.pfad, t: e.t });
+    }
+  }
+  return [...aus.values()];
+}
+
+/** The commit a `git reset` moves HEAD to, or null when it resets paths (or names no commit). */
+export function resetZiel(rest) {
+  const woerter = woerterVon(rest);
+  if (woerter.some((w) => w.startsWith("--pathspec-from-file"))) return null;
+  const vor = [];
+  for (let i = 0; i < woerter.length; i++) {
+    const w = woerter[i];
+    if (w === "--") {
+      if (i < woerter.length - 1) return null; // paths behind it
+      break;
+    }
+    if (!w.startsWith("-")) vor.push(w);
+  }
+  return vor.length === 1 ? vor[0] : null;
+}
+
+/** Whether a git call rewrites a commit (review 2026-12-21, S11): "amend", "reset" (HEAD moves back) or null. */
+export function schreibtKopf({ sub, rest }) {
+  if (sub === "commit" && /(?:^|\s)--amend(?![\w-])/.test(rest)) return "amend";
+  if (sub === "reset") {
+    const z = resetZiel(rest);
+    if (z && z !== "HEAD" && z !== "@") return "reset";
+  }
+  return null;
 }
 
 const functionsBereich = (name) => (name === "*" ? "functions" : `functions-${name}`);
@@ -1588,17 +1809,94 @@ function minUngueltig(wert, text) {
   process.exit(2);
 }
 
+// git subcommands that make commits: the post hook notes the new ones as the session's (S11)
+const KOPF_BEFEHLE = new Set(["commit", "merge", "revert", "cherry-pick", "am", "rebase", "pull"]);
+const KOEPFE_MAX = 500;
+
+/** Notes the commits a call of the session made: { sha: { sitzung, t } }, the newest 500. */
+function koepfeMerken(id, event, gits) {
+  if (!gits.some((g) => KOPF_BEFEHLE.has(g.sub))) return;
+  const g = sperreLesen("git");
+  const ende = g && !g.unlesbar && g.sitzung === id ? Number(g.enden?.[event.tool_use_id]) : NaN;
+  const start = Number.isFinite(ende) ? ende - TTL_KURZ : Date.now() - 10 * MIN;
+  const out = gitAus(["log", "-n", "20", "--format=%H %ct"], 5000);
+  if (!out) return;
+  const neu = out
+    .split("\n")
+    .map((z) => z.trim().split(" "))
+    .filter(([h, ct]) => /^[0-9a-f]{40,64}$/.test(h) && Number(ct) * 1000 >= start - 2000)
+    .map(([h]) => h);
+  if (!neu.length) return;
+  mitMutex("koepfe", () => {
+    const koepfe = lesen("koepfe.json") || {};
+    const fehlend = neu.filter((h) => !koepfe[h]);
+    if (!fehlend.length) return;
+    for (const h of fehlend) koepfe[h] = { sitzung: id, t: Date.now() };
+    const behalten = Object.entries(koepfe)
+      .sort((a, b) => zeitVon(b[1]?.t) - zeitVon(a[1]?.t))
+      .slice(0, KOEPFE_MAX);
+    schreiben("koepfe.json", Object.fromEntries(behalten));
+  });
+}
+
+/** Commits of other sessions an amend or a reset would rewrite (review 2026-12-21, S11). Unknown commits are free. */
+function kopfKonflikte(aufrufe, id, koepfe) {
+  if (!koepfe || typeof koepfe !== "object" || !Object.keys(koepfe).length) return [];
+  const kopf = () => {
+    const h = gitAus(["rev-parse", "HEAD"], 5000);
+    return h ? [h.trim()] : [];
+  };
+  const aus = new Map();
+  for (const a of aufrufe) {
+    const art = schreibtKopf(a);
+    let shas = [];
+    if (art === "amend") shas = kopf();
+    else if (art === "reset") {
+      const z = resetZiel(a.rest);
+      if (/[$`*?]/.test(z)) shas = kopf();
+      else if (gitAus(["rev-parse", "--verify", "--quiet", `${z}^{commit}`], 5000) === null) continue; // a path
+      else {
+        const liste = gitAus(["rev-list", "--max-count=50", `${z}..HEAD`], 5000);
+        shas = liste === null ? kopf() : liste.split("\n").map((x) => x.trim()).filter(Boolean);
+      }
+    }
+    for (const sha of shas) {
+      const e = koepfe[sha];
+      if (e && e.sitzung !== id) aus.set(sha, { art: "kopf", sitzung: e.sitzung, sha, t: e.t });
+    }
+  }
+  return [...aus.values()];
+}
+
 /**
- * Protects other sessions' work from a git command: blocks a command that rewrites the tree while
- * another session is active, unless the person released it.
+ * Protects other sessions' work from a git command (review 2026-12-21, S2, S3, S11): a command that
+ * rewrites the tree, stages or commits, or rewrites a commit is blocked where it would hit other
+ * sessions' uncommitted files or commits, unless the person released it (`baum frei`, B6). Where git
+ * cannot tell (no repo, too slow), the rule of 1.3.5 holds: the tree is protected while another session
+ * is active.
  */
 function fremdeArbeitSchuetzen(id, event, k) {
-  if (!k.baum) return;
+  const gits = k.gits || [];
+  const baumA = gits.filter(schreibtBaum);
+  const indexA = gits.filter((g) => g.sub === "add" || g.sub === "commit");
+  const kopfA = gits.filter((g) => schreibtKopf(g));
+  if (!baumA.length && !indexA.length && !kopfA.length) return;
   const andere = andereAktive(id);
-  if (!andere.length) return;
-  const konflikte = andere.map((s) => ({ art: "baum", sitzung: s.id, pfad: null, t: null }));
+  const akten = alleAkten();
+  const fremdAkten = Object.entries(akten).some(([s, a]) => s !== id && Object.keys(a).length);
+  const konflikte = [];
+  if ((baumA.length && (fremdAkten || andere.length)) || (indexA.length && fremdAkten)) {
+    const lage = fremdeLage(id, akten, 15000);
+    if (!lage.status) {
+      if (baumA.length) for (const s of andere) konflikte.push({ art: "baum", sitzung: s.id, pfad: null, t: null });
+    } else {
+      konflikte.push(...baumKonflikte(baumA, lage, id, andere.length > 0), ...indexKonflikte(indexA, lage, id));
+    }
+  }
+  if (kopfA.length) konflikte.push(...kopfKonflikte(kopfA, id, lesen("koepfe.json")));
+  if (!konflikte.length) return;
   const f = freigabeLesen(id, event);
-  const offen = konflikte.filter((x) => !(f.gilt && (x.t == null || x.t <= f.at)));
+  const offen = konflikte.filter((x) => !(f.gilt && (x.t == null || zeitVon(x.t) <= f.at)));
   if (offen.length) schutzBlockieren(k.text, offen, f.verworfen);
 }
 
@@ -1676,12 +1974,15 @@ function wartezeit() {
 
 function post(event) {
   const id = event.session_id;
+  // before the call's git lock goes: its start dates the commits the call made (S11)
+  const k = sicher(() => klassifizieren(event));
+  if (k) sicher(() => koepfeMerken(id, event, k.gits));
   // still running (run_in_background, or moved there at its timeout): the lock must stay
   const task = event.tool_response?.backgroundTaskId;
   const rest = MAX_AUTO - (Number(event.tool_response?.timedOutAfterMs) || 0);
   if (task && event.tool_use_id) weiterlaufen(id, event.tool_use_id, String(task), rest);
   else auslaufen(id, event.tool_use_id || null);
-  const { bereiche, functions, gits } = klassifizieren(event);
+  const { bereiche, functions, gits } = k ?? klassifizieren(event);
   // An explicit lock keeps at least its idle time (15 minutes or "--min") from the end of a command in
   // its area. Raised, never set: the pre hook stretched "bis" to what that command may run, and a run in the background
   // (its post hook comes at once) or a second, longer command of the session still needs them. A deploy
