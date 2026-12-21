@@ -1,5 +1,7 @@
 # may-kit
 
+**English** · [Deutsch](README.de.md)
+
 **An opinionated Claude Code setup that decides _when_ to plan, _which_ model does the work, _when_ to review and _when_ to compact — and turns Claude's own hints into one-click buttons.**
 
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-user%20config-D97757?logo=claude&logoColor=white)
@@ -86,7 +88,7 @@ The buttons, in the order of the row from left to right; what comes and goes wit
 | **Team** | in a chat with a team role | shows role and team; for a controller also the number of living workers and of orders held or waiting, with ⚠ for a second controller. A click opens the explanations |
 | **Send orders (n)** | on a controller with auto mode off and held orders | sends the held orders to the workers |
 
-While a review, compaction or release runs, a spinner stands in for the button; clicking it clears the indicator by hand.
+The confirming buttons (Live, ⚡, ⏏) count the second press only from 600 ms after the first, so a double click sets nothing off. While a review, compaction or release runs, a spinner stands in for the button; clicking it clears the indicator by hand.
 
 **Auto mode.** With "Auto" on, the panel acts on the hints of an answer by itself; the rules for Claude stay the same. The switch belongs to the chat: a new chat starts with it off, a resumed or compacted one keeps it, `/clear` keeps it too.
 
@@ -196,7 +198,7 @@ The panel also puts one line beside each prompt, unseen by you: `may-kit: runnin
 - **Fork it.** The files are linked, not copied: edit them in your clone, commit, and `git pull` on your other machines.
 - **Language.** English is the default. On a German, Czech or any other system the installer sets `"language"` in `~/.claude/settings.json` (`german`, `czech`, …), and Claude Code then answers and works in that language. The rules and the style stay in English; Claude follows them in any language. To pick a language yourself, set `"language": "english"` (or any other) in `~/.claude/settings.json` — the installer never overwrites an existing value, and sets nothing on an English system. The hint markers (`**Next:**`, `REVIEW RECOMMENDATION`, `Commits:` …) stay in English in every language, because the panel reads exactly them; the panel's own buttons and orders are available in English and German, see [`register.tsx`](mods/may-kit-panel/hooks/register.tsx) to add another.
 - **Machine-specific parts.** The shared Chrome's rules live in its MCP server's instructions ([`tools/chrome-geteilt-kern.mjs`](tools/chrome-geteilt-kern.mjs)), so only sessions where that server runs load them; adapt port and profile there.
-- **Model names.** The rules speak of Opus and Sonnet with effort levels `medium | high | xhigh`; rename them if your lineup differs.
+- **Model names.** The rules speak of Opus, Sonnet and Haiku with effort levels `medium | high | xhigh`, and the panel switches by the aliases `opus`, `sonnet`, `haiku`: a new model version arrives with a Claude Code update, without a release of may-kit. Rename them if your lineup differs.
 
 ## Repository layout
 

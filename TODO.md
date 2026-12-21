@@ -2,12 +2,13 @@
 
 **Weiter geht es hier.** Stand 2026-12-21.
 
-**Branches:** nur `main` (Produktion) und `dev` (Arbeitsbranch), keine Feature-Branches (Weisung Marius 17.12.; CLAUDE.md §8). Auf `main` steht may-kit-panel 0.19.0: PR #18 (0.17, 0.18, 19.12.), PR #21 (0.19, 21.12.), PR #22 (Umbenennung `modellStufe`), danach die Bereinigung der Validator-Warnungen (21.12., `claude plugin validate` ohne Typwarnung, nur noch „kein Icon“ für das Plugin-Verzeichnis). Chats nach dem Update neu laden. Das Release `dev` → `main` kommt nur auf Marius' Wort.
+**Branches:** nur `main` (Produktion) und `dev` (Arbeitsbranch), keine Feature-Branches (Weisung Marius 17.12.; `.claude/rules/may-kit.md`). Auf `main` kommt mit PR #24 (21.12.): may-kit-panel 0.20.0 und may-kit-sperren 1.4.0 mit allen Funden des Gesamtreviews (`docs/plans/2026-12-21-restbefunde.md`). Chats nach dem Update neu laden. Ein Release `dev` → `main` kommt nur auf Marius' Wort.
 
 ## Offen
 
-- [ ] **Restbefunde des Gesamtreviews (Panel 0.20.0, Sperr-Hook 1.4.0): vor dem Release `dev` → `main`** (nur auf Marius' Wort). PR #24 (Stufen 1 und 2) hat `dev` als Quelle und enthält damit auch diese Commits: erst nach dem Review mergen. Plan `docs/plans/2026-12-21-restbefunde.md`, Abschnitt „Vor dem Release“.
-  - [ ] may-code, eigene Sitzung: `services/splint/src/guard.ts` muss die Anfänge „Aufträge nicht zugestellt (“ und „Orders not delivered (“ als automatische Zeilen kennen, sonst gilt der Anstoß-Prompt des Panels dort als Wort des Menschen.
+- [ ] **P6 (A20): reines Verschieben von Code**, nach dem Release. Plan `docs/plans/2026-12-21-restbefunde.md`.
+- [ ] **Später, nach Bedarf:** `gitBefehle` lässt Wörter hinter einer gequoteten Ersetzung fallen (alt); Ruleset auf „nur Merge-Commit“ einschränken (Frage an Marius offen); Härtung gegen Selbstfreigabe über den Verlauf (Entscheidung Marius).
+- [ ] **Gerätetests nach dem Release von 0.20.0** (nur am Gerät prüfbar):
   - [ ] Gerätetest Sperren: die `systemMessage` eines verweigerten Pre-Hooks erscheint; ein getipptes `baum frei` steht als `human` im Verlauf und gibt frei; Esc an der Berechtigungsabfrage gibt beim nächsten Prompt frei; eine Hintergrund-Sperre wird nach der Meldung frei.
   - [ ] Gerätetest Panel: Esc während `/compact`; Tippen während einer Komprimierung des Panels; Meldung eines Subagenten nach einem Compact-Hinweis; Komprimierung im Controller (keine Aufträge aus der Zusammenfassung); `/team` in VS Code (Herkunft des Befehls); Leiste ansehen (auch die Hervorhebung von 🏋 bei „○“) und `docs/panel.png` neu aufnehmen.
   - [ ] Gerätetest Regeln: `/context all` in einer Sitzung im may-kit-Repo zeigt `.claude/rules/may-kit.md`, in einem anderen Repo nicht.

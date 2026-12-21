@@ -1,5 +1,7 @@
 # Set up may-kit — prompt for Claude
 
+**English** · [Deutsch](INSTALL.de.md)
+
 In a new or existing workspace, give Claude this sentence:
 
 > Set up may-kit following https://github.com/mariusmaydev/may-kit/blob/main/INSTALL.md
@@ -8,7 +10,7 @@ or copy the part below the line straight into the chat.
 
 ---
 
-You are setting up **may-kit**, an opinionated Claude Code configuration: global working rules (`CLAUDE.md`), the output style `Marius` and the mod `may-kit-panel` (buttons above the prompt: Model + Effort, Review, Compact, Auto, ⏸, ⇄, ⏏, Live, ⚡, 🏋, ?, ⚙, ↺). Work through the steps in order, report a table `Step | Result` at the end, and ask only where it says "ask" below.
+You are setting up **may-kit**, an opinionated Claude Code configuration: global working rules (`CLAUDE.md`), the output style `Marius` the mod `may-kit-panel` (buttons above the prompt: Model + Effort, Review, Compact, Auto, ⏸, ⇄, ⏏, Live, ⚡, 🏋, ?, ⚙, ↺) and the mod `may-kit-sperren` (locks between parallel sessions, opt-in per repo). Work through the steps in order, report a table `Step | Result` at the end, and ask only where it says "ask" below.
 
 ## 1. Machine (once per machine)
 
@@ -20,7 +22,7 @@ You are setting up **may-kit**, an opinionated Claude Code configuration: global
    - `~/.claude/settings.json`: `"outputStyle": "Marius"`, `CLAUDE_CODE_PLUGIN_DIRS` names `…/may-kit/mods/may-kit-panel` and `…/may-kit/mods/may-kit-sperren`, and no `hooks.Stop` entry names `model-line.mjs`.
    - `~/.claude/settings.json`: `"language"` holds the system language (e.g. `german`, `czech`), or is absent on an English system. Never overwrite a value the user set; to switch languages, only the user edits it.
    - With the shared Chrome: `~/.claude/tools/chrome-geteilt.mjs` points into the repo and `claude mcp list` shows `chrome-devtools … Connected` (the check starts that Chrome if none is running).
-   - `claude plugin validate <repo>/mods/may-kit-panel` and `claude plugin test <repo>/mods/may-kit-panel` are green. They need Claude Code 2.1.337 or later; if `claude --version` is older, report it and run them with the VS Code extension's own `claude` (Windows: `%USERPROFILE%\.vscode\extensions\anthropic.claude-code-<version>-win32-x64\resources\native-binary\claude.exe`).
+   - `claude plugin validate` for both mods, `claude plugin test <repo>/mods/may-kit-panel` and `node --test <repo>/mods/may-kit-sperren/tests/sperren.test.mjs` are green. They need Claude Code 2.1.337 or later; if `claude --version` is older, report it and run them with the VS Code extension's own `claude` (Windows: `%USERPROFILE%\.vscode\extensions\anthropic.claude-code-<version>-win32-x64\resources\native-binary\claude.exe`).
 4. **Note to the user:** The mod and the style take effect only in a **new** chat. Claude's answers and the panel follow the `language` setting: English by default, German buttons and orders for `german`.
 
 ## 2. Project (per workspace)
@@ -54,6 +56,7 @@ Set up what is missing, **after asking** (one question with all points, your pro
 1. **Working mode.** Create the file `.claude/working-mode` with the word `careful` and add a section "Working mode — fast or careful" to the project's `CLAUDE.md`: what `fast` allows (commit a finished change without checking and ship it to production; the check duties from specs and from the review procedure lapse too, except database tests for migrations; the review recommendation itself stays) and what holds in both modes (no data loss, production never implicit, schema before code, commit only your own files). Switching: "Mode fast" / "Mode careful" → Claude writes the word and commits only this file.
 2. **Release.** Only if the project has a way to production: a script `scripts/merge.ps1` (or wire the existing release command there) and, in the project's `CLAUDE.md`, a section on what "Release to production" triggers, step by step. Without a release path create nothing; the Live button then stays away.
 3. **Review rule.** If the project's `CLAUDE.md` says nothing about reviews, add one line: reviews run on request, per global `CLAUDE.md` §5 (a subagent checks exactly the commits of the recommendation, the session fixes). If parallel sessions run in the workspace, add: no `/code-review`.
+4. **Session locks.** Only if several sessions work in the same working tree: create the file `.claude/sperren` with the first word `an` (README, "Session locks").
 
 Afterwards commit only your own files (`git commit --only <paths>`), never other changes in the working tree.
 
