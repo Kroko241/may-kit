@@ -64,7 +64,7 @@
  *
  * Fail-open on purpose: a broken lock hook must never stop work.
  */
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync, renameSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync, renameSync } from "node:fs";
 import { join, relative, isAbsolute, resolve, dirname } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -961,6 +961,12 @@ function beschreibung(id) {
   return name ? `Session „${name}“` : `Session ${kurz(id)}`;
 }
 
+/** A session's name alone (tab title, first prompt), else its short id. */
+function sitzungsName(id) {
+  const s = sitzung(id);
+  return s.titel || s.aufgabe || kurz(id);
+}
+
 function andereAktive(id) {
   return (existsSync(dir) ? readdirSync(dir) : [])
     .filter((f) => f.startsWith("sitzung-") && f !== sitzungsDatei(id))
@@ -1356,16 +1362,222 @@ function blockieren(b, fremd, text, gewartet = 0) {
   process.exit(2);
 }
 
-function baumBlockieren(text, andere) {
-  process.stderr.write(
-    "\nGESPERRT von may-kit-sperren — dieser Git-Befehl schreibt Dateien im gemeinsamen Arbeitsbaum um " +
-      "(stash, checkout, switch, restore, reset --hard, pull, clean) und träfe die ungesicherte Arbeit anderer Sessions:\n" +
-      andere.map((s) => `- ${beschreibung(s.id)}, aktiv vor ${vor(s.zuletzt)}`).join("\n") +
-      `\nDein Befehl lief NICHT: ${text.slice(0, 160)}\n\n` +
-      "Stattdessen: eigene Änderungen gezielt mit Edit zurücknehmen, nur eigene Pfade committen (`git commit --only <pfade>`), " +
-      "fremde Stände per `git show <ref>:<pfad>` lesen statt auschecken. Braucht es den Befehl wirklich, entscheidet der User.\n",
+/** How a session stands, for the person: ended, idle since, or active. */
+function zustandText(id) {
+  const s = sitzung(id);
+  if (s.beendet) return "beendet";
+  return Date.now() - (s.zuletzt || 0) >= AKTIV ? `ruht seit ${vor(s.zuletzt || 0)}` : `aktiv vor ${vor(s.zuletzt || 0)}`;
+}
+
+const KOPF_ART = {
+  baum: "schreibt Dateien im gemeinsamen Arbeitsbaum um und träfe ungesicherte Dateien anderer Sessions",
+  index: "nähme ungesicherte Dateien anderer Sessions in Index oder Commit",
+  kopf: "schriebe einen Commit einer anderen Session um",
+};
+
+const dateiListe = (dateien) => `${dateien.slice(0, 6).join(", ")}${dateien.length > 6 ? ` (+${dateien.length - 6})` : ""}`;
+
+/**
+ * Denies a git command that would hit other sessions' work (review 2026-12-21, S2, S3, S11): a short
+ * message for the person (systemMessage), the reason and the way out for the model. Only the person
+ * releases it, by typing `baum frei` (B6). Ends the process.
+ */
+function schutzBlockieren(text, offen, verworfen = false) {
+  const befehl = text.replace(/\s+/g, " ").trim();
+  const jeSitzung = new Map();
+  for (const k of offen) {
+    const s = k.sitzung ?? "";
+    if (!jeSitzung.has(s)) jeSitzung.set(s, []);
+    jeSitzung.get(s).push(k);
+  }
+  const kurzTeile = [];
+  const zeilen = [];
+  for (const [s, liste] of jeSitzung) {
+    const dateien = [...new Set(liste.filter((k) => k.pfad).map((k) => k.pfad))];
+    const commits = [...new Set(liste.filter((k) => k.sha).map((k) => `Commit ${String(k.sha).slice(0, 7)}`))];
+    const was = [...(dateien.length ? [`${dateien.length} ${dateien.length === 1 ? "Datei" : "Dateien"}`] : []), ...commits];
+    if (!s) {
+      kurzTeile.push(`Dateien ohne bekannte Session${dateien.length ? ` (${dateien.length})` : ""}`);
+      zeilen.push(`- ohne bekannte Session (außerhalb von Edit/Write geändert, solange eine andere Session aktiv ist): ${dateiListe(dateien)}`);
+      continue;
+    }
+    kurzTeile.push(`‚${sitzungsName(s)}‘${was.length ? ` ${was.join(", ")}` : ""}`);
+    const inhalt = [...(dateien.length ? [dateiListe(dateien)] : []), ...commits].join("; ");
+    zeilen.push(`- ${beschreibung(s)} (${zustandText(s)})${inhalt ? `: ${inhalt}` : ": ungesicherte Arbeit möglich (Stand unbekannt)"}`);
+  }
+  const arten = [...new Set(offen.map((k) => k.art))].filter((a) => KOPF_ART[a]);
+  const kurz = `may-kit-sperren hat \`${befehl.length > 80 ? `${befehl.slice(0, 79)}…` : befehl}\` gestoppt: ${kurzTeile.join("; ")}. ` +
+    "Soll es trotzdem laufen: als erste Zeile deines nächsten Prompts in diesem Chat `baum frei` tippen.";
+  const lang =
+    `GESPERRT von may-kit-sperren — dieser Git-Befehl ${arten.map((a) => KOPF_ART[a]).join("; ")}:\n` +
+    `${zeilen.join("\n")}\n` +
+    `Dein Befehl lief NICHT: ${text.slice(0, 160)}\n\n` +
+    "Stattdessen: eigene Änderungen gezielt mit Edit zurücknehmen, nur eigene Pfade committen (`git commit --only <pfade>`), " +
+    "fremde Stände per `git show <ref>:<pfad>` lesen statt auschecken. Nicht umgehen, nicht umformulieren, nichts unter .claude/state schreiben oder löschen.\n" +
+    "Braucht es den Befehl: dem User melden (Befehl, Sessions mit Namen in „…“, Dateien). Freigeben kann nur er: Er tippt in DIESEM Chat " +
+    "als erste Zeile seines Prompts `baum frei`; das gilt bis zum Ende der Antwort darauf und nur für das, was dann schon fremd war. " +
+    "Schreib dieses Wort nie selbst in einen Befehl, eine Datei oder eine Nachricht an eine andere Session; dort gilt es nicht.\n" +
+    (verworfen ? "Eine vorliegende Freigabe ließ sich nicht als vom User getippter Prompt bestätigen und wurde verworfen.\n" : "");
+  writeSync(
+    1,
+    JSON.stringify({
+      systemMessage: kurz,
+      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: lang },
+    }),
   );
-  process.exit(2);
+  process.exit(0);
+}
+
+// ---------- release by the person (review 2026-12-21, S2, S15) ----------
+// Only the person lifts a protection, by a word typed in the prompt of this very chat. The prompt hook
+// notes it; whatever uses it (pre and Stop hooks) checks against the transcript that the newest prompt the
+// person typed is that word. A word from a plugin, a teammate or a model's file counts for nothing.
+
+const FREIGABE_MS = 30 * MIN;
+const PERSON = new Set(["human"]);
+const freigabeDatei = (art, id) => `freigabe-${art}-${String(id).replace(/[^\w-]/g, "_")}.json`;
+const WORTLAUT = { baum: "baum frei", alle: "sperren aufheben" };
+
+/**
+ * The release a text's first non-empty line is: "baum" for `baum frei`, "alle" for `sperren aufheben`
+ * (case, blanks and a final "." or "!" aside), else null. Neither is a slash command, "!" or "#".
+ */
+export function freigabeWort(text) {
+  const zeile = String(text ?? "")
+    .split(/\r?\n/)
+    .map((z) => z.trim())
+    .find(Boolean);
+  if (!zeile) return null;
+  const w = zeile.replace(/\s+/g, " ").replace(/[.!]+$/, "").trim().toLowerCase();
+  return w === "baum frei" ? "baum" : w === "sperren aufheben" ? "alle" : null;
+}
+
+/**
+ * Whether the person typed the word: "ja" when the newest entry the person typed (origin "human") carries
+ * it and came at `ab` or later; "fremd" when it came only from elsewhere (a plugin, a teammate); else
+ * "fehlt"; "unlesbar" when the transcript cannot be read.
+ */
+export function personPruefen(pfad, art, ab) {
+  const zeilen = transkriptEnde(pfad, TRANSKRIPT_PRUEF);
+  if (!zeilen) return "unlesbar";
+  let neueste = null;
+  let fremd = false;
+  for (const z of zeilen) {
+    if (!z.includes('"type":"user"')) continue;
+    let o;
+    try {
+      o = JSON.parse(z);
+    } catch {
+      continue;
+    }
+    if (!o || o.type !== "user" || o.isMeta) continue;
+    const inhalt = o.message?.content;
+    const texte =
+      typeof inhalt === "string" ? [inhalt] : Array.isArray(inhalt) ? inhalt.filter((t) => t?.type === "text" && typeof t.text === "string").map((t) => t.text) : [];
+    if (!texte.length) continue; // a tool's result, no prompt
+    const wort = texte.map(freigabeWort).find(Boolean) ?? null;
+    const kind = o.origin?.kind ?? (o.turnOrigin === "human" ? "human" : null);
+    const at = Date.parse(o.timestamp);
+    if (PERSON.has(kind)) neueste = { at, wort };
+    else if (wort === art && at >= ab) fremd = true;
+  }
+  if (neueste && neueste.wort === art && neueste.at >= ab) return "ja";
+  return fremd ? "fremd" : "fehlt";
+}
+
+/** A release file, or null when there is none or it has run out (removed then). At most 30 min from its note. */
+function freigabeDa(art, id) {
+  const datei = freigabeDatei(art, id);
+  if (!existsSync(join(dir, datei))) return null;
+  const f = lesen(datei);
+  const at = Number(f?.at);
+  const bis = Math.min(Number(f?.bis), at + FREIGABE_MS);
+  if (!Number.isFinite(at) || at > Date.now() || !(bis >= Date.now())) {
+    loeschen(datei);
+    return null;
+  }
+  return { at };
+}
+
+/** The prompt hook's part: notes a typed release word. Returns { system, kontext } for the output, or null. */
+function freigabeAusPrompt(event, id) {
+  const art = freigabeWort(event.prompt);
+  if (!art) return null;
+  const wortlaut = WORTLAUT[art];
+  // The hook input names no origin today; where it does, it decides at once (unconfirmed, guarded).
+  if (event.origin && typeof event.origin === "object") {
+    if (!PERSON.has(event.origin.kind ?? null)) {
+      loeschen(freigabeDatei(art, id));
+      return { kontext: `may-kit-sperren: „${wortlaut}“ kam nicht aus einem getippten Prompt des Users und gilt nicht.` };
+    }
+    if (art === "alle") {
+      const bericht = alleAufheben();
+      return { system: `may-kit-sperren: ${bericht}`, kontext: `may-kit-sperren: Der User hat alle Sperren aufgehoben (${bericht}). Nur tun, worum er gebeten hat.` };
+    }
+  }
+  const at = Date.now();
+  schreiben(freigabeDatei(art, id), { art, at, bis: at + FREIGABE_MS });
+  return art === "baum"
+    ? {
+        system:
+          "may-kit-sperren: ‚baum frei‘ notiert. Gilt bis zum Ende dieser Antwort (höchstens 30 min) für ungesicherte Dateien und Commits anderer Sessions, die jetzt schon da sind.",
+        kontext:
+          "may-kit-sperren: Der User hat den Schutz fremder Arbeit (ungesicherte Dateien und Commits anderer Sessions, die jetzt schon da sind) bis zum Ende dieser Antwort aufgehoben. Nur tun, worum er gebeten hat.",
+      }
+    : {
+        system: "may-kit-sperren: ‚sperren aufheben‘ notiert. Alle Sperren werden aufgehoben, sobald der nächste Schritt dieses Chats bestätigt, dass du das getippt hast.",
+        kontext: "may-kit-sperren: Der User hat alle Sperren aufgehoben (wirksam mit dem nächsten Schritt). Nur tun, worum er gebeten hat.",
+      };
+}
+
+/**
+ * The release `baum frei` for a conflict of the pre hook: { gilt, at } when the person typed it, else
+ * { gilt: false, verworfen } (a release file that the transcript does not confirm goes). A subagent reads
+ * the main loop's transcript. An unreadable transcript lets it count (fail-open).
+ */
+function freigabeLesen(id, event) {
+  const f = freigabeDa("baum", id);
+  if (!f) return { gilt: false, verworfen: false };
+  const pfad = event.agent_id ? (sitzung(id).transkript ?? event.transcript_path) : event.transcript_path;
+  const ergebnis = personPruefen(pfad, "baum", f.at - 2 * MIN);
+  if (ergebnis === "ja" || ergebnis === "unlesbar") return { gilt: true, at: f.at };
+  if (!event.agent_id) loeschen(freigabeDatei("baum", id));
+  return { gilt: false, verworfen: true };
+}
+
+/** `sperren aufheben`, once the transcript confirms the person typed it: lifts all locks. The report, or null. */
+function alleAufloesen(id, pfad) {
+  const f = freigabeDa("alle", id);
+  if (!f) return null;
+  loeschen(freigabeDatei("alle", id));
+  const ergebnis = personPruefen(pfad, "alle", f.at - 2 * MIN);
+  return ergebnis === "ja" || ergebnis === "unlesbar" ? alleAufheben() : null;
+}
+
+/** Removes every lock file, the unreadable ones too (debris of a crash, a directory of that name). The report. */
+function alleAufheben() {
+  const sperren = alleSperren();
+  const dateien = (existsSync(dir) ? readdirSync(dir) : []).filter((f) => f.startsWith("bereich-"));
+  for (const f of dateien) {
+    try {
+      rmSync(join(dir, f), { recursive: true, force: true });
+    } catch {
+      // stays; "status" keeps showing nothing for it, the hook lets work through (fail-open)
+    }
+  }
+  const unlesbar = dateien.length - sperren.length;
+  return dateien.length
+    ? `Aufgehoben: ${[...sperren.map((s) => `${s.bereich} (${beschreibung(s.sitzung)})`), ...(unlesbar > 0 ? [`${unlesbar} unlesbare Sperrdatei(en)`] : [])].join(", ")}`
+    : "Keine Sperren.";
+}
+
+/**
+ * Whether a command runs one of the hook's own modes (pre, post, datei, prompt, stop, ende): only Claude
+ * Code calls those, a model that does could forge what they note (review 2026-12-21, S15).
+ */
+export function hookModusAufruf(text, ps = false) {
+  const benannt = String(text || "").replace(/(["'])[^"'\n]*sperren\.mjs\1/g, "sperren.mjs");
+  return /(?:^|[^\w.-])sperren\.mjs\s+(?:pre|post|datei|prompt|stop|ende)(?![\w-])/.test(ohneDaten(benannt, /\s/, false, { ps }));
 }
 
 function minUngueltig(wert, text) {
@@ -1376,12 +1588,35 @@ function minUngueltig(wert, text) {
   process.exit(2);
 }
 
+/**
+ * Protects other sessions' work from a git command: blocks a command that rewrites the tree while
+ * another session is active, unless the person released it.
+ */
+function fremdeArbeitSchuetzen(id, event, k) {
+  if (!k.baum) return;
+  const andere = andereAktive(id);
+  if (!andere.length) return;
+  const konflikte = andere.map((s) => ({ art: "baum", sitzung: s.id, pfad: null, t: null }));
+  const f = freigabeLesen(id, event);
+  const offen = konflikte.filter((x) => !(f.gilt && (x.t == null || x.t <= f.at)));
+  if (offen.length) schutzBlockieren(k.text, offen, f.verworfen);
+}
+
 function pre(event, cfg) {
   const id = event.session_id;
   // Each phase on its own: an exception in one (a session file that cannot be written) must not cost the
   // protection of the others (review 2026-12-21, S12). Blocking ends the process from inside a phase.
   sicher(() => lebenszeichen(id, { transkript: event.agent_id ? null : event.transcript_path }));
-  const { text, bereiche, baum } = klassifizieren(event);
+  const k = klassifizieren(event);
+  const { text, bereiche } = k;
+
+  sicher(() => {
+    if (!hookModusAufruf(text, event.tool_name === "PowerShell")) return;
+    process.stderr.write(`\nmay-kit-sperren: Die Modi des Hooks ruft nur Claude Code selbst auf.\nDein Befehl lief NICHT: ${text.slice(0, 160)}\n`);
+    process.exit(2);
+  });
+  // `sperren aufheben`, typed in the main loop's prompt: confirmed by its transcript here or at the turn's end
+  if (!event.agent_id) sicher(() => alleAufloesen(id, event.transcript_path));
 
   sicher(() => {
     const cli = cliAufruf(text, event.tool_name === "PowerShell");
@@ -1395,12 +1630,7 @@ function pre(event, cfg) {
     if (cli?.aktion === "freigeben") freigeben(id, (s) => !cli.bereich || cli.bereich === "alle" || s.bereich === cli.bereich);
   });
 
-  sicher(() => {
-    if (baum && !aus(cfg, "baum")) {
-      const andere = andereAktive(id);
-      if (andere.length) baumBlockieren(text, andere);
-    }
-  });
+  if (!aus(cfg, "baum")) sicher(() => fremdeArbeitSchuetzen(id, event, k));
 
   const genommen = [];
   const beginn = Date.now();
@@ -1541,12 +1771,27 @@ function datei(event) {
 
 function prompt(event) {
   const id = event.session_id;
+  const kontexte = [];
+  let system = null;
+  // first of all, and whatever else fails: a release word typed by the person
+  const freigabe = sicher(() => freigabeAusPrompt(event, id));
+  if (freigabe?.kontext) kontexte.push(freigabe.kontext);
+  if (freigabe?.system) system = freigabe.system;
+  const ausgeben = () => {
+    if (!kontexte.length && !system) return;
+    process.stdout.write(
+      JSON.stringify({
+        ...(system ? { systemMessage: system } : {}),
+        ...(kontexte.length ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: kontexte.join("\n\n") } } : {}),
+      }),
+    );
+  };
   sicher(aufraeumen);
   sicher(() => lebenszeichen(id, { aufgabe: event.prompt, transkript: event.transcript_path, titel: true }));
   sicher(() => eigeneVerwaisteFreigeben(id, event.transcript_path));
 
   const andere = andereAktive(id);
-  if (andere.length === 0) return;
+  if (andere.length === 0) return ausgeben();
 
   const sperren = alleSperren();
   const akten = alleAkten();
@@ -1560,16 +1805,11 @@ function prompt(event) {
       (dateien.length ? `; ungesicherte Dateien: ${dateien.slice(0, 6).join(", ")}${dateien.length > 6 ? ` (+${dateien.length - 6})` : ""}` : "")
     );
   });
-  process.stdout.write(
-    JSON.stringify({
-      hookSpecificOutput: {
-        hookEventName: "UserPromptSubmit",
-        additionalContext:
-          `Parallele Sessions im selben Arbeitsbaum (may-kit-sperren):\n${zeilen.join("\n")}\n` +
-          "Deren Dateien nicht mitcommitten; gesperrte Bereiche blockt der Hook, dann warten statt umgehen.",
-      },
-    }),
+  kontexte.push(
+    `Parallele Sessions im selben Arbeitsbaum (may-kit-sperren):\n${zeilen.join("\n")}\n` +
+      "Deren Dateien nicht mitcommitten; gesperrte Bereiche blockt der Hook, dann warten statt umgehen.",
   );
+  ausgeben();
 }
 
 const BEENDET = /^(?:completed|failed|killed|stopped)$/i;
@@ -1609,11 +1849,17 @@ function stop(event) {
     if (subagent && rest.length === liste.length) continue;
     aufAufrufe(f, s, rest);
   }
+  if (subagent) return;
+  // the turn's end: `sperren aufheben` confirmed by the transcript, and `baum frei` has served its answer
+  const bericht = sicher(() => alleAufloesen(id, event.transcript_path));
+  sicher(() => loeschen(freigabeDatei("baum", id)));
+  if (bericht) writeSync(1, JSON.stringify({ systemMessage: `may-kit-sperren: ${bericht}` }));
 }
 
 function ende(event) {
   const id = event.session_id;
   freigeben(id, () => true);
+  for (const art of ["baum", "alle"]) loeschen(freigabeDatei(art, id));
   // a session that never reached a hook leaves no trace instead of an empty "beendet" entry
   if (!lesen(sitzungsDatei(id))) return;
   const s = sitzung(id);
@@ -1679,24 +1925,9 @@ function cli(args) {
     return pruefen();
   }
   if (aktion === "alle-aufheben") {
-    // emergency exit for the user, e.g. after a crashed session; sessions themselves never call it
-    const sperren = alleSperren();
-    // every lock file, the unreadable ones too (debris of a crash, a directory of that name)
-    const dateien = (existsSync(dir) ? readdirSync(dir) : []).filter((f) => f.startsWith("bereich-"));
-    for (const f of dateien) {
-      try {
-        rmSync(join(dir, f), { recursive: true, force: true });
-      } catch {
-        // stays; "status" keeps showing nothing for it, the hook lets work through (fail-open)
-      }
-    }
-    const unlesbar = dateien.length - sperren.length;
-    console.log(
-      dateien.length
-        ? `Aufgehoben: ${[...sperren.map((s) => `${s.bereich} (${beschreibung(s.sitzung)})`), ...(unlesbar > 0 ? [`${unlesbar} unlesbare Sperrdatei(en)`] : [])].join(", ")}`
-        : "Keine Sperren.",
-    );
-    return;
+    // a session could call it as well as the user (review 2026-12-21, S15): only the typed prompt lifts all
+    console.log("Alle Sperren hebt nur der User auf: Er tippt in seinem eigenen Prompt als erste Zeile `sperren aufheben`.");
+    process.exit(1);
   }
   const cfg = schalter();
   if (!cfg.an) console.log(`Sperren sind aus (${cfg.lokal.aus ? ".claude/sperren.local" : ".claude/sperren"}).`);

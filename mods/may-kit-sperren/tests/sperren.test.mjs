@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, w
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { klassifizieren, bereinigen, functionsNamen, cliAufruf, gueltigerBereich, titelAusTranskript, autoDauer, minuten, statusAus } from "../hooks/sperren.mjs";
+import { klassifizieren, bereinigen, functionsNamen, cliAufruf, gueltigerBereich, titelAusTranskript, autoDauer, minuten, statusAus, freigabeWort, personPruefen, hookModusAufruf } from "../hooks/sperren.mjs";
 
 const bash = (command) => klassifizieren({ tool_name: "Bash", tool_input: { command } });
 
@@ -544,8 +544,9 @@ test("the end of a turn leaves the lock of a subagent that runs on; the subagent
 });
 
 // S3: a lock file that cannot be read for good (no rights, a directory of that name) counted as held
-// without limit, and "alle-aufheben" left it.
-test("a lock file nobody can read or remove stops work only while it is fresh; alle-aufheben clears it", OPT, () => {
+// without limit, and "alle-aufheben" left it. Since review 2026-12-21, S15, only the person's typed
+// `sperren aufheben` lifts all locks.
+test("a lock file nobody can read or remove stops work only while it is fresh; sperren aufheben clears it", OPT, () => {
   const d = repo();
   const zustand = join(d, ".claude", "state", "sperren");
   const datei = join(zustand, "bereich-datenbank.json");
@@ -556,7 +557,10 @@ test("a lock file nobody can read or remove stops work only while it is fresh; a
   // fail-open: the command runs, though no lock could be written
   assert.equal(hook(d, "pre", "aaaa", "npx supabase db push").status, 0);
   assert.equal(existsSync(datei), true);
-  const r = spawnSync(process.execPath, [SKRIPT, "alle-aufheben"], { encoding: "utf8", env: umgebung(d), timeout: KIND_MS });
+  const v = verlauf(d, "a.jsonl", [getippt("sperren aufheben")]);
+  promptHook(d, "aaaa", "sperren aufheben", v);
+  assert.equal(existsSync(datei), true, "not before the transcript confirms it");
+  const r = lauf(d, "stop", { session_id: "aaaa", hook_event_name: "Stop", transcript_path: v });
   assert.match(r.stdout, /1 unlesbare Sperrdatei/);
   assert.equal(existsSync(datei), false);
   assert.equal(hook(d, "pre", "aaaa", "npx supabase db push").status, 0);
@@ -1222,4 +1226,127 @@ test("cleaning up keeps the records of edited files and their sessions, and remo
   assert.equal(existsSync(join(z, "sitzung-bbbb.json")), true);
   assert.equal(existsSync(join(z, "sitzung-cccc.json")), false);
   assert.equal(existsSync(join(z, "mutex-alt")), false);
+});
+
+// ---------- review 2026-12-21, S15 and B6: only the person releases, by a word typed in this chat ----------
+
+const freigabe = (d, art, sitzung) => join(zustandVon(d), `freigabe-${art}-${sitzung}.json`);
+const preMit = (d, sitzung, command, felder = {}) => lauf(d, "pre", { session_id: sitzung, tool_use_id: `t-${Date.now()}`, tool_input: { command }, ...felder });
+const grund = (r) => JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason;
+
+test("freigabeWort: the whole first line, case and a final mark aside", () => {
+  assert.equal(freigabeWort("Baum frei."), "baum");
+  assert.equal(freigabeWort("baum frei\nGrund: der Reset"), "baum");
+  assert.equal(freigabeWort("\n  Sperren   aufheben! "), "alle");
+  assert.equal(freigabeWort("jetzt baum frei"), null);
+  assert.equal(freigabeWort("baum frei bitte"), null);
+  assert.equal(freigabeWort(""), null);
+});
+
+test("personPruefen: the newest prompt the person typed decides", () => {
+  const d = repo();
+  const ab = Date.now() - MIN;
+  const ide = { ...getippt("x"), message: { role: "user", content: [{ type: "text", text: "<ide_opened_file>a.ts</ide_opened_file>" }, { type: "text", text: "baum frei" }] } };
+  for (const [name, eintraege, erwartet] of [
+    ["getippt", [getippt("baum frei")], "ja"],
+    ["mit IDE-Teil", [ide], "ja"],
+    ["danach ein Ergebnis", [getippt("baum frei"), abgelehnt("t1")], "ja"],
+    ["vom Panel", [vomPanel("baum frei")], "fremd"],
+    ["getippt, dann vom Panel", [getippt("x"), vomPanel("baum frei")], "fremd"],
+    ["danach ein anderer Prompt", [getippt("baum frei"), getippt("mach weiter")], "fehlt"],
+    ["anderes Wort", [getippt("sperren aufheben")], "fehlt"],
+    ["nichts", [getippt("x")], "fehlt"],
+  ]) {
+    assert.equal(personPruefen(verlauf(d, `${name}.jsonl`, eintraege), "baum", ab), erwartet, name);
+  }
+  assert.equal(personPruefen(verlauf(d, "alt.jsonl", [getippt("baum frei")]), "baum", Date.now() + MIN), "fehlt", "older than the note");
+  assert.equal(personPruefen(join(d, "gibt-es-nicht.jsonl"), "baum", ab), "unlesbar");
+});
+
+test("alle-aufheben at the CLI is refused; the locks stay", OPT, () => {
+  const d = repo();
+  assert.equal(hook(d, "pre", "bbbb", "npm run db:test").status, 0);
+  const r = spawnSync(process.execPath, [SKRIPT, "alle-aufheben"], { encoding: "utf8", env: umgebung(d), timeout: KIND_MS });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /sperren aufheben/);
+  assert.equal(sperre(d, "dbtest").sitzung, "bbbb");
+});
+
+test("sperren aufheben from the panel lifts nothing, and its note goes", OPT, () => {
+  const d = repo();
+  assert.equal(hook(d, "pre", "bbbb", "npm run db:test").status, 0);
+  const v = verlauf(d, "a.jsonl", [vomPanel("sperren aufheben")]);
+  promptHook(d, "aaaa", "sperren aufheben", v);
+  assert.equal(existsSync(freigabe(d, "alle", "aaaa")), true);
+  lauf(d, "stop", { session_id: "aaaa", hook_event_name: "Stop", transcript_path: v });
+  assert.equal(sperre(d, "dbtest").sitzung, "bbbb");
+  assert.equal(existsSync(freigabe(d, "alle", "aaaa")), false);
+  // a prompt whose origin is known and no person's is refused at once
+  const r = spawnSync(process.execPath, [SKRIPT, "prompt"], {
+    input: JSON.stringify({ session_id: "aaaa", prompt: "sperren aufheben", origin: { kind: "plugin" } }),
+    encoding: "utf8",
+    env: umgebung(d),
+    timeout: KIND_MS,
+  });
+  assert.match(r.stdout, /kam nicht aus einem getippten Prompt/);
+  assert.equal(existsSync(freigabe(d, "alle", "aaaa")), false);
+  assert.equal(sperre(d, "dbtest").sitzung, "bbbb");
+});
+
+test("the hook's own modes are not run from a tool call", OPT, () => {
+  assert.equal(hookModusAufruf('node "C:/Program Files/k/sperren.mjs" prompt'), true);
+  assert.equal(hookModusAufruf("echo {} | node x/sperren.mjs ende"), true);
+  assert.equal(hookModusAufruf('bash -c "node x/sperren.mjs stop"'), true);
+  assert.equal(hookModusAufruf('git commit -m "doc: sperren.mjs prompt"'), false);
+  assert.equal(hookModusAufruf("node x/sperren.mjs status"), false);
+  assert.equal(hookModusAufruf("node x/sperren.mjs nehmen dbtest"), false);
+  const d = repo();
+  const r = hook(d, "pre", "aaaa", "echo {} | node x/sperren.mjs ende");
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /nur Claude Code selbst/);
+});
+
+test("a typed baum frei lets the command through until the turn's end", MIT_GIT, () => {
+  const d = gitRepo();
+  bearbeitet(d, "bbbb", "a.ts");
+  assert.ok(gestoppt(preMit(d, "aaaa", "git reset --hard")));
+  const v = verlauf(d, "a.jsonl", [getippt("baum frei")]);
+  const p = promptHook(d, "aaaa", "baum frei", v);
+  assert.match(JSON.parse(p.stdout).systemMessage, /baum frei/);
+  assert.ok(!gestoppt(preMit(d, "aaaa", "git reset --hard", { transcript_path: v })));
+  // a subagent of the session reads the main loop's transcript
+  const falsch = verlauf(d, "subagent.jsonl", [getippt("x")]);
+  assert.ok(!gestoppt(preMit(d, "aaaa", "git reset --hard", { transcript_path: falsch, agent_id: "ag1" })));
+  lauf(d, "stop", { session_id: "aaaa", hook_event_name: "Stop", transcript_path: v });
+  assert.equal(existsSync(freigabe(d, "baum", "aaaa")), false);
+  const r = preMit(d, "aaaa", "git reset --hard", { transcript_path: v });
+  assert.ok(gestoppt(r));
+  assert.match(JSON.parse(r.stdout).systemMessage, /baum frei/);
+});
+
+test("baum frei counts only while it is the newest prompt the person typed", MIT_GIT, () => {
+  const d = gitRepo();
+  bearbeitet(d, "bbbb", "a.ts");
+  promptHook(d, "aaaa", "baum frei", verlauf(d, "a.jsonl", [getippt("baum frei")]));
+  const v = verlauf(d, "a.jsonl", [getippt("baum frei"), getippt("mach weiter")]);
+  const r = preMit(d, "aaaa", "git reset --hard", { transcript_path: v });
+  assert.ok(gestoppt(r));
+  assert.match(grund(r), /nicht als vom User getippter Prompt/);
+  assert.equal(existsSync(freigabe(d, "baum", "aaaa")), false);
+});
+
+test("baum frei from the panel or a forged note releases nothing", MIT_GIT, () => {
+  const d = gitRepo();
+  bearbeitet(d, "bbbb", "a.ts");
+  const v = verlauf(d, "a.jsonl", [vomPanel("baum frei")]);
+  promptHook(d, "aaaa", "baum frei", v);
+  let r = preMit(d, "aaaa", "git reset --hard", { transcript_path: v });
+  assert.ok(gestoppt(r));
+  assert.match(grund(r), /nicht als vom User getippter Prompt/);
+  assert.equal(existsSync(freigabe(d, "baum", "aaaa")), false);
+  // written by a model itself
+  writeFileSync(freigabe(d, "baum", "aaaa"), JSON.stringify({ art: "baum", at: Date.now(), bis: Date.now() + 30 * MIN }));
+  r = preMit(d, "aaaa", "git reset --hard", { transcript_path: verlauf(d, "b.jsonl", [getippt("x")]) });
+  assert.ok(gestoppt(r));
+  assert.match(grund(r), /verworfen/);
 });
