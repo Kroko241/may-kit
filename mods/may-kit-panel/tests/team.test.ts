@@ -129,7 +129,7 @@ test('auftraegeAus: leerer und zu langer Text werden verworfen', () => {
 })
 
 test('auftraegeAus: Kopfzeile mit Zusatz oder unbekanntem Modell ist keine', () => {
-  expect(auftraegeAus('WORKER ORDER → 1 · Haiku high\n```\nA\n```')).toEqual([])
+  expect(auftraegeAus('WORKER ORDER → 1 · Gpt high\n```\nA\n```')).toEqual([])
   expect(auftraegeAus('Siehe WORKER ORDER → 1 · Sonnet high\n```\nA\n```')).toEqual([])
 })
 
@@ -148,14 +148,14 @@ test('auftraegeLesen: zählt Köpfe, aus denen kein Auftrag wurde, nicht aber Be
   for (const schlecht of [
     'WORKER ORDER → 1 · Sonnet high · answer · answer\n```\nA\n```',
     'WORKER ORDER → 1 · Sonnet high · urgent\n```\nA\n```',
-    'WORKER ORDER → 1 · Haiku high\n```\nA\n```',
+    'WORKER ORDER → 1 · Gpt high\n```\nA\n```',
     'WORKER ORDER → 1 · Sonnet high\nSag Hallo.',
     'WORKER ORDER → 1 · Sonnet high\n```\n\n```',
   ])
     expect(auftraegeLesen(`${schlecht}\n${gut}`).verworfen).toBe(1)
   // a fence never closed takes the rest of the answer with it: counted once
   expect(auftraegeLesen('WORKER ORDER → 1 · Sonnet high\n```\nnie geschlossen')).toEqual({ auftraege: [], verworfen: 1 })
-  expect(auftraegeLesen(['````', 'WORKER ORDER → 1 · Haiku high', '````', 'WORKER ORDER blocks go to workers.'].join('\n')).verworfen).toBe(0)
+  expect(auftraegeLesen(['````', 'WORKER ORDER → 1 · Gpt high', '````', 'WORKER ORDER blocks go to workers.'].join('\n')).verworfen).toBe(0)
 })
 
 // ── Antwort auf eine offene Frage ───────────────────────────────────────────────────────────────
@@ -326,7 +326,8 @@ test('annehmen: derselbe Auftrag lief schon', () => {
 })
 
 test('annehmen: ungültige Felder', () => {
-  expect(annehmen(befehl({ modell: 'haiku' as never }), ich, alle, JETZT)).toBe('ungueltig')
+  expect(annehmen(befehl({ modell: 'gpt' as never }), ich, alle, JETZT)).toBe('ungueltig')
+  expect(annehmen(befehl({ modell: 'haiku' }), ich, alle, JETZT)).toBe(true)
   expect(annehmen(befehl({ effort: 'max' as never }), ich, alle, JETZT)).toBe('ungueltig')
   expect(annehmen(befehl({ text: '  ' }), ich, alle, JETZT)).toBe('ungueltig')
   expect(annehmen(befehl({ text: 'x'.repeat(8001) }), ich, alle, JETZT)).toBe('ungueltig')
