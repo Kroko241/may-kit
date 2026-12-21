@@ -4,15 +4,20 @@
 //     value is never overwritten, and English or an unknown locale sets nothing. Claude Code then
 //     answers in that language, and the may-kit panel follows it.
 //   - env.CLAUDE_CODE_PLUGIN_DIRS gains <plugin dir> (each mod folder, separated by ";" on
-//     Windows, ":" elsewhere), so every new session loads the repo's mods.
+//     Windows, ":" elsewhere), so every new session loads the repo's mods. Only folders with
+//     .claude-plugin/plugin.json count as mods; an entry of a mod renamed or removed in the repo, or
+//     of a mod of the same name from another clone's mods folder, is replaced or dropped.
 //   - hooks.Stop loses the entry for hooks/model-line.mjs an earlier install added (removed 2026-11-08).
-//   - modelSettings.<model>.autoCompactWindow above 600000 is capped at 600000: a session that grows
+//   - modelSettings.<model>.autoCompactWindow above 300000 is capped at 300000: a session that grows
 //     past that pays for the whole context on every call.
 // Called by install.ps1:
 //   node set-user-settings.cjs <settings.json> <backup stamp> <style> <plugin dir> [<plugin dir> …]
 // The system language comes from MAY_KIT_LOCALE (install.ps1 passes the Windows display language),
 // else LC_ALL, LC_MESSAGES, LANG, else the JavaScript runtime's locale.
-// A backup <settings.json>.bak-<stamp> is written only when the file actually changes.
+// A backup <settings.json>.bak-<stamp> is written only when the file actually changes; the file is
+// written atomically (temp file, then rename), and of the backups in the kit's stamp format the
+// newest 5 are kept (others, e.g. settings.json.bak-deck, stay).
+// A file that is no valid JSON object ends with exit 1 and changes nothing; a BOM or an empty file is fine.
 const fs = require("fs");
 const path = require("path");
 
@@ -23,7 +28,15 @@ if (!file || !stamp || !style) {
 }
 const exists = fs.existsSync(file);
 const before = exists ? fs.readFileSync(file, "utf8") : "";
-const cfg = exists ? JSON.parse(before) : {};
+const roh = before.replace(/^\uFEFF/, "");
+let cfg;
+try {
+  cfg = roh.trim() ? JSON.parse(roh) : {};
+  if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) throw new Error("not an object");
+} catch (e) {
+  console.error(`settings.json is no valid JSON object (${e.message}) - nothing was changed. Fix or move ${file}, then run the installer again.`);
+  process.exit(1);
+}
 
 /** The English name of the system language ("czech"), or null for English, C/POSIX or an unknown code. */
 function systemLanguage() {
@@ -56,18 +69,29 @@ const sep = process.platform === "win32" ? ";" : ":";
 const norm = (p) => path.resolve(p).toLowerCase();
 cfg.env = cfg.env || {};
 let current = (cfg.env.CLAUDE_CODE_PLUGIN_DIRS || "").split(sep).filter(Boolean);
+const mods = []; // only folders with .claude-plugin/plugin.json are mods (a leftover folder is not)
+for (const d of dirs) {
+  const abs = path.resolve(d);
+  if (fs.existsSync(path.join(abs, ".claude-plugin", "plugin.json"))) mods.push(abs);
+  else report.push(`skipped   mod ${path.basename(abs)} (no .claude-plugin/plugin.json - a leftover folder, can be deleted)`);
+}
 // A mod renamed or removed in the repo leaves a stale entry, and so does the repo itself when
-// renamed (2026-11-03: claude-user-config -> may-kit): drop missing entries in the repo's mods
-// folder or in any other folder named "mods". Existing entries elsewhere stay untouched.
+// renamed (2026-11-03: claude-user-config -> may-kit): drop entries in the repo's mods folder that are
+// no longer a mod, entries in any other folder named "mods" that no longer exist, and (a second clone)
+// an entry of a mod of the same name from another folder named "mods", which this install replaces.
+// Existing entries elsewhere stay untouched.
 const modParents = new Set(dirs.map((d) => norm(path.dirname(path.resolve(d)))));
+const namen = new Set(mods.map((m) => path.basename(m).toLowerCase()));
 current = current.filter((c) => {
   const parent = path.dirname(c);
-  const stale = (modParents.has(norm(parent)) || path.basename(parent).toLowerCase() === "mods") && !fs.existsSync(c);
-  if (stale) report.push(`removed   mod ${path.basename(c)} (no longer exists)`);
-  return !stale;
+  const inRepo = modParents.has(norm(parent));
+  const imMods = path.basename(parent).toLowerCase() === "mods";
+  if (inRepo && !mods.some((m) => norm(m) === norm(c))) { report.push(`removed   mod ${path.basename(c)} (no longer a mod of this repo)`); return false; }
+  if (!inRepo && imMods && namen.has(path.basename(c).toLowerCase())) { report.push(`replaced  mod ${path.basename(c)} (was ${parent})`); return false; }
+  if (imMods && !fs.existsSync(c)) { report.push(`removed   mod ${path.basename(c)} (no longer exists)`); return false; }
+  return true;
 });
-for (const dir of dirs) {
-  const abs = path.resolve(dir);
+for (const abs of mods) {
   if (current.some((c) => norm(c) === norm(abs))) report.push(`ok        mod ${path.basename(abs)}`);
   else { current.push(abs); report.push(`added     mod ${path.basename(abs)}`); }
 }
@@ -95,9 +119,10 @@ if (Array.isArray(stop) && stop.some(ownsOne)) {
 
 // autoCompactWindow: a 1M window lets the context grow until every call re-reads several hundred
 // thousand tokens (measured over 14 days in 2026-12: 22 % of the cost fell above 400k). Only a larger
-// value is lowered; a smaller one stays. Raised from 400000 to 600000 on 2026-12-15: at 400k the
-// built-in auto-compaction fired mid-step before the panel reached its next clean cut (seen near 450k).
-const CAP = 600000;
+// value is lowered; a smaller one stays. Raised from 400000 to 600000 on 2026-12-15 (at 400k the
+// built-in auto-compaction fired mid-step before the panel reached its next clean cut), lowered to
+// 300000 on 2026-12-21 (review R5: sessions that grew to 600k paid for it on every call).
+const CAP = 300000;
 for (const [m, v] of Object.entries(cfg.modelSettings || {})) {
   if (v && typeof v.autoCompactWindow === "number" && v.autoCompactWindow > CAP) {
     v.autoCompactWindow = CAP;
@@ -105,9 +130,30 @@ for (const [m, v] of Object.entries(cfg.modelSettings || {})) {
   }
 }
 
-// Compare content, not formatting: an unchanged file is never rewritten.
-if (JSON.stringify(JSON.parse(before || "{}")) !== JSON.stringify(cfg)) {
+// Compare content, not formatting: an unchanged file is never rewritten (a BOM stays then).
+if (JSON.stringify(JSON.parse(roh.trim() ? roh : "{}")) !== JSON.stringify(cfg)) {
   if (exists) fs.copyFileSync(file, `${file}.bak-${stamp}`);
-  fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + "\n");
+  const tmp = `${file}.tmp-${process.pid}`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n");
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* never written */ }
+    throw e;
+  }
 }
+
+// Keep the newest 5 backups in the kit's stamp format (yyyy-MM-dd-HHmmss or 14 digits); backups
+// with any other suffix are not ours and stay.
+try {
+  const dir = path.dirname(path.resolve(file));
+  const prefix = `${path.basename(file)}.bak-`;
+  const eigene = fs.readdirSync(dir)
+    .filter((n) => n.startsWith(prefix) && /^(\d{4}-\d{2}-\d{2}-\d{6}|\d{14})$/.test(n.slice(prefix.length)))
+    .map((n) => ({ n, t: fs.statSync(path.join(dir, n)).mtimeMs }))
+    .sort((x, y) => y.t - x.t);
+  const alt = eigene.slice(5);
+  for (const b of alt) fs.unlinkSync(path.join(dir, b.n));
+  if (alt.length) report.push(`pruned    ${alt.length} old backups of ${path.basename(file)}`);
+} catch { /* a backup that cannot be removed stays until the next run */ }
 console.log(report.join("\n"));
