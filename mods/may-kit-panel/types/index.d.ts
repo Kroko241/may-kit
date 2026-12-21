@@ -37,7 +37,7 @@ export type Modellwahl = {
 export type TeamRolle = { rolle: 'controller' | 'arbeiter'; name: string | null; teamName: string | null }
 
 /** The controller's picture of its team, for the chip: living workers, orders still lying in the store, two controllers claiming it. */
-export type TeamStand = { mitglieder: number; offen: number; konflikt: 'mehrere' | null; /** Orders held for the "Send orders" button (auto mode off, or its bound reached). */ gehalten?: number }
+export type TeamStand = { mitglieder: number; offen: number; konflikt: 'mehrere' | null; /** Orders held for the "Send orders" button (auto mode off, or its bound reached). */ gehalten?: number; /** Orders the panel could not hand over yet (worker busy, none free) and tries again for up to 30 min. */ wartend?: number }
 
 /** The model and effort the session ran on before the first switch: what the "↺" button restores. */
 export type Vorher = { modell: string; effort: string | null }
@@ -127,9 +127,10 @@ export type Befehl = {
   text: string
   at: number
   /**
-   * The order is an answer or decision of the person (`· answer`): the worker's `frageSeit` when a question was
-   * open there and the person wrote after it, else -1. Set by the controller's panel alone; it decides nothing
-   * since the decision without a question (plan docs/plans/2026-12-16-team-ohne-bestaetigung.md).
+   * The order is an answer or decision of the person (`· answer`): since K12 always -1, only its being there counts
+   * (older panels wrote the worker's `frageSeit` here; the worker reads any number as "unchecked"). Set by the
+   * controller's panel alone; it decides nothing since the decision without a question (plan
+   * docs/plans/2026-12-16-team-ohne-bestaetigung.md).
    */
   antwort?: number
   /**
@@ -137,7 +138,7 @@ export type Befehl = {
    * most 6 h before it, as the controller's panel recorded them (newest last, at most 3, each cut to 1200
    * characters), each with the end of what the controller wrote just before it (`vorher`, at most 400 characters,
    * taken by the panel at the turn's end; review 6d9e68d, H1). Only these words lift a gate at the worker, as far
-   * as they cover the order (CLAUDE.md §3c; review a88b6e6, H1); without them the answer counts as unchecked.
+   * as they cover the order (regeln/team.md; review a88b6e6, H1); without them the answer counts as unchecked.
    */
   wortlaut?: { at: number; text: string; vorher?: string }[]
 }

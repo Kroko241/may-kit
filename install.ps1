@@ -9,16 +9,28 @@
 # never deleted. Re-running is safe: entries that already point here are left alone.
 # Symlinks need Windows Developer Mode (or an elevated shell); folders fall back to a junction.
 # The "language" setting is derived from the Windows display language, only if it is not set yet.
+# With CLAUDE_CONFIG_DIR set, everything that would go to ~/.claude goes there.
 #
-# Shared Chrome for browser tests (opt-in, CLAUDE.md section 7):
+# Shared Chrome for browser tests (opt-in; rules for sessions: the MCP server's instructions, tools/chrome-geteilt-kern.mjs):
 #   install.ps1 -Chrome         set it up (needs Google Chrome, Node and claude); later runs keep it up to date
 #   install.ps1 -RemoveChrome   remove the MCP server and the link again; the Chrome profile stays
+# Whatever accounts are logged in in that Chrome, every model in every session on the machine can use: log in there
+# only with accounts that may be used that way (test accounts).
 
 param([switch]$Chrome, [switch]$RemoveChrome)
 
 $ErrorActionPreference = 'Stop'
+
+# Runs native commands without their stderr stopping the script; stdout and stderr come back as strings,
+# the exit code is in $LASTEXITCODE. Keeps npm/claude warnings off the process stderr the panel toasts.
+# Always collect the output first (`$o = @(Invoke-KitNative { ... })`), never pipe it straight into Select-Object -First.
+function Invoke-KitNative([scriptblock]$Befehl) {
+    $ErrorActionPreference = 'Continue'
+    & $Befehl 2>&1 | ForEach-Object { "$_" }
+}
+
 $repo   = $PSScriptRoot
-$target = Join-Path $env:USERPROFILE '.claude'
+$target = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $env:USERPROFILE '.claude' }
 $stamp  = Get-Date -Format 'yyyy-MM-dd-HHmmss'
 if ($Chrome -and $RemoveChrome) { throw 'Use either -Chrome or -RemoveChrome.' }
 
@@ -30,6 +42,21 @@ $links = @(
 
 if (-not (Test-Path $target)) { New-Item -ItemType Directory -Path $target | Out-Null }
 
+# Whether $Dest is a link that already points to $Src.
+function Test-KitLinkOk([string]$Src, [string]$Dest) {
+    $existing = Get-Item $Dest -Force -ErrorAction SilentlyContinue
+    return [bool]($existing -and $existing.LinkType -and ($existing.Target | Select-Object -First 1) -eq $Src)
+}
+
+# Whether a file symlink can be made here (Developer Mode or an elevated shell). The probe link is removed again.
+function Test-KitSymlink {
+    $probe = Join-Path $target ".may-kit-link-probe-$stamp"
+    try { $null = @(Invoke-KitNative { cmd /c "mklink `"$probe`" `"$PSCommandPath`"" }) } catch { }
+    $ok = Test-Path $probe
+    if ($ok) { [System.IO.File]::Delete($probe) }
+    return $ok
+}
+
 # Links $Dest to $Src. Whatever is there is kept as <name>.bak-<stamp> and put back if linking fails.
 function Set-KitLink([string]$Src, [string]$Dest, [string]$Kind, [string]$Name) {
     if (-not (Test-Path $Src)) { throw "Missing in the repo: $Src" }
@@ -37,7 +64,7 @@ function Set-KitLink([string]$Src, [string]$Dest, [string]$Kind, [string]$Name) 
     $existing = Get-Item $Dest -Force -ErrorAction SilentlyContinue
     $backup = $null
     if ($existing) {
-        if ($existing.LinkType -and ($existing.Target | Select-Object -First 1) -eq $Src) {
+        if (Test-KitLinkOk $Src $Dest) {
             Write-Host "ok        $Name (already points here)"
             return
         }
@@ -46,12 +73,15 @@ function Set-KitLink([string]$Src, [string]$Dest, [string]$Kind, [string]$Name) 
         Write-Host "backed up $Name -> $(Split-Path $backup -Leaf)"
     }
 
-    # mklink honours Developer Mode; New-Item -ItemType SymbolicLink in PowerShell 5.1 does not.
+    # mklink honours Developer Mode; New-Item -ItemType SymbolicLink in PowerShell 5.1 does not. Whatever it
+    # does, the backup comes back below if the link is not there afterwards.
     $flag = if ($Kind -eq 'Directory') { '/D' } else { '' }
-    cmd /c "mklink $flag `"$Dest`" `"$Src`"" | Out-Null
-    if (-not (Test-Path $Dest) -and $Kind -eq 'Directory') {
-        cmd /c "mklink /J `"$Dest`" `"$Src`"" | Out-Null
-    }
+    try {
+        $null = @(Invoke-KitNative { cmd /c "mklink $flag `"$Dest`" `"$Src`"" })
+        if (-not (Test-Path $Dest) -and $Kind -eq 'Directory') {
+            $null = @(Invoke-KitNative { cmd /c "mklink /J `"$Dest`" `"$Src`"" })
+        }
+    } catch { }
 
     if (Test-Path $Dest) {
         Write-Host "linked    $Name"
@@ -59,6 +89,16 @@ function Set-KitLink([string]$Src, [string]$Dest, [string]$Kind, [string]$Name) 
         # Never leave ~/.claude without the file: put the backup back before failing.
         if ($backup) { Move-Item $backup $Dest; Write-Host "restored  $Name (backup put back)" }
         throw "Cannot link $Name - turn on Windows Developer Mode or run as administrator."
+    }
+}
+
+# Without the right to make file links the first link would fail halfway; say so before anything is changed.
+foreach ($l in $links) {
+    if ($l.Kind -eq 'File' -and -not (Test-KitLinkOk (Join-Path $repo $l.Source) (Join-Path $target $l.Source))) {
+        if (-not (Test-KitSymlink)) {
+            throw 'Cannot create symlinks - turn on Windows Developer Mode (Settings > System > For developers) or run as administrator. Nothing was changed.'
+        }
+        break
     }
 }
 
@@ -79,8 +119,18 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
     # The display language (not the regional format) decides the answer language, e.g. "de-DE".
     $env:MAY_KIT_LOCALE = (Get-UICulture).Name
     # The JS lives in its own file: PowerShell 5.1 strips quotes from inline `node -e` arguments.
-    node (Join-Path $repo 'set-user-settings.cjs') $settings $stamp $outputStyle @mods
-    if ($LASTEXITCODE -ne 0) { throw "Could not read settings.json - the backup lies next to it." }
+    $o = @(Invoke-KitNative { node (Join-Path $repo 'set-user-settings.cjs') $settings $stamp $outputStyle @mods })
+    $o | ForEach-Object { Write-Host $_ }
+    if ($LASTEXITCODE -ne 0) { throw "settings.json not updated: $($o | Select-Object -Last 1)" }
+}
+
+# New sessions load this clone's rules and mods, and the panel updates only a clone on main: say so on any other branch.
+if (Get-Command git -ErrorAction SilentlyContinue) {
+    $o = @(Invoke-KitNative { git -C $repo rev-parse --abbrev-ref HEAD })
+    $branch = "$($o | Select-Object -Last 1)".Trim()
+    if ($LASTEXITCODE -eq 0 -and $branch -and $branch -ne 'main') {
+        Write-Host "note      this clone is on ${branch}: new sessions load its rules and mods; the panel pulls nothing here and runs no installer"
+    }
 }
 
 # Shared Chrome for browser tests (opt-in): one Chrome with a debug port for all sessions, run by
@@ -94,13 +144,15 @@ $mcpDir     = Join-Path $toolsDir 'chrome-devtools-mcp'
 $addByHand  = "claude mcp add -e CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS=1 --scope user chrome-devtools -- node `"$chromeLink`""
 $hasNode    = [bool](Get-Command node -ErrorAction SilentlyContinue)
 $hasClaude  = [bool](Get-Command claude -ErrorAction SilentlyContinue)
+$chromeFehler = $null
 
 # missing | ours (runs the link) | stale (runs another file of that name) | other | unknown (node is missing or
 # the config file cannot be read)
 $entry = 'unknown'
 if ($hasNode) {
-    $entry = node (Join-Path $repo 'tools\chrome-eintrag.cjs') $chromeLink
-    if ($LASTEXITCODE -ne 0) { $entry = 'unknown' }
+    $o = @(Invoke-KitNative { node (Join-Path $repo 'tools\chrome-eintrag.cjs') $chromeLink })
+    $word = "$($o | Select-Object -Last 1)".Trim()
+    if ($LASTEXITCODE -eq 0 -and $word -in @('missing', 'ours', 'stale', 'other')) { $entry = $word }
 }
 
 if ($RemoveChrome) {
@@ -109,7 +161,7 @@ if ($RemoveChrome) {
     if ($entry -eq 'unknown') { throw 'Cannot tell whether the MCP server chrome-devtools is ours (node missing or ~/.claude.json unreadable) - nothing was changed.' }
     if ($entry -eq 'ours') {
         if (-not $hasClaude) { throw 'claude is missing - nothing was changed. By hand: claude mcp remove chrome-devtools -s user, then run this again.' }
-        claude mcp remove chrome-devtools --scope user | Out-Null
+        $null = @(Invoke-KitNative { claude mcp remove chrome-devtools --scope user })
         if ($LASTEXITCODE -ne 0) { throw 'Could not remove the MCP server chrome-devtools.' }
         Write-Host 'removed   MCP server chrome-devtools'
     } elseif ($entry -ne 'missing') {
@@ -134,7 +186,7 @@ if ($RemoveChrome) {
         $ready = $false
     } elseif ($entry -eq 'missing') {
         # Only a new setup needs Chrome at a known place; an existing entry may name its own.
-        node $chromeSrc --chrome-pfad | Out-Null
+        $null = @(Invoke-KitNative { node $chromeSrc --chrome-pfad })
         if ($LASTEXITCODE -ne 0) {
             if ($Chrome) { throw 'Google Chrome not found - install it or set CHROME_GETEILT_EXE.' }
             Write-Host 'skipped   chrome: Google Chrome not found'
@@ -153,12 +205,25 @@ if ($RemoveChrome) {
         if ($have -eq $chromeMcpVersion -and (Test-Path (Join-Path $pkgDir 'build\src\bin\chrome-devtools-mcp.js'))) {
             Write-Host "ok        chrome-devtools-mcp $chromeMcpVersion"
         } else {
-            # A leftover of a cut-off install counts as installed for npm (same version in its tree): clear it first.
-            if (Test-Path $pkgDir) { Remove-Item $pkgDir -Recurse -Force }
+            # Install into a fresh folder and swap only after it worked: a failed npm leaves the installed package alone.
             # npm.cmd, not npm: PowerShell would pick npm.ps1, which changes how arguments arrive.
-            npm.cmd install --prefix $mcpDir "chrome-devtools-mcp@$chromeMcpVersion" --save-exact --no-audit --no-fund | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "npm could not install chrome-devtools-mcp@$chromeMcpVersion." }
+            $mcpNeu = "$mcpDir.neu-$stamp"; $mcpAlt = "$mcpDir.alt-$stamp"
+            $out = @(Invoke-KitNative { npm.cmd install --prefix $mcpNeu "chrome-devtools-mcp@$chromeMcpVersion" --save-exact --no-audit --no-fund })
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $mcpNeu 'node_modules\chrome-devtools-mcp\build\src\bin\chrome-devtools-mcp.js'))) {
+                Remove-Item $mcpNeu -Recurse -Force -ErrorAction SilentlyContinue
+                throw "npm could not install chrome-devtools-mcp@$chromeMcpVersion ($(($out | Select-Object -Last 1))) - the installed version stays."
+            }
+            if (Test-Path $mcpDir) { Move-Item -LiteralPath $mcpDir -Destination $mcpAlt }
+            try { Move-Item -LiteralPath $mcpNeu -Destination $mcpDir }
+            catch { if (Test-Path $mcpAlt) { Move-Item -LiteralPath $mcpAlt -Destination $mcpDir }; throw }
+            if (Test-Path $mcpAlt) { try { Remove-Item $mcpAlt -Recurse -Force -ErrorAction Stop } catch { Write-Host "note      $mcpAlt stays until the next run" } }
             Write-Host "installed chrome-devtools-mcp $chromeMcpVersion"
+        }
+
+        # Leftovers of earlier package swaps (a cut-off run, a folder a virus scanner held): clear them away. Only
+        # here, with the package in place: after a swap that was cut off, a .alt- folder may hold the only copy.
+        foreach ($rest in @(Get-ChildItem $toolsDir -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^chrome-devtools-mcp\.(neu|alt)-\d{4}-\d{2}-\d{2}-\d{6}$' })) {
+            try { Remove-Item $rest.FullName -Recurse -Force -ErrorAction Stop } catch { }
         }
 
         if ($entry -eq 'ours') {
@@ -169,7 +234,7 @@ if ($RemoveChrome) {
         } elseif ($entry -eq 'missing' -and $Chrome -and $hasClaude) {
             # Only on request: a plain run never brings back an entry the user took out on purpose.
             # The quoted '--' keeps every PowerShell version from reading it as its own end-of-parameters marker.
-            claude mcp add -e CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS=1 --scope user chrome-devtools '--' node $chromeLink | Out-Null
+            $null = @(Invoke-KitNative { claude mcp add -e CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS=1 --scope user chrome-devtools '--' node $chromeLink })
             if ($LASTEXITCODE -ne 0) { throw 'Could not add the MCP server chrome-devtools.' }
             Write-Host 'added     MCP server chrome-devtools'
         } else {
@@ -177,9 +242,12 @@ if ($RemoveChrome) {
         }
     }
   } catch {
-    # An unattended run (the panel) must not fail the whole installer over the optional Chrome; a requested one does.
+    # An unattended run (the panel) must not fail the whole installer over the optional Chrome, but it must not
+    # report success either (the panel would never try again): the settings are done, then the run ends with exit 3.
+    # A requested one fails at once.
     if ($Chrome) { throw }
-    Write-Host "warning   chrome: $($_.Exception.Message) - run install.ps1 -Chrome to see it and repair"
+    $chromeFehler = "$($_.Exception.Message) - run install.ps1 -Chrome to see it and repair"
+    Write-Host "warning   chrome: $chromeFehler"
   }
 } else {
     Write-Host 'skipped   chrome: run "install.ps1 -Chrome" to set up the shared Chrome for browser tests'
@@ -187,3 +255,4 @@ if ($RemoveChrome) {
 
 Write-Host ''
 Write-Host 'Done. Takes effect with the next Claude Code session.'
+if ($chromeFehler) { [Console]::Error.WriteLine("chrome not updated: $chromeFehler"); exit 3 }
