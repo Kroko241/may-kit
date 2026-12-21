@@ -178,6 +178,8 @@ test('auftraegeLesen: Auftrag mit eigenem Codeblock, Zaun aus Tilden, eingerück
   // tiefer als drei Leerzeichen eingerückt ist die Kopfzeile ein Beispiel: kein Auftrag, kein verworfener Kopf
   expect(auftraegeLesen(bl('    WORKER ORDER → 1 · Sonnet high', F, 'A', F))).toEqual({ auftraege: [], verworfen: 0 })
   expect(auftraegeAus(bl('   WORKER ORDER → 1 · Sonnet high', F, 'A', F))).toHaveLength(1)
+  // eine Zeile mit Backticks im Info-Text ist Inline-Code: sie öffnet keinen Zaun, der den nächsten Auftrag verschluckt
+  expect(auftraegeAus(bl(F + 'x' + F + ' steht am Zeilenanfang.', 'WORKER ORDER → 1 · Sonnet high', F, 'A', F))).toHaveLength(1)
   // endet die Antwort in einem offenen Zaun, zählen die Köpfe darin als verworfen; ein geschlossener Zaun nicht
   expect(auftraegeLesen(bl(F + 'md', 'WORKER ORDER → 1 · Sonnet high', 'WORKER ORDER → 2 · Opus high'))).toEqual({ auftraege: [], verworfen: 2 })
   expect(auftraegeLesen(bl(F + 'md', 'WORKER ORDER → 1 · Sonnet high', F)).verworfen).toBe(0)

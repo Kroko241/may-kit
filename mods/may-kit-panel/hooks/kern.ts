@@ -529,7 +529,8 @@ const ESK = /^(?:OPUS ESCALATION RECOMMENDED|OPUS-ESKALATION EMPFOHLEN)$/
 const REVIEW = /^(?:REVIEW RECOMMENDATION|REVIEW-EMPFEHLUNG)$/
 const TABELLE = /^\|\s*(?:Finding|Befund)\s*\|\s*(?:Result|Ergebnis)\s*\|/
 const ZITAT = /^[ \t]{0,3}>/
-const ZAUNLINIE = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/
+// a backtick fence has no backtick in its info text (CommonMark): a line like "```x``` text" is inline code, no fence
+const ZAUNLINIE = /^[ \t]{0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$/
 const MODELL = /\/model`?\s*(?:→|->)\s*(Opus|Sonnet|Haiku|Fable)\b(?:[ \t]+(low|medium|high|xhigh)\b)?/i
 
 /**
@@ -1040,7 +1041,7 @@ export const teamName = (team: string): string | null => {
 
 const KOPF = /^WORKER ORDER\s*(?:→|->)\s*(.+?)\s*·\s*(opus|sonnet|haiku|fable)\s+(low|medium|high|xhigh)((?:\s*·\s*(?:compact|answer))*)[ \t]*$/i
 // a fence of orders: three or more backticks or tildes; the closer has the same character, is at least as long and bare
-const ZAUN = /^\s*(`{3,}|~{3,})(.*)$/
+const ZAUN = /^\s*(`{3,}(?=[^`]*$)|~{3,})(.*)$/
 /** The header line as the panel reads it: at most three blanks of indent, deeper in it is an example. */
 const kopfZeile = (z: string) => z.replace(/^ {0,3}/, '')
 

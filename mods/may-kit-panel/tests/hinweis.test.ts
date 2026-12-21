@@ -1566,9 +1566,13 @@ test('Review-Block: Felder nur im Block, fette Feldnamen, große SHAs klein, bei
   expect(reviewInfo(bl('REVIEW RECOMMENDATION', '- **Opus review recommended:** Yes', '- **Commits:** abc1234'))?.shas).toEqual(['abc1234'])
   // eine Commits-Zeile in Prosa vor dem Block oder im Compact-Befehl danach ist keine
   expect(reviewInfo(bl('Commits: 1111111 stehen unten.', '', block('abc1234')))?.shas).toEqual(['abc1234'])
+  // ohne Commits-Zeile im Block liest der Parser keine aus dem Compact-Befehl danach (der alte nahm die erste Zeile der ganzen Antwort)
+  expect(reviewInfo(bl('REVIEW RECOMMENDATION', '- Opus review recommended: Yes', '', '/compact Commits: 2222222'))).toBeNull()
   expect(reviewInfo(bl(block('abc1234'), '', '/compact Commits: 2222222'))?.shas).toEqual(['abc1234'])
-  // eine Migrationsnummer ist kein SHA, weil sie nicht in der Commits-Zeile des Blocks steht
-  expect(reviewInfo(bl(block('abc1234'), '', 'Migration 20261210132000 läuft.'))?.shas).toEqual(['abc1234'])
+  // eine Migrationsnummer in einer Prosa-Zeile "Commits:" vor dem Block ist kein SHA
+  expect(reviewInfo(bl('Commits: Migration 20261210132000 steht aus.', '', block('abc1234')))?.shas).toEqual(['abc1234'])
+  // Windows-Zeilenenden ändern nichts
+  expect(reviewInfo(bl(F, block('abc1234'), F).replace(/\n/g, '\r\n'))?.shas).toEqual(['abc1234'])
   // das Beispiel im Zaun mitten im Text zählt nicht, wenn der Marker nicht am Kopf steht
   expect(reviewInfo(bl(F, 'siehe unten', block('abc1234'), F))).toBeNull()
   // der letzte Block gewinnt
@@ -1578,6 +1582,14 @@ test('Review-Block: Felder nur im Block, fette Feldnamen, große SHAs klein, bei
   // frei zählen die Felder bis zur ersten Leerzeile; Parallel hinter der Leerzeile gehört nicht dazu
   expect(reviewInfo(bl(block('abc1234'), '', 'Parallel: Yes'))?.parallel).toBe(false)
   expect(reviewInfo(bl('REVIEW RECOMMENDATION', '- Opus review recommended: Yes', '- Parallel: Yes', '- Commits: abc1234'))?.parallel).toBe(true)
+})
+
+test('gliedern: eine Zeile mit Backticks im Info-Text ist Inline-Code und kein Zaun (sie verschluckt den Rest nicht)', () => {
+  const text = bl(F + 'bash' + F + ' ist Inline-Code am Zeilenanfang.', '', '**Compact now:** fertig.', '', F, '/compact Weiter', F)
+  expect(gliedern(text)[0]!.art).toBe('frei')
+  expect(compactAus(text)).toBe('/compact Weiter')
+  expect(hinweisArt(text)).toBe('compact')
+  expect(gliedern(F + 'bash')[0]!.art).toBe('zaun')
 })
 
 test('Ergebnistabelle: der Kopf frei am Zeilenanfang; im Fließtext, im Zaun oder im Zitat nicht', () => {
