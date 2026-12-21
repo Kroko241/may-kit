@@ -226,3 +226,5 @@ Marius: Agenten schnell fertig werden lassen, dann startet er die Extension neu 
 1. Vor dem Neustart: Panel-Behebung und Nachreview abschließen (beide Hintergrund-Agenten; ein Neustart beendet sie).
 2. Danach: Funde aus dem Nachreview beheben; Doku deutsch und englisch; Gesamtprüfung; PR #24 anpassen und mergen; Klon vorspulen; Installation prüfen.
 3. **P6 (A20, reines Verschieben) erst nach dem Release.**
+
+**Nachreview (Sperr-Hook, Werkzeuge, Regeln, may-code): nichts hält das Release auf.** In Arbeit: neuer Zweig nur ohne aktive andere Sitzung, `checkout <datei>` mit Umleitung. Bekannt, nicht neu: Wörter hinter einer gequoteten Ersetzung fallen in `gitBefehle` weg (späterer Punkt).
