@@ -1269,8 +1269,10 @@ async function auftragSenden($: Dollar, text: (t: typeof DE) => string, wait: bo
 /**
  * Reads the switch; on a change starts or ends the pause for this chat, else checks the running turn again.
  * `amEnde`: read at a turn's end, which itself decides what follows (no order into the turn that ends).
+ * `personJetzt`: the read comes from a prompt of the person's (A10): a pause this read finds begun makes the chat theirs
+ * at once, no order of the pause goes into the turn they just wrote into.
  */
-async function pauseLesen($: Dollar, amEnde = false) {
+async function pauseLesen($: Dollar, amEnde = false, personJetzt = false) {
   const nr = ++pauseLeseNr
   const wert = await $.store.get(PAUSE_KEY).then(pauseWert, () => null)
   // unreadable: nothing changes; overtaken by a newer read: that one decides
@@ -1292,12 +1294,18 @@ async function pauseLesen($: Dollar, amEnde = false) {
   // a machine-switch pause that is over (also one this chat saw turned into another kind): orders from before it are void
   if (!an && wert.seit !== null && (wert.art === 'rechner' || (warAn && warRechner))) rechnerEndeBei = Math.max(rechnerEndeBei, wert.seit)
   // the transition first, before any wait: a read at the same moment then sees it done
-  if (an && !warAn) await pauseBeginnt($, amEnde)
+  if (an && !warAn) await pauseBeginnt($, amEnde, personJetzt)
   else if (!an && warAn) pauseEndet($, amEnde)
-  else if (an && !amEnde) pauseWarnen($)
+  else if (an && !amEnde && !personJetzt) pauseWarnen($)
+  if (an && personJetzt) {
+    pauseUebernommen = true
+    pausiert = null
+  }
   if (an) await rechnerAuftragPruefen($, amEnde).catch(() => undefined)
-  const zeigen = an ? pauseArt : false
-  if ((await read($, pause).catch(() => null)) !== zeigen) await update($, pause, () => zeigen).catch(() => undefined)
+  // overtaken by a newer read while this one waited: the newer one shows (A14)
+  if (pauseAngewandt !== nr) return
+  const zeigen = pauseAn ? pauseArt : false
+  if ((await read($, pause).catch(() => null)) !== zeigen && pauseAngewandt === nr) await update($, pause, () => zeigen).catch(() => undefined)
 }
 
 /**
@@ -1311,7 +1319,11 @@ function pauseWarnen($: Dollar): boolean {
   l.gewarnt = true
   pausiert ??= { personBei }
   const art = pauseArt
-  spaeter($, () => auftragSenden($, t => (art === 'konto' ? t.kontoBefehl : t.pauseBefehl), false))
+  // the order goes out a moment later: by then the pause may have ended, become another kind or the chat the person's (A10)
+  spaeter($, async () => {
+    if (!pauseAn || pauseUebernommen || pauseArt !== art) return
+    await auftragSenden($, t => (art === 'konto' ? t.kontoBefehl : t.pauseBefehl), false)
+  })
   return true
 }
 
@@ -1513,15 +1525,21 @@ async function rechnerZurueck($: Dollar) {
   $.ui.toast(TEXTE[await read($, sprache).catch((): Sprache => 'en')].rechnerZurueck)
 }
 
-async function pauseBeginnt($: Dollar, amEnde: boolean) {
+async function pauseBeginnt($: Dollar, amEnde: boolean, personJetzt = false) {
   pauseFolge++
-  pauseUebernommen = false
+  // the person's own prompt is what this read comes from: the chat is theirs from the start of the pause (A10)
+  pauseUebernommen = personJetzt
   weiterNachRunde = null
+  if (personJetzt) {
+    pausiert = null
+    return
+  }
   if (!amEnde && pauseWarnen($)) return
   // no turn runs, but a subagent in the background or a step of auto mode's (a compaction) does
+  const stand = personBei
   const arbeitet = schrittLaeuft() || (await agentenLaufen($))
-  // lifted again meanwhile: nothing left to mark
-  if (arbeitet && pauseAn) pausiert ??= { personBei }
+  // lifted again meanwhile, or the person wrote while the agents were asked (A9): nothing left to mark
+  if (arbeitet && pauseAn && !pauseUebernommen && personBei === stand) pausiert ??= { personBei: stand }
 }
 
 function pauseEndet($: Dollar, amEnde: boolean) {
@@ -1554,6 +1572,15 @@ function pauseEndet($: Dollar, amEnde: boolean) {
   // the turn the pause order ended still runs (or ends right now): its answer decides
   if (laufend || amEnde) weiterNachRunde = p
   else void weiterMachen($, p).catch(() => undefined)
+}
+
+/** Esc in a turn of the pause: the person took the chat over; what the pause would carry on with is void (A11). */
+function abbruchDurchPerson() {
+  if (pauseAn) {
+    pauseUebernommen = true
+    pausiert = null
+  }
+  weiterNachRunde = null
 }
 
 /**
@@ -2826,7 +2853,7 @@ export const register: Register = on => {
     if (e.command?.name === 'rewind' || e.command?.name === 'resume') seitTipp = [null]
     // after the count: a pause lifted at this very moment does not send its order to go on beside the
     // person's own prompt
-    await pauseLesen($).catch(() => undefined)
+    await pauseLesen($, false, wer === 'person' && !(e.command && LOKALE_BEFEHLE.has(e.command.name))).catch(() => undefined)
     if (autoNachClear !== null) {
       const war = autoNachClear
       autoNachClear = null
@@ -2932,6 +2959,8 @@ export const register: Register = on => {
       // a review an order started ran in this turn: it is over with it
       rundeReview = null
       await pauseLesen($, true).catch(() => undefined)
+      // Esc during the pause: the person's own step, the chat is theirs, nothing of the pause carries on (A11)
+      if (e.reason === 'aborted') abbruchDurchPerson()
       // lifted while this turn ran: what follows is decided on its answer, below
       let nachPause = weiterNachRunde
       weiterNachRunde = null

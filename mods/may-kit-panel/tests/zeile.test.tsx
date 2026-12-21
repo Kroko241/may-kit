@@ -456,7 +456,12 @@ function autoBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an:
     return { value: undefined } as never
   })
   let agenten: unknown[] = []
-  on('agent.list', () => ({ value: agenten }) as never)
+  // a test may act while the plugin asks for the running subagents (a prompt typed while it waits for the answer)
+  let beiAgenten: (() => Promise<void>) | null = null
+  on('agent.list', async () => {
+    if (beiAgenten) await beiAgenten()
+    return { value: agenten } as never
+  })
   // this chat's state: the auto switch as seeded, then as the plugin writes it (with how long it lasts)
   const zustand = new Map<string, unknown>([['auto', an]])
   const geschrieben: Array<{ key: string; value: unknown; lasts?: string }> = []
@@ -536,6 +541,7 @@ function autoBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an:
     uhr,
     beiSubmitSetzen: (f: typeof beiSubmit) => void (beiSubmit = f),
     beiLesenSetzen: (f: typeof beiLesen) => void (beiLesen = f),
+    beiAgentenSetzen: (f: typeof beiAgenten) => void (beiAgenten = f),
   }
 }
 
@@ -3466,4 +3472,64 @@ test("auto mode: a prompt of the person's while the turn's end is being read sto
   await b.warten()
   expect(b.vomPlugin).toEqual([])
   expect(b.toasts.join()).toContain('Auto stopped: a message came in between')
+})
+
+// ── A9, A10, A11: the pause and the person ──────────────────────────────────────────────────────────────────────
+test('pause: the person writing while the panel asks for running subagents takes the chat over (A9)', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.person('go')
+  await b.beginn('t1')
+  await b.ende('t1')
+  // a subagent runs, the chat rests; the pause begins, and while the panel asks who works, the person types
+  b.agentenSetzen([{ id: 'a1', description: 'tests', type: 'general-purpose', status: 'running' }])
+  let tippt = true
+  b.beiAgentenSetzen(async () => {
+    if (!tippt) return
+    tippt = false
+    await b.person('wait, one more thing')
+  })
+  b.pauseSetzen(true)
+  await b.pollen()
+  b.agentenSetzen([])
+  b.pauseSetzen(false)
+  await b.pollen()
+  expect(b.vomPlugin).not.toContain(FORTSETZEN)
+})
+
+test('pause: switched on at the moment the person types into the running turn, no pause order goes into it (A10)', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.person('go')
+  await b.beginn('t1')
+  // in the store, not polled yet: the person's prompt reads it first
+  b.pauseSetzen(true)
+  await b.person('one more thing', 't1')
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([])
+})
+
+test('pause: Esc on the warned turn makes the chat the person\'s, nothing carries on (A11)', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.person('go')
+  await b.beginn('t1')
+  b.pauseSetzen(true)
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG])
+  await b.ende('t1', { reason: 'aborted', isAborted: true })
+  b.pauseSetzen(false)
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG])
+
+  // the pause is lifted while the turn still runs, then Esc: the same
+  await b.person('again')
+  await b.beginn('t2')
+  b.pauseSetzen(true)
+  await b.pollen()
+  b.pauseSetzen(false)
+  await b.pollen()
+  await b.ende('t2', { reason: 'aborted', isAborted: true })
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG, PAUSE_AUFTRAG])
 })
