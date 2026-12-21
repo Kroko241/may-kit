@@ -50,6 +50,75 @@ test("baum: commands that rewrite other sessions' files", () => {
   }
 });
 
+// Review 2026-12-21, S1, S5, S6: each of these hid a git call from the hook (no lock, no protection of
+// the working tree), or took a call into another repository for one in this one.
+const ps = (command) => klassifizieren({ tool_name: "PowerShell", tool_input: { command } });
+const lage = (r) => [r.bereiche, r.baum];
+
+test("a comment, an escaped or an unclosed quote hides no command", () => {
+  assert.deepEqual(lage(bash("# don't forget\ngit stash")), [["git"], true]);
+  assert.deepEqual(lage(bash('echo ok # it\'s fine\ngit add -A && git commit -m "x y"')), [["git"], false]);
+  assert.deepEqual(lage(bash("echo don\\'t; git stash; echo 'x'")), [["git"], true]);
+  assert.deepEqual(lage(bash("echo 'unclosed; git stash")), [["git"], true]);
+  assert.deepEqual(lage(ps("# it's a comment\ngit reset --hard")), [["git"], true]);
+  assert.deepEqual(lage(ps("<# it's a\ncomment #> git stash; echo 'x'")), [["git"], true]);
+  assert.deepEqual(lage(ps('Write-Host `"hi; git stash; echo `"')), [["git"], true]);
+  // PowerShell: a backslash before the closing quote is the path's, the string ends there
+  assert.deepEqual(lage(ps('Get-Content "sub\\a b\\"; git stash; echo "x y"')), [["git"], true]);
+  // data stays data, and a "#" inside a word is no comment
+  assert.deepEqual(lage(bash('echo "it\'s fine" && git commit -m "x y"')), [["git"], false]);
+  assert.deepEqual(lage(bash('git commit -m "fix: don\'t stash"')), [["git"], false]);
+  assert.deepEqual(lage(bash("git log --oneline # git stash")), [[], false]);
+  assert.deepEqual(lage(bash('echo "$#"; echo ${#a}; curl http://x/y#git; git status')), [[], false]);
+});
+
+test("git behind a wrapper, a condition, an inner shell, a line continuation", () => {
+  for (const c of [
+    "timeout -s KILL 5m git stash",
+    "nohup git pull &",
+    "exec git checkout main",
+    "until git pull; do sleep 1; done",
+    'bash -c "git stash"',
+    "bash -lc 'cd sub && git reset --hard'",
+    'powershell -NoProfile -Command "git reset --hard"',
+    'eval "git stash"',
+    "git \\\nstash",
+    "git --git-dir /x/.git stash",
+    "git --work-tree=/x --git-dir=/x/.git reset --hard",
+    "cat <<EOF > x; git stash\ntext\nEOF",
+    // a keyword inside a name ends no command
+    "git reset origin/do --hard",
+    "git checkout do-something",
+  ]) {
+    assert.deepEqual(lage(bash(c)), [["git"], true], c);
+  }
+  assert.deepEqual(lage(ps("git `\n  stash")), [["git"], true]);
+  for (const c of ['if ! git commit -m "a b"; then echo x; fi', "timeout 120 git commit -m x", "nice -n 10 git add a.ts"]) {
+    assert.deepEqual(lage(bash(c)), [["git"], false], c);
+  }
+  assert.deepEqual(bash('bash -c "npm install"').bereiche, ["pakete"]);
+  assert.deepEqual(lage(bash("echo timeout 5 git stash")), [[], false]);
+  assert.deepEqual(lage(bash('grep -n "git stash" datei')), [[], false]);
+});
+
+test("a cd holds only as far as the shell lets it", () => {
+  // back in this repo after the subshell, the command substitution, popd
+  assert.deepEqual(lage(bash("(cd /anderes/repo && git status); git stash")), [["git"], true]);
+  assert.deepEqual(lage(bash("x=$(cd /anderes/repo && git rev-parse HEAD); git stash")), [["git"], true]);
+  assert.deepEqual(lage(bash("pushd /anderes/repo; popd; git stash")), [["git"], true]);
+  assert.deepEqual(lage(bash("popd; git stash")), [["git"], true], "popd without a pushd: unknown, so this repo");
+  // PowerShell has no subshell: after a cd in parentheses the directory is unknown, so this repo
+  assert.deepEqual(lage(ps("(cd /anderes/repo); git stash")), [["git"], true]);
+  assert.deepEqual(lage(ps('powershell -Command "cd /anderes/repo; git stash"; git stash')), [["git"], true]);
+  // a call into another repository stays free
+  assert.deepEqual(lage(bash("cd /anderes/repo && git stash")), [[], false]);
+  assert.deepEqual(lage(bash("(cd /anderes/repo && git stash)")), [[], false]);
+  assert.deepEqual(lage(bash('bash -c "cd /anderes/repo && git stash"')), [[], false]);
+  assert.deepEqual(lage(bash("pushd /anderes/repo; git stash; popd")), [[], false]);
+  assert.deepEqual(lage(ps('cd "/anderes/repo\\"; git stash; echo "x y"')), [[], false]);
+  assert.deepEqual(lage(ps("cd /anderes/repo\\\ngit stash")), [[], false], "PowerShell: a backslash at the line's end joins nothing");
+});
+
 test("database: remote writes and the local stack are separate areas; reading is free", () => {
   assert.deepEqual(bash("npx supabase db push").bereiche, ["datenbank"]);
   assert.deepEqual(bash("npx supabase migration repair --status applied 2026").bereiche, ["datenbank"]);
@@ -423,6 +492,28 @@ test("a lock file nobody can read or remove stops work only while it is fresh; a
   assert.equal(existsSync(datei), false);
   assert.equal(hook(d, "pre", "aaaa", "npx supabase db push").status, 0);
   assert.equal(sperre(d, "datenbank").sitzung, "aaaa");
+});
+
+// Review 2026-12-21, S7: "freigeben ../../x" read (and, expired, removed) a .json file outside the state
+// folder, and "warten" on a typo reported "frei" at once.
+test("the lock CLI takes an area by its name only, never a path or a typo", OPT, () => {
+  const d = repo();
+  const zustand = join(d, ".claude", "state", "sperren");
+  mkdirSync(zustand, { recursive: true });
+  const fremd = join(d, ".claude", "state", "x.json");
+  writeFileSync(fremd, JSON.stringify({ bereich: "x", sitzung: "bbbb", seit: 1, bis: 2, grund: "alt" }));
+  const cli = (...args) => spawnSync(process.execPath, [SKRIPT, ...args], { encoding: "utf8", env: umgebung(d), timeout: KIND_MS });
+  for (const args of [["freigeben", "../../x"], ["warten", "../../x", "1"], ["warten", "datenbnak", "1"], ["nehmen", "../../x"]]) {
+    const r = cli(...args);
+    assert.equal(r.status, 1, args.join(" "));
+    assert.match(r.stdout, /Unbekannter Bereich/, args.join(" "));
+  }
+  assert.equal(existsSync(fremd), true);
+  // the names that are areas still work
+  assert.match(cli("warten", "datenbank", "1").stdout, /ist frei/);
+  assert.equal(cli("freigeben", "datenbank").status, 0);
+  assert.equal(cli("freigeben").status, 0);
+  assert.equal(cli("freigeben", "alle").status, 0);
 });
 
 // S4: the session's own lock, unreadable for the moment another of its calls rewrote it, was taken for
