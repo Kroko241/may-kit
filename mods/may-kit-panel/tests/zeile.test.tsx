@@ -3317,3 +3317,61 @@ test("pause during auto mode's compaction of an answer that asks: nothing goes o
   await b.pollen()
   expect(b.vomPlugin).toEqual([])
 })
+
+// ── A1: the turn's end reads only the messages after the mark taken at its start ──────────────────────────────
+test("auto mode: a turn begun by a notification reads only its own messages, not the hint of the turn before (A1)", async ($, on) => {
+  const b = autoBuehne($, on, true)
+  let verdichtet = 0
+  on('session.compact', () => (verdichtet++, ZUSAMMENFASSUNG) as never)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  const u1 = { role: 'user', text: 'go', uuid: 'u1' }
+  const a1 = { role: 'assistant', text: OHNE_FRAGE_HINWEIS, uuid: 'a1' }
+  const a2 = { role: 'assistant', text: 'Three tests red, looking into it.', uuid: 'a2' }
+  b.zeilenSetzen([u1])
+  b.antwortSetzen(OHNE_FRAGE_HINWEIS)
+  await b.person('go')
+  await b.beginn('t1')
+  b.zeilenSetzen([u1, a1])
+  // a subagent still works: the compaction is held back, said so
+  b.agentenSetzen([{ id: 'x', description: 'tests', type: 'general-purpose', status: 'running' }])
+  await b.ende('t1')
+  await b.warten()
+  expect(b.toasts.join()).toContain('a subagent is still at work')
+  expect(verdichtet).toBe(0)
+  // its report starts a turn (a meta message: no row in what the host hands out); the turn answers without a hint
+  b.agentenSetzen([])
+  await $.prompt.submit({ text: 'Background task finished', wait: false, isMeta: true, origin: { kind: 'task-notification' } } as never)
+  b.antwortSetzen('Three tests red, looking into it.')
+  await b.beginn('t2', 'Background task finished')
+  b.zeilenSetzen([u1, a1, a2])
+  await b.ende('t2')
+  await b.warten()
+  expect(verdichtet).toBe(0)
+  expect(b.vomPlugin).toEqual([])
+})
+
+test("when the turn's mark is gone, only the closing text counts (A1)", async ($, on) => {
+  const b = autoBuehne($, on, true)
+  let verdichtet = 0
+  on('session.compact', () => (verdichtet++, ZUSAMMENFASSUNG) as never)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  b.zeilenSetzen([{ role: 'user', text: 'go', uuid: 'u1' }])
+  await b.person('go')
+  await b.beginn('t1')
+  // a compaction or a rewind in the turn: the mark is no message of the conversation any more
+  b.zeilenSetzen([{ role: 'user', text: 'summary', uuid: 's1' }, { role: 'assistant', text: OHNE_FRAGE_HINWEIS, uuid: 'a0' }])
+  b.antwortSetzen(OHNE_FRAGE_HINWEIS)
+  await b.ende('t1')
+  await b.warten()
+  expect(verdichtet).toBe(1)
+  expect(b.vomPlugin).toEqual([WEITER_AUFTRAG])
+  // the next turn answers with text only; the hint of the turn before stands in the transcript but is not this turn's
+  await b.person('go on')
+  await b.beginn('t2')
+  b.zeilenSetzen([{ role: 'user', text: 'summary 2', uuid: 's2' }, { role: 'assistant', text: OHNE_FRAGE_HINWEIS, uuid: 'a9' }])
+  b.antwortSetzen('Just text.')
+  await b.ende('t2')
+  await b.warten()
+  expect(verdichtet).toBe(1)
+  expect(b.vomPlugin).toEqual([WEITER_AUFTRAG])
+})

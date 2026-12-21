@@ -539,9 +539,24 @@ async function letzteAntwort($: Dollar): Promise<string> {
   return Array.isArray(msgs) ? antwortDerRunde(msgs) : ''
 }
 
-/** The answer the row reads, and the same without falling back before the turn: what this turn itself said. */
-async function rundeLesen($: Dollar): Promise<{ antwort: string; inRunde: string }> {
-  const msgs = await $.session.messages()
+/**
+ * The answer the row reads, and the same without falling back before the turn: what this turn itself said.
+ * `ab`: the uuid of the newest message when the turn began (A1, review 2026-12-21): only what came after it is read. The
+ * boundary "the last user message with text" is wrong where `session.messages()` leaves out meta messages (a subagent's
+ * report starts a turn without one): the turn then reached back into the one before and read ITS hint again.
+ * Without the mark, or with it gone (a compaction or a rewind in the turn, or a slow host) `schluss` is all there is:
+ * the turn's closing text. Without `ab` (no uuids): the last 400 messages as before, not the whole transcript (A19).
+ */
+async function rundeLesen($: Dollar, ab: string | null, schluss: string): Promise<{ antwort: string; inRunde: string }> {
+  if (ab !== null) {
+    const neu = await mitFrist($, () => $.session.messages({ after: ab }))
+    if (Array.isArray(neu)) {
+      const r = antwortDerRunde(neu, false)
+      return { antwort: r, inRunde: r }
+    }
+    return { antwort: schluss, inRunde: schluss }
+  }
+  const msgs = await $.session.messages({ last: 400 }).catch(() => $.session.messages())
   if (!Array.isArray(msgs)) return { antwort: '', inRunde: '' }
   return { antwort: antwortDerRunde(msgs), inRunde: antwortDerRunde(msgs, false) }
 }
@@ -1543,6 +1558,16 @@ async function weiterMachen($: Dollar, p: Pausiert, antwort?: string) {
   spaeter($, () => auftragSenden($, t => (p.art === 'konto' ? t.kontoFortsetzen : t.pauseFortsetzen), true))
 }
 
+/** The lines the panel puts beside a prompt: the context line and the team line, read together (A19). */
+async function kontextZeilen($: Dollar): Promise<string[]> {
+  const [lauf, einst, teamLinie] = await Promise.all([
+    laufendLesen($).catch(() => null),
+    einstellungenLesen($).catch(() => null),
+    teamZeileLesen($).catch(() => null),
+  ])
+  return [kontextZeile(lauf, einst), ...(teamLinie ? [teamLinie] : [])]
+}
+
 /** Starts the poll; a reload stops the old one and runs session.start again. */
 function pauseUhrStarten($: Dollar) {
   pauseUhr?.cancel()
@@ -1833,6 +1858,12 @@ let verdichtung = false
 let rundeEndeUhr = 0
 let endeUuid: string | null = null
 let endeFolge = 0
+/**
+ * The uuid of the conversation's newest message when the main loop's running turn began (null: not known), for the read of that
+ * turn's own messages at its end (A1); `rundeAbNr` counts the reads, so a late one does not overwrite a newer.
+ */
+let rundeAbUuid: string | null = null
+let rundeAbNr = 0
 /** How long the panel waits for the host's transcript before it gives no context (review 0b02fb6, M2). */
 const VERLAUF_FRIST_MS = 1000
 /** The host's answer within VERLAUF_FRIST_MS, else null: a slow transcript never holds the person's prompt. */
@@ -1855,6 +1886,13 @@ async function mitFrist<T>($: Dollar, f: () => Promise<T>): Promise<T | null> {
     // no timer left behind once the host answered (review 35d85e6, L1)
     uhr?.cancel?.()
   }
+}
+/** Marks where the turn that begins now starts: what the turn's end reads begins after it (A1). */
+async function rundeAbMerken($: Dollar) {
+  const nr = ++rundeAbNr
+  rundeAbUuid = null
+  const u = await letzteUuid($)
+  if (nr === rundeAbNr) rundeAbUuid = u
 }
 /** The uuid of the conversation's newest message, or null. */
 async function letzteUuid($: Dollar): Promise<string | null> {
@@ -2676,6 +2714,8 @@ export const register: Register = on => {
       seitTipp = []
       endeUuid = null
       endeFolge++
+      rundeAbUuid = null
+      rundeAbNr++
       verteiltBis = null
       hintergrundListe = []
       rundeReview = null
@@ -2702,8 +2742,9 @@ export const register: Register = on => {
       // warned already (review 2026-12-05, M1: it got a second order)
       laufend = { turnId: e.turnId, gewarnt: istPauseBefehl(e.text) }
       void mitgliedSchreiben($).catch(() => undefined)
-      // a turn that started after the pause began (a notification's, a chain order's): warned here
-      await pauseLesen($).catch(() => undefined)
+      // a turn that started after the pause began (a notification's, a chain order's): warned here; the mark for
+      // the turn's end is read beside it (A19: two reads at once)
+      await Promise.all([pauseLesen($).catch(() => undefined), rundeAbMerken($).catch(() => undefined)])
     }
     return next(e)
   })
@@ -2769,7 +2810,8 @@ export const register: Register = on => {
     if (vonPerson(e) && !(e.command && LOKALE_BEFEHLE.has(e.command.name))) autoNeu()
     if (startetRelease(e.text)) await update($, releaseLaeuft, () => true).catch(() => undefined)
     // the person answered otherwise (or the switch's own order went out): the hint is spent
-    if (!gehoertZumWechsel(e.command?.name)) await update($, modellwahl, () => null).catch(() => undefined)
+    // (written only where one is set: a write at every prompt is a host call for nothing, A19)
+    if (!gehoertZumWechsel(e.command?.name) && (await read($, modellwahl).catch(() => null)) !== null) await update($, modellwahl, () => null).catch(() => undefined)
     // a review the order starts (not a recommendation's own button): the entry shows it as running (Befund 2)
     if (startetReview(e.text, e.command?.name) || startetParallelReview(e.text)) {
       const shas = shasAus(e.text)
@@ -2816,11 +2858,7 @@ export const register: Register = on => {
     }
     // The engine's own message (a notification) and a local built-in command get no line: no model
     // turn of the person's begins with them. Skills and prompt commands (/code-review, …) do.
-    if (!lokal && !e.isMeta && !pauseAuftrag) {
-      zusatz.push(kontextZeile(await laufendLesen($).catch(() => null), await einstellungenLesen($).catch(() => null)))
-      const teamLinie = await teamZeileLesen($).catch(() => null)
-      if (teamLinie) zusatz.push(teamLinie)
-    }
+    if (!lokal && !e.isMeta && !pauseAuftrag) zusatz.push(...(await kontextZeilen($)))
     return zusatz.length > 0 ? next({ ...e, context: [...(e.context ?? []), ...zusatz] }) : next(e)
   })
 
@@ -2836,6 +2874,8 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     if (e.agentId === undefined) {
+      // before any wait: where this turn began (A1)
+      const ab = rundeAbUuid
       // taken first: what the controller's orders are judged by (M-d), and the order's end is not decided while this runs (M-a)
       const lage: RundenLage = { personTippZeit, personWorte }
       // what the person reads before their next prompt (review e6c8479, H1): every turn counts, an interrupted one
@@ -2873,7 +2913,7 @@ export const register: Register = on => {
         const alt = await read($, hinweis)
         const ids = await laufendeAgenten($)
         const laufen = ids.length > 0
-        const { antwort, inRunde } = await rundeLesen($)
+        const { antwort, inRunde } = await rundeLesen($, ab, e.reason === 'answer' ? e.answer : '')
         gelesen = antwort
         // what the last real answer asked, for the order to go on after a pause (the panel's own compaction turn is none)
         if (!verdichtung && e.reason === 'answer') letzteFrage = offeneFrage(antwort) || offeneFrage(e.answer)
