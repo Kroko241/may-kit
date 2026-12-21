@@ -258,3 +258,14 @@ H1 nicht geschlossen, M2, L1, L3 (alt) behoben, M1 nur für Hinweise. 393 Tests 
 | Low 4 | Listennummern | `1. 3. 2.` wird als 1, 2, 3 gezeigt, der Arbeiter liest die Quellnummern | `''` bei nicht fortlaufender Liste |
 
 Ohne Fund: Bestätigungsknöpfe, kein Doppelversand des Weiter-Auftrags. Von 3.109 echten Antworten bekommen 30 kein „Davor“ (vorher 23).
+
+## Review findings 422b170 (Opus high)
+
+Kein Blocker, nichts schlechter als `main`; 403 Tests grün. Vier alte Lücken, die vor dem Release noch behoben werden.
+
+| Fund | Stelle | Fehlerfall | Richtung |
+|---|---|---|---|
+| Medium 1 | `register.tsx:2778-2789`, `textDerRunde` | frischer Chat oder nach `/clear`: eine in die Runde getippte Nachricht verschluckt den `WORKER ORDER` davor | im Fall `verteiltLeer` alle Antworttexte bis `bis` nehmen |
+| Medium 2 | `kern.ts:1831` (`VERSTELLT`) | TeX (`\(…\)`, `\[…\]`, `$…$`) versteckt im Webview Text | `''` bei `\(`, `\[` oder `$…$` mit Backslash |
+| Low 3 | `kern.ts:1921-1945` | geschütztes Leerzeichen umgeht Tabellen- und Listenprüfung | `''` bei jedem Unicode-Leerraum außer dem normalen |
+| Low 4 | `register.tsx:1736-1739` | Weiter-Auftrag kann neben einer Kette des Auto-Modus rausgehen | bei `schrittLaeuft()` auslassen |
