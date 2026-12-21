@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, w
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { klassifizieren, bereinigen, functionsNamen, cliAufruf, gueltigerBereich, titelAusTranskript, autoDauer, minuten } from "../hooks/sperren.mjs";
+import { klassifizieren, bereinigen, functionsNamen, cliAufruf, gueltigerBereich, titelAusTranskript, autoDauer, minuten, statusAus } from "../hooks/sperren.mjs";
 
 const bash = (command) => klassifizieren({ tool_name: "Bash", tool_input: { command } });
 
@@ -1126,4 +1126,100 @@ test("a waiting session takes a lock whose calls have all ended in the holder's 
     assert.equal(hook(d, "pre", "bbbb", "npm run db:test").status, frei ? 0 : 2, name);
     assert.equal(sperre(d, "dbtest").sitzung, frei ? "bbbb" : "aaaa", name);
   }
+});
+
+// ---------- review 2026-12-21, S16, S10: git status without octal escapes, and only where needed ----------
+
+const OHNE_GIT = spawnSync("git", ["--version"], { encoding: "utf8" }).status !== 0;
+const MIT_GIT = { ...OPT, skip: OHNE_GIT && "git fehlt" };
+const git = (d, args, env = {}) => spawnSync("git", args, { cwd: d, encoding: "utf8", timeout: KIND_MS, env: { ...process.env, ...env } });
+/** A repo with git: a.ts, b.ts, ä.ts and the switch committed. */
+function gitRepo() {
+  const d = repo();
+  git(d, ["init", "-q"]);
+  git(d, ["config", "user.name", "Test"]);
+  git(d, ["config", "user.email", "test@example.invalid"]);
+  git(d, ["config", "commit.gpgsign", "false"]);
+  git(d, ["config", "core.autocrlf", "false"]);
+  for (const f of ["a.ts", "b.ts", "ä.ts"]) writeFileSync(join(d, f), `// ${f}\n`);
+  git(d, ["add", "-A"]);
+  git(d, ["commit", "-q", "-m", "start"]);
+  return d;
+}
+/** The session edits a file: written, then the datei hook as after Edit. */
+const bearbeitet = (d, sitzung, datei, inhalt = `// ${sitzung} ${Date.now()}\n`, env = {}) => {
+  mkdirSync(join(d, datei, ".."), { recursive: true });
+  writeFileSync(join(d, datei), inhalt);
+  return spawnSync(process.execPath, [SKRIPT, "datei"], {
+    input: JSON.stringify({ session_id: sitzung, tool_name: "Edit", tool_input: { file_path: join(d, datei) } }),
+    encoding: "utf8",
+    env: { ...umgebung(d), ...env },
+    timeout: KIND_MS,
+  });
+};
+const akte = (d, sitzung) => {
+  const datei = join(zustandVon(d), `dateien-${sitzung}.json`);
+  return existsSync(datei) ? JSON.parse(readFileSync(datei, "utf8")) : null;
+};
+const inFuenfSekunden = () => ({ GIT_COMMITTER_DATE: `@${Math.floor(Date.now() / 1000) + 5} +0000` });
+
+test("statusAus: unquoted paths with umlauts and blanks, both paths of a rename", () => {
+  assert.deepEqual([...statusAus("?? nä.ts\0 M b c.ts\0R  neu.ts\0alt.ts\0")], [
+    ["nä.ts", "??"],
+    ["b c.ts", " M"],
+    ["neu.ts", "R "],
+    ["alt.ts", "R "],
+  ]);
+  assert.deepEqual([...statusAus("")], []);
+});
+
+test("an edit that no other session's record names starts no git", MIT_GIT, () => {
+  const d = gitRepo();
+  const ordner = mkdtempSync(join(tmpdir(), "may-kit-trace-"));
+  angelegt.push(ordner);
+  const spur = join(ordner, "trace.txt");
+  assert.equal(bearbeitet(d, "aaaa", "a.ts", "a\n", { GIT_TRACE: spur }).stdout, "");
+  assert.equal(existsSync(spur), false);
+  // the other session's record names it: git status for this file, and a warning
+  bearbeitet(d, "bbbb", "a.ts", "b\n");
+  const r = bearbeitet(d, "aaaa", "a.ts", "a2\n", { GIT_TRACE: spur });
+  assert.equal(existsSync(spur), true);
+  assert.match(r.stdout, /Session bbbb/);
+  assert.doesNotMatch(r.stdout, /Stand unbekannt/);
+});
+
+test("a file another session edited and someone committed since warns no more, and leaves its record", MIT_GIT, () => {
+  const d = gitRepo();
+  bearbeitet(d, "bbbb", "a.ts", "b\n");
+  git(d, ["commit", "-q", "-am", "b"], inFuenfSekunden());
+  const r = bearbeitet(d, "aaaa", "a.ts", "a\n");
+  assert.equal(r.stdout, "");
+  assert.equal(akte(d, "bbbb"), null);
+});
+
+test("without git the warning says the state is unknown", OPT, () => {
+  const d = repo();
+  bearbeitet(d, "bbbb", "a.ts", "b\n");
+  const r = bearbeitet(d, "aaaa", "a.ts", "a\n");
+  assert.match(r.stdout, /Stand unbekannt/);
+  assert.match(r.stdout, /Session bbbb/);
+});
+
+test("cleaning up keeps the records of edited files and their sessions, and removes old mutexes", OPT, () => {
+  const d = repo();
+  bearbeitet(d, "bbbb", "a.ts", "b\n");
+  const zwei = new Date(Date.now() - 2 * 24 * 60 * MIN);
+  const z = zustandVon(d);
+  utimesSync(join(z, "dateien-bbbb.json"), zwei, zwei);
+  utimesSync(join(z, "sitzung-bbbb.json"), zwei, zwei);
+  writeFileSync(join(z, "sitzung-cccc.json"), "{}");
+  utimesSync(join(z, "sitzung-cccc.json"), zwei, zwei);
+  mkdirSync(join(z, "mutex-alt"));
+  const alt = new Date(Date.now() - 2 * MIN);
+  utimesSync(join(z, "mutex-alt"), alt, alt);
+  promptHook(d, "aaaa", "x");
+  assert.equal(existsSync(join(z, "dateien-bbbb.json")), true);
+  assert.equal(existsSync(join(z, "sitzung-bbbb.json")), true);
+  assert.equal(existsSync(join(z, "sitzung-cccc.json")), false);
+  assert.equal(existsSync(join(z, "mutex-alt")), false);
 });

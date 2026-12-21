@@ -513,7 +513,7 @@ const familie = (b) => (b === "functions" || b.startsWith("functions-") ? "funct
 export function klassifizieren(event, wurzel = root) {
   if (event.tool_name === "mcp__supabase__deploy_edge_function") {
     const name = String(event.tool_input?.name || "");
-    return { text: `deploy_edge_function ${name}`, bereiche: [functionsBereich(/^[\w-]+$/.test(name) ? name : "*")], baum: false, functions: [] };
+    return { text: `deploy_edge_function ${name}`, bereiche: [functionsBereich(/^[\w-]+$/.test(name) ? name : "*")], baum: false, functions: [], gits: [] };
   }
   const text = String(event.tool_input?.command || "");
   const ps = event.tool_name === "PowerShell";
@@ -523,7 +523,7 @@ export function klassifizieren(event, wurzel = root) {
   if (gits.some((g) => INDEX.has(g.sub))) bereiche.unshift("git");
   const functions = functionsNamen(rein, text, ps);
   for (const n of functions) bereiche.push(functionsBereich(n));
-  return { text, bereiche: [...new Set(bereiche)], baum: gits.some(schreibtBaum), functions };
+  return { text, bereiche: [...new Set(bereiche)], baum: gits.some(schreibtBaum), functions, gits };
 }
 
 /**
@@ -1118,11 +1118,24 @@ function freigeben(id, filter) {
   }
 }
 
+/**
+ * Removes what is left over. Never a session's record of edited files (its files count until they are
+ * committed or reset, however old: review 2026-12-21, S2) nor the session file that names it, nor the
+ * record of commits.
+ */
 function aufraeumen() {
-  for (const name of existsSync(dir) ? readdirSync(dir) : []) {
+  const namen = existsSync(dir) ? readdirSync(dir) : [];
+  const mitAkte = new Set(namen.filter((n) => n.startsWith("dateien-")).map((n) => n.slice(8)));
+  for (const name of namen) {
     try {
+      if (name === ".gitignore" || name.startsWith("dateien-") || name === "koepfe.json") continue;
+      if (name.startsWith("sitzung-") && mitAkte.has(name.slice(8))) continue;
       const alter = Date.now() - statSync(join(dir, name)).mtimeMs;
-      if (name !== ".gitignore" && (alter > AUFRAEUMEN || ((name.startsWith("tmp-") || name.endsWith(".tmp")) && alter > MIN))) loeschen(name);
+      if (name.startsWith("mutex-")) {
+        if (alter > MIN) rmSync(join(dir, name), { recursive: true, force: true });
+      } else if (alter > AUFRAEUMEN || ((name.startsWith("tmp-") || name.endsWith(".tmp")) && alter > MIN) || (name.startsWith("freigabe-") && alter > 2 * 60 * MIN)) {
+        loeschen(name);
+      }
     } catch {
       // ignore
     }
@@ -1137,26 +1150,148 @@ const schluessel = (p) => {
   return process.platform === "win32" ? norm.toLowerCase() : norm;
 };
 
-function ungesichert() {
+/** git in this repo, paths unquoted (umlauts as they are, review 2026-12-21, S16): its output, or null. */
+function gitAus(args, ms) {
   try {
-    const out = execFileSync("git", ["status", "--porcelain", "--untracked-files=all"], { cwd: root, encoding: "utf8", timeout: 5000 });
-    return new Set(out.split("\n").filter(Boolean).map((l) => schluessel(l.slice(3).replace(/^.* -> /, "").replace(/^"|"$/g, ""))));
+    return execFileSync("git", ["-c", "core.quotePath=false", ...args], {
+      cwd: root,
+      encoding: "utf8",
+      timeout: ms,
+      stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: 64 * 1024 * 1024,
+    });
   } catch {
     return null;
   }
 }
 
-/** Files other sessions edited and have not committed yet, as { sitzung, pfad, t }. */
-function fremdeOffene(id) {
-  const offen = ungesichert();
-  const result = [];
-  for (const f of existsSync(dir) ? readdirSync(dir) : []) {
-    if (!f.startsWith("dateien-") || f === dateienDatei(id)) continue;
-    const andere = f.slice(8, -5);
-    for (const [pfad, t] of Object.entries(lesen(f) || {})) if (!offen || offen.has(pfad)) result.push({ sitzung: andere, pfad, t });
+/**
+ * `git status --porcelain=v1 -z` read: Map(key → xy). A rename or copy is followed by its old path,
+ * which counts with the same xy (both paths are touched).
+ */
+export function statusAus(out) {
+  const karte = new Map();
+  const teile = String(out || "").split("\0");
+  for (let i = 0; i < teile.length; i++) {
+    const e = teile[i];
+    if (e.length < 4) continue;
+    const xy = e.slice(0, 2);
+    karte.set(schluessel(e.slice(3)), xy);
+    if (/[RC]/.test(xy) && i + 1 < teile.length) {
+      i++;
+      if (teile[i]) karte.set(schluessel(teile[i]), xy);
+    }
   }
-  return result;
+  return karte;
 }
+
+/** The uncommitted files of the tree (or of one path, given relative to the repo), or null when git fails. */
+function statusLesen(ms, pfad = null) {
+  const out = gitAus(["status", "--porcelain=v1", "-z", "--untracked-files=all", ...(pfad ? ["--", `:(literal)${pfad}`] : [])], ms);
+  return out === null ? null : statusAus(out);
+}
+
+/** When a commit on HEAD last touched each file since `seitMs`: Map(key → ms), or null when git fails. */
+function commitZeiten(seitMs, ms) {
+  const seit = new Date(Math.max(0, seitMs)).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const out = gitAus(["log", "-n", "500", "--no-renames", "--format=@@%ct", "--name-only", `--since=${seit}`], ms);
+  if (out === null) return null;
+  const zeiten = new Map();
+  let t = 0;
+  for (const z of out.split("\n")) {
+    if (z.startsWith("@@")) t = Number(z.slice(2)) * 1000;
+    else if (z) {
+      const k = schluessel(z.replace(/\r$/, ""));
+      if (!(zeiten.get(k) >= t)) zeiten.set(k, t);
+    }
+  }
+  return zeiten;
+}
+
+/** The record of every session's edited files: { id: { key: time of its last edit } }. */
+function alleAkten() {
+  const akten = {};
+  for (const f of existsSync(dir) ? readdirSync(dir) : []) {
+    if (!f.startsWith("dateien-") || !f.endsWith(".json")) continue;
+    const a = lesen(f);
+    if (a && typeof a === "object" && !Array.isArray(a)) akten[f.slice(8, -5)] = a;
+  }
+  return akten;
+}
+
+const zeitVon = (t) => Number(t) || 0;
+
+/**
+ * Removes entries from the sessions' records, each only while it still holds the time read (an edit
+ * since then makes it count again). Under the record's mutex; an empty record goes.
+ */
+function akteBereinigen(weg) {
+  const jeSitzung = new Map();
+  for (const e of weg) jeSitzung.set(e.sitzung, [...(jeSitzung.get(e.sitzung) || []), e]);
+  for (const [s, liste] of jeSitzung) {
+    sicher(() =>
+      mitMutex(dateienDatei(s), () => {
+        const akte = lesen(dateienDatei(s));
+        if (!akte || typeof akte !== "object") return;
+        let geaendert = false;
+        for (const { pfad, t } of liste) {
+          if (akte[pfad] === t) {
+            delete akte[pfad];
+            geaendert = true;
+          }
+        }
+        if (!geaendert) return;
+        if (Object.keys(akte).length) schreiben(dateienDatei(s), akte);
+        else loeschen(dateienDatei(s));
+      }),
+    );
+  }
+}
+
+/**
+ * Which uncommitted files belong to which session (review 2026-12-21, S2). A file stops counting as a
+ * session's uncommitted file when it is missing from `git status` (committed, reset, by whoever), or when
+ * a commit on HEAD touched it after the session's last edit (someone committed it; what is left is
+ * newer). Idle, ended and age never count. Entries that no longer count are removed from the records.
+ * Returns { status: null } when git fails; otherwise the entries still counting ({ sitzung, pfad, t, xy }),
+ * the keys of the session's own (`eigene`), and the uncommitted files of no known session (`unbekannt`).
+ */
+function fremdeLage(id, akten, ms) {
+  const status = statusLesen(ms);
+  if (!status) return { status: null };
+  const weg = [];
+  let eintraege = [];
+  for (const [s, akte] of Object.entries(akten)) {
+    for (const [pfad, t] of Object.entries(akte)) {
+      if (status.has(pfad)) eintraege.push({ sitzung: s, pfad, t, xy: status.get(pfad) });
+      else weg.push({ sitzung: s, pfad, t });
+    }
+  }
+  if (eintraege.length) {
+    const zeiten = commitZeiten(Math.min(...eintraege.map((e) => zeitVon(e.t))) - 1000, ms);
+    if (zeiten) {
+      eintraege = eintraege.filter((e) => {
+        if (!(zeiten.get(e.pfad) > zeitVon(e.t))) return true;
+        weg.push(e);
+        return false;
+      });
+    }
+  }
+  akteBereinigen(weg);
+  const bekannt = new Set(eintraege.map((e) => e.pfad));
+  return {
+    status,
+    eintraege,
+    eigene: new Set(eintraege.filter((e) => e.sitzung === id).map((e) => e.pfad)),
+    unbekannt: [...status].filter(([p]) => !bekannt.has(p)).map(([pfad, xy]) => ({ pfad, xy })),
+  };
+}
+
+/** The other sessions' entries of all records, as fremdeLage gives them, unchecked (git failed). */
+const fremdeRoh = (id, akten) =>
+  Object.entries(akten)
+    .filter(([s]) => s !== id)
+    .flatMap(([s, a]) => Object.entries(a).map(([pfad, t]) => ({ sitzung: s, pfad, t })));
 
 /** All files a function bundles: its own folder and every relative import, followed transitively. */
 function functionDateien(name) {
@@ -1316,7 +1451,7 @@ function post(event) {
   const rest = MAX_AUTO - (Number(event.tool_response?.timedOutAfterMs) || 0);
   if (task && event.tool_use_id) weiterlaufen(id, event.tool_use_id, String(task), rest);
   else auslaufen(id, event.tool_use_id || null);
-  const { bereiche, functions } = klassifizieren(event);
+  const { bereiche, functions, gits } = klassifizieren(event);
   // An explicit lock keeps at least its idle time (15 minutes or "--min") from the end of a command in
   // its area. Raised, never set: the pre hook stretched "bis" to what that command may run, and a run in the background
   // (its post hook comes at once) or a second, longer command of the session still needs them. A deploy
@@ -1330,11 +1465,20 @@ function post(event) {
     }
   }
   if (functions.length && event.tool_name !== "mcp__supabase__deploy_edge_function") deployWarnung(id, functions);
+  // a git command that wrote the index may have committed or reset files: the records follow at once
+  sicher(() => {
+    if (!gits.some((g) => INDEX.has(g.sub))) return;
+    const akten = alleAkten();
+    if (Object.keys(akten).length) fremdeLage(id, akten, 5000);
+  });
 }
 
 /** A deploy bundles the working tree: say so when that included another session's uncommitted code. */
 function deployWarnung(id, functions) {
-  const fremd = fremdeOffene(id);
+  const akten = alleAkten();
+  if (!fremdeRoh(id, akten).length) return;
+  const lage = fremdeLage(id, akten, 5000);
+  const fremd = lage.status ? lage.eintraege.filter((e) => e.sitzung !== id) : fremdeRoh(id, akten);
   if (!fremd.length) return;
   const gebuendelt = new Set();
   for (const n of functions) for (const k of functionDateien(n)) gebuendelt.add(k);
@@ -1358,20 +1502,37 @@ function datei(event) {
   const pfad = event.tool_input?.file_path || event.tool_input?.notebook_path;
   if (!pfad) return;
   const k = schluessel(pfad);
-  const eigene = lesen(dateienDatei(id)) || {};
-  eigene[k] = Date.now();
-  schreiben(dateienDatei(id), eigene);
+  mitMutex(dateienDatei(id), () => {
+    const eigene = lesen(dateienDatei(id)) || {};
+    eigene[k] = Date.now();
+    schreiben(dateienDatei(id), eigene);
+  });
   sicher(() => lebenszeichen(id, { transkript: event.agent_id ? null : event.transcript_path }));
 
-  const fremd = fremdeOffene(id).filter((d) => d.pfad === k);
+  // git only when another session's record names the file, and then for this file alone (review 2026-12-21, S10)
+  let fremd = Object.entries(alleAkten())
+    .filter(([s, a]) => s !== id && a[k] !== undefined)
+    .map(([s, a]) => ({ sitzung: s, pfad: k, t: a[k] }));
   if (fremd.length === 0) return;
-  const wer = fremd.map((d) => `${beschreibung(d.sitzung)}${sitzung(d.sitzung).beendet ? " [beendet]" : ""} vor ${vor(d.t)}`).join("; ");
+  const status = statusLesen(5000, relative(root, resolve(root, pfad)).replace(/\\/g, "/"));
+  if (status && !status.has(k)) {
+    akteBereinigen(fremd); // committed or reset since: nobody's uncommitted file
+    return;
+  }
+  if (status) {
+    const zeiten = commitZeiten(Math.min(...fremd.map((d) => zeitVon(d.t))) - 1000, 5000);
+    const weg = zeiten ? fremd.filter((d) => zeiten.get(k) > zeitVon(d.t)) : [];
+    akteBereinigen(weg);
+    fremd = fremd.filter((d) => !weg.includes(d));
+    if (fremd.length === 0) return;
+  }
+  const wer = fremd.map((d) => `${beschreibung(d.sitzung)}${sitzung(d.sitzung).beendet ? " [beendet]" : ""} vor ${vor(zeitVon(d.t))}`).join("; ");
   process.stdout.write(
     JSON.stringify({
       hookSpecificOutput: {
         hookEventName: "PostToolUse",
         additionalContext:
-          `Parallele Session (may-kit-sperren): ${k} hat auch ${wer} geändert, nicht committet. ` +
+          `Parallele Session (may-kit-sperren): ${k} hat auch ${wer} geändert, nicht committet${status ? "" : " (Stand unbekannt)"}. ` +
           "Vor dem Commit `git diff -- <datei>` lesen und nur eigene Hunks committen.",
       },
     }),
@@ -1388,10 +1549,11 @@ function prompt(event) {
   if (andere.length === 0) return;
 
   const sperren = alleSperren();
-  const offen = ungesichert();
+  const akten = alleAkten();
+  const lage = fremdeRoh(id, akten).length ? fremdeLage(id, akten, 5000) : { status: null };
   const zeilen = andere.map((s) => {
     const haelt = sperren.filter((x) => x.sitzung === s.id).map((x) => `${x.bereich} seit ${vor(x.seit)}`);
-    const dateien = Object.keys(lesen(dateienDatei(s.id)) || {}).filter((p) => !offen || offen.has(p));
+    const dateien = lage.status ? lage.eintraege.filter((e) => e.sitzung === s.id).map((e) => e.pfad) : Object.keys(akten[s.id] || {});
     return (
       `- ${beschreibung(s.id)}, aktiv vor ${vor(s.zuletzt)}` +
       (haelt.length ? `; hält: ${haelt.join(", ")}` : "") +
