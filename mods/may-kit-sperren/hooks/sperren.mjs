@@ -27,10 +27,12 @@
  *               named paths only for themselves), staging or committing it (add -A/./-u, commit -a, a
  *               commit of what is staged), and rewriting a commit another session made (commit --amend,
  *               reset to an earlier commit). Files changed outside Edit/Write count while another
- *               session is active. Without git: blocked while another session is active (as before).
+ *               session is active, and so does a clean -x/-X (ignored files are in no status). A new
+ *               branch at HEAD (checkout -b, switch -c) and a checkout of named files rewrite nothing else.
+ *               Without git: blocked while another session is active (as before).
  *               Only the person releases it: `baum frei` as the first line of a prompt in that chat, for
- *               what was foreign then, until the answer's end (at most 30 min). "ohne: baum" switches
- *               it off.
+ *               what was foreign then, until the answer's end (at most 30 min); any later turn the person
+ *               did not begin, and any other prompt, ends it too. "ohne: baum" switches it off.
  *
  * No lock runs longer than 20 minutes from its last renewal, a command's start or end (2026-12-16;
  * before: 30).
@@ -602,7 +604,46 @@ export function schreibtBaum({ sub, rest }) {
     const worktree = woerter.some((w) => langOpt(w, "--worktree") || kurzOpt(w, "W"));
     return !staged || worktree;
   }
+  if ((sub === "checkout" || sub === "switch") && nurNeuerZweig({ sub, rest })) return false;
   return ["checkout", "switch", "pull", "clean"].includes(sub);
+}
+
+/**
+ * Whether a checkout or switch only creates a branch at HEAD and moves to it (`checkout -b x`, `switch -c x`):
+ * the tree and the index stay as they are (review of 6fbbe7a, M2). Only with nothing but the new name and
+ * options that change no file (-q, --track, --no-track); a start point, -f, -m or anything unknown rewrites.
+ */
+export function nurNeuerZweig({ sub, rest }) {
+  const woerter = woerterVon(rest);
+  const neu = sub === "checkout" ? "bB" : "cC";
+  let name = false;
+  for (let i = 0; i < woerter.length; i++) {
+    const w = woerter[i];
+    // a redirection (`2>&1` reaches here as "2>", `> x` with its target) changes no file of the tree
+    const umleitung = w.match(/^\d*(?:>>?|<)(\S*)$/);
+    if (umleitung) {
+      if (!umleitung[1]) i++;
+      continue;
+    }
+    const lang = w.split("=")[0];
+    if (lang === "--quiet" || lang === "--no-track" || (lang === "--track" && lang.length === w.length) || w.startsWith("--track=")) continue;
+    if (sub === "switch" && (lang === "--create" || lang === "--force-create")) {
+      if (name) return false;
+      name = true;
+      if (!w.includes("=")) i++;
+      continue;
+    }
+    if (!/^-[A-Za-z]+$/.test(w)) return false; // a start point, "--", a long option of its own
+    for (let j = 1; j < w.length; j++) {
+      const c = w[j];
+      if (c === "q" || c === "t") continue;
+      if (!neu.includes(c) || name) return false;
+      name = true;
+      if (j === w.length - 1) i++; // the name is the next word, else the rest of the group
+      break;
+    }
+  }
+  return name;
 }
 
 /**
@@ -630,8 +671,11 @@ export function pfadZiele({ sub, rest, ziel = null }) {
   let pfade;
   if (sub === "checkout") {
     const i = woerter.indexOf("--");
-    if (i < 0) return null;
-    pfade = woerter.slice(i + 1);
+    if (i >= 0) pfade = woerter.slice(i + 1);
+    else {
+      pfade = checkoutPfade(woerter, ziel);
+      if (!pfade) return null;
+    }
   } else if (sub === "restore") {
     pfade = [];
     let strich = false;
@@ -662,6 +706,39 @@ export function pfadZiele({ sub, rest, ziel = null }) {
   return ziele;
 }
 
+// options of a checkout of paths that touch nothing beyond those paths
+const CHECKOUT_PFAD_OPT = new Set(["-f", "--force", "-q", "--quiet", "--ours", "--theirs", "-m", "--merge", "-p", "--patch", "--overlay", "--no-overlay"]);
+
+/**
+ * The paths of a `git checkout` without "--" (review of 6fbbe7a, M2), or null when it may switch the tree.
+ * git reads the first word as a commit when it is one (`checkout <ref>` switches, `checkout <ref> <paths>`
+ * rewrites those paths), else every word as a path. Here only a word that is no commit and exists as a file
+ * counts as a path: one that exists nowhere may be a remote branch git creates and switches to.
+ */
+function checkoutPfade(woerter, basis) {
+  const namen = [];
+  for (const w of woerter) {
+    if (w.startsWith("-")) {
+      if (!CHECKOUT_PFAD_OPT.has(w) && !w.startsWith("--conflict=") && !/^-[fqmp]+$/.test(w)) return null;
+      continue;
+    }
+    namen.push(w);
+  }
+  if (!namen.length) return null;
+  const istCommit = (w) => !/^[\w./@^~{}-]+$/.test(w) || gitAus(["rev-parse", "--verify", "--quiet", `${w}^{commit}`], 5000) !== null;
+  if (istCommit(namen[0])) return namen.length > 1 ? namen.slice(1) : null;
+  for (const w of namen) {
+    let datei = false;
+    try {
+      datei = statSync(resolve(basis ?? root, w)).isFile();
+    } catch {
+      // nowhere: not a path for sure
+    }
+    if (!datei || istCommit(w)) return null;
+  }
+  return namen;
+}
+
 /** Whether a stash takes untracked files too (-u, -a, --include-untracked, --all). */
 function stashUngetrackt(rest) {
   for (const w of woerterVon(rest)) {
@@ -673,6 +750,29 @@ function stashUngetrackt(rest) {
         if (c === "u" || c === "a") return true;
       }
     }
+  }
+  return false;
+}
+
+/**
+ * Whether a `git clean` removes ignored files too (-x, -X): those never show in `git status`, so no record
+ * can protect them (review of 6fbbe7a, H1). The value of -e/--exclude is no option.
+ */
+export function cleanIgnoriert({ sub, rest }) {
+  if (sub !== "clean") return false;
+  const woerter = woerterVon(rest);
+  for (let i = 0; i < woerter.length; i++) {
+    const w = woerter[i];
+    if (w === "--") break;
+    if (/^-[A-Za-z]+$/.test(w)) {
+      for (let j = 1; j < w.length; j++) {
+        if (w[j] === "x" || w[j] === "X") return true;
+        if (w[j] === "e") {
+          if (j === w.length - 1) i++; // its value is the next word, else the rest of the group
+          break;
+        }
+      }
+    } else if (w === "--exclude") i++;
   }
   return false;
 }
@@ -1490,10 +1590,14 @@ const schluessel = (p) => {
   return process.platform === "win32" ? norm.toLowerCase() : norm;
 };
 
-/** git in this repo, paths unquoted (umlauts as they are, review 2026-12-21, S16): its output, or null. */
+/**
+ * git in this repo, paths unquoted (umlauts as they are, review 2026-12-21, S16): its output, or null.
+ * Never with the optional locks: a `git status` refreshes the index under index.lock, outside the git lock,
+ * and a foreign `git commit` at that moment fails on it (review of 6fbbe7a, H2).
+ */
 function gitAus(args, ms) {
   try {
-    return execFileSync("git", ["-c", "core.quotePath=false", ...args], {
+    return execFileSync("git", ["--no-optional-locks", "-c", "core.quotePath=false", ...args], {
       cwd: root,
       encoding: "utf8",
       timeout: ms,
@@ -1790,8 +1894,16 @@ export function freigabeWort(text) {
 
 /**
  * Whether the person typed the word: "ja" when the newest entry the person typed (origin "human") carries
- * it and came at `ab` or later; "fremd" when it came only from elsewhere (a plugin, a teammate); else
- * "fehlt"; "unlesbar" when the transcript cannot be read.
+ * it, came at `ab` or later, and its turn is still the current one; "fremd" when it came only from
+ * elsewhere (a plugin, a teammate); else "fehlt"; "unlesbar" when the transcript cannot be read.
+ *
+ * The word holds for the answer to it, never in a turn the person did not begin (review of 6fbbe7a, M1:
+ * after Esc no Stop hook ends it). So it lapses with any later entry that begins a turn (a higher
+ * `turnPosition.turnIndex`: a panel order, a task-notification, a teammate's message, also those marked
+ * isMeta) or any later prompt not typed by the person (a local command, "[Request interrupted by user]",
+ * an entry without a turn position). A task-notification during the running answer is no entry of its
+ * own (an attachment "queued_command"): it ends nothing. A compaction's summary is skipped: it is written
+ * by the model, whatever origin it carries (L3).
  */
 export function personPruefen(pfad, art, ab) {
   const zeilen = transkriptEnde(pfad, TRANSKRIPT_PRUEF);
@@ -1806,7 +1918,11 @@ export function personPruefen(pfad, art, ab) {
     } catch {
       continue;
     }
-    if (!o || o.type !== "user" || o.isMeta) continue;
+    if (!o || o.type !== "user" || o.isCompactSummary) continue;
+    const runde = Number(o.turnPosition?.turnIndex);
+    // a turn the person did not begin, whatever the entry is: the word's answer is over
+    if (neueste && Number.isFinite(runde) && !(runde <= neueste.runde)) neueste.vorbei = true;
+    if (o.isMeta) continue;
     const inhalt = o.message?.content;
     const texte =
       typeof inhalt === "string" ? [inhalt] : Array.isArray(inhalt) ? inhalt.filter((t) => t?.type === "text" && typeof t.text === "string").map((t) => t.text) : [];
@@ -1814,10 +1930,13 @@ export function personPruefen(pfad, art, ab) {
     const wort = texte.map(freigabeWort).find(Boolean) ?? null;
     const kind = o.origin?.kind ?? (o.turnOrigin === "human" ? "human" : null);
     const at = Date.parse(o.timestamp);
-    if (PERSON.has(kind)) neueste = { at, wort };
-    else if (wort === art && at >= ab) fremd = true;
+    if (PERSON.has(kind)) neueste = { at, wort, runde: Number.isFinite(runde) ? runde : -Infinity, vorbei: false };
+    else {
+      if (neueste) neueste.vorbei = true;
+      if (wort === art && at >= ab) fremd = true;
+    }
   }
-  if (neueste && neueste.wort === art && neueste.at >= ab) return "ja";
+  if (neueste && neueste.wort === art && neueste.at >= ab && !neueste.vorbei) return "ja";
   return fremd ? "fremd" : "fehlt";
 }
 
@@ -1838,7 +1957,15 @@ function freigabeDa(art, id) {
 /** The prompt hook's part: notes a typed release word. Returns { system, kontext } for the output, or null. */
 function freigabeAusPrompt(event, id) {
   const art = freigabeWort(event.prompt);
-  if (!art) return null;
+  if (!art) {
+    // Any other prompt ends both words (review of 6fbbe7a, M1: after Esc no Stop hook ends them, and the
+    // next turn may be a panel order or a teammate's message). Except a task-notification: it also comes
+    // through here in the middle of the running answer, which it does not end; where it begins a turn of
+    // its own, the transcript check sees that turn (personPruefen).
+    if (!/^\s*<task-notification>/.test(String(event.prompt ?? ""))) for (const a of Object.keys(WORTLAUT)) loeschen(freigabeDatei(a, id));
+    return null;
+  }
+  for (const a of Object.keys(WORTLAUT)) if (a !== art) loeschen(freigabeDatei(a, id));
   const wortlaut = WORTLAUT[art];
   // The hook input names no origin today. Where it names one that is no person's, the word is refused at
   // once. A person's origin is never enough on its own: this mode can be run with a forged input (a
@@ -2031,6 +2158,8 @@ function fremdeArbeitSchuetzen(id, event, k) {
       konflikte.push(...baumKonflikte(baumA, lage, id, andere.length > 0), ...indexKonflikte(indexA, lage, id));
     }
   }
+  // ignored files are in no git status: for a clean that removes them, the rule of 1.3.5 (H1)
+  if (baumA.some(cleanIgnoriert)) for (const s of andere) konflikte.push({ art: "baum", sitzung: s.id, pfad: null, t: null });
   if (kopfA.length) konflikte.push(...kopfKonflikte(kopfA, id, lesen("koepfe.json")));
   if (!konflikte.length) return;
   const f = freigabeLesen(id, event);

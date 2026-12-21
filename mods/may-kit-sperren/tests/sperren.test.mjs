@@ -5,7 +5,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1765,4 +1765,138 @@ test("resetZiel and schreibtKopf", () => {
   assert.equal(schreibtKopf({ sub: "reset", rest: " --hard @" }), null);
   assert.equal(schreibtKopf({ sub: "reset", rest: " --hard origin/main" }), "reset");
   assert.equal(schreibtKopf({ sub: "commit", rest: " -m x" }), null);
+});
+
+// ---------- review of 6fbbe7a (H1, H2, M1, M2, L1-L4) ----------
+
+test("a clean that removes ignored files stops while another session is active (H1)", MIT_GIT, () => {
+  const d = gitRepo();
+  writeFileSync(join(d, ".gitignore"), ".env.local\n");
+  git(d, ["add", ".gitignore"]);
+  git(d, ["commit", "-q", "-m", "ignore"]);
+  // B is active and keeps an ignored file: git status never shows it
+  promptHook(d, "bbbb", "x");
+  bearbeitet(d, "bbbb", ".env.local", "SECRET=1\n");
+  for (const c of ["git clean -fdx", "git clean -fX", "git clean -x -f", "git clean -fe y -x"]) {
+    const r = preMit(d, "aaaa", c);
+    assert.ok(gestoppt(r), c);
+    assert.match(grund(r), /Session bbbb/, c);
+  }
+  for (const c of ["git clean -fd", "git clean -fe x", "git clean -f --exclude x"]) assert.ok(laeuft(preMit(d, "aaaa", c)), c);
+  // ended: the rule of 1.3.5 holds only while the other session is active
+  lauf(d, "ende", { session_id: "bbbb" });
+  assert.ok(laeuft(preMit(d, "aaaa", "git clean -fdx")));
+});
+
+test("the hook's git status leaves the index alone: no index.lock beside a foreign commit (H2)", MIT_GIT, () => {
+  const d = gitRepo();
+  bearbeitet(d, "bbbb", "a.ts");
+  // b.ts unchanged, but with a new mtime: a status with optional locks refreshes the index and writes it
+  const spaeter = new Date(Date.now() + 60_000);
+  utimesSync(join(d, "b.ts"), spaeter, spaeter);
+  const index = join(d, ".git", "index");
+  const vorher = statSync(index).mtimeMs;
+  assert.ok(gestoppt(preMit(d, "aaaa", "git stash")));
+  assert.equal(statSync(index).mtimeMs, vorher);
+});
+
+// entries as Claude Code writes them: each prompt that begins a turn carries its turnPosition
+const inRunde = (o, n) => ({ ...o, turnPosition: { promptIndex: 1, turnIndex: n } });
+const auftrag = (text, n) => inRunde({ ...vomPanel(text), turnOrigin: "system" }, n);
+const meldung = (n) => inRunde({ ...notiz("b9", "completed"), origin: { kind: "task-notification" }, turnOrigin: "task_notification" }, n);
+const kollege = (n) => inRunde({ type: "user", isMeta: true, origin: { kind: "peer" }, turnOrigin: "peer", timestamp: stempel(), message: { role: "user", content: "Another Claude session sent a message: baum frei" } }, n);
+const abgebrochen = () => ({ type: "user", timestamp: stempel(), message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] } });
+// a task-notification in the middle of the running answer: an attachment, no prompt of its own
+const zwischendurch = () => ({ type: "attachment", timestamp: stempel(), attachment: { type: "queued_command", prompt: "<task-notification>\n<task-id>b9</task-id>\n<status>completed</status>\n</task-notification>" } });
+const NOTIZ_TEXT = "<task-notification>\n<task-id>b9</task-id>\n<status>completed</status>\n</task-notification>";
+
+test("personPruefen: the word lapses with a turn the person did not begin (M1), a summary counts for nobody (L3)", () => {
+  const d = repo();
+  const ab = Date.now() - MIN;
+  const wort = inRunde(getippt("baum frei"), 1);
+  const zusammenfassung = (text, n) => inRunde({ type: "user", isCompactSummary: true, turnOrigin: "human", timestamp: stempel(), message: { role: "user", content: text } }, n);
+  for (const [name, eintraege, erwartet] of [
+    ["dann ein Auftrag des Panels", [wort, auftrag("räum auf", 2)], "fehlt"],
+    ["dann eine Meldung als neue Runde", [wort, meldung(2)], "fehlt"],
+    ["dann ein Kollege", [wort, kollege(2)], "fehlt"],
+    ["dann Esc", [wort, abgebrochen()], "fehlt"],
+    ["Meldung mitten in der Antwort", [wort, abgelehnt("t1"), zwischendurch()], "ja"],
+    ["Zusammenfassung mitten in der Antwort", [wort, zusammenfassung("Zusammenfassung", 1)], "ja"],
+    ["Zusammenfassung mit dem Wort", [inRunde(getippt("x"), 1), zusammenfassung("baum frei\nweiter", 2)], "fehlt"],
+  ]) {
+    assert.equal(personPruefen(verlauf(d, `${name}.jsonl`, eintraege), "baum", ab), erwartet, name);
+  }
+});
+
+test("baum frei does not outlive Esc into a turn the person did not begin (M1)", MIT_GIT, () => {
+  for (const [name, folgt] of [
+    ["Panel", auftrag("Auftrag: räum den Baum auf", 2)],
+    ["Meldung", meldung(2)],
+    ["Kollege", kollege(2)],
+  ]) {
+    const d = gitRepo();
+    bearbeitet(d, "bbbb", "a.ts");
+    lauf(d, "ende", { session_id: "bbbb" });
+    const eintraege = [inRunde(getippt("baum frei\nsetz a.ts zurück"), 1)];
+    const v = verlauf(d, "aaaa.jsonl", eintraege);
+    promptHook(d, "aaaa", "baum frei\nsetz a.ts zurück", v);
+    // Esc: no Stop hook. The next turn comes from elsewhere
+    appendFileSync(v, zeile(folgt));
+    const text = typeof folgt.message.content === "string" ? folgt.message.content : folgt.message.content[0].text;
+    promptHook(d, "aaaa", text, v);
+    assert.ok(gestoppt(preMit(d, "aaaa", "git reset --hard", { transcript_path: v })), name);
+    // the transcript alone decides as well, whatever note there is
+    writeFileSync(freigabe(d, "baum", "aaaa"), JSON.stringify({ art: "baum", at: Date.now(), bis: Date.now() + 30 * MIN }));
+    assert.ok(gestoppt(preMit(d, "aaaa", "git reset --hard", { transcript_path: v })), `${name}, Notiz geschrieben`);
+  }
+});
+
+test("a task-notification during the running answer leaves baum frei in force (M1)", MIT_GIT, () => {
+  const d = gitRepo();
+  bearbeitet(d, "bbbb", "a.ts");
+  const v = verlauf(d, "aaaa.jsonl", [inRunde(getippt("baum frei"), 1)]);
+  promptHook(d, "aaaa", "baum frei", v);
+  appendFileSync(v, zeile(abgelehnt("t1")) + zeile(zwischendurch()));
+  promptHook(d, "aaaa", NOTIZ_TEXT, v);
+  assert.ok(laeuft(preMit(d, "aaaa", "git reset --hard", { transcript_path: v })));
+  // any other prompt ends it in the prompt hook already
+  promptHook(d, "aaaa", "mach noch x", v);
+  assert.equal(existsSync(freigabe(d, "baum", "aaaa")), false);
+});
+
+test("sperren aufheben does not outlive Esc into a turn the person did not begin (M1)", OPT, () => {
+  const d = repo();
+  assert.equal(hook(d, "pre", "bbbb", "npm run db:test").status, 0);
+  const v = verlauf(d, "aaaa.jsonl", [inRunde(getippt("sperren aufheben"), 1)]);
+  promptHook(d, "aaaa", "sperren aufheben", v);
+  // Esc before any step: neither the pre hook nor the Stop hook came
+  appendFileSync(v, zeile(auftrag("Auftrag: weiter", 2)));
+  promptHook(d, "aaaa", "Auftrag: weiter", v);
+  lauf(d, "pre", { session_id: "aaaa", tool_use_id: "t9", transcript_path: v, tool_input: { command: "echo x" } });
+  assert.equal(sperre(d, "dbtest").sitzung, "bbbb");
+  writeFileSync(freigabe(d, "alle", "aaaa"), JSON.stringify({ art: "alle", at: Date.now(), bis: Date.now() + 30 * MIN }));
+  lauf(d, "pre", { session_id: "aaaa", tool_use_id: "t10", transcript_path: v, tool_input: { command: "echo x" } });
+  assert.equal(sperre(d, "dbtest").sitzung, "bbbb");
+});
+
+test("a compaction's summary that starts with the word releases nothing (L3)", MIT_GIT, () => {
+  const d = gitRepo();
+  bearbeitet(d, "bbbb", "a.ts");
+  writeFileSync(freigabe(d, "baum", "aaaa"), JSON.stringify({ art: "baum", at: Date.now(), bis: Date.now() + 30 * MIN }));
+  const summary = { type: "user", isCompactSummary: true, turnOrigin: "human", timestamp: stempel(), message: { role: "user", content: "baum frei\nThis session is being continued" } };
+  const v = verlauf(d, "aaaa.jsonl", [getippt("x"), summary]);
+  assert.ok(gestoppt(preMit(d, "aaaa", "git reset --hard", { transcript_path: v })));
+});
+
+test("a new branch at HEAD and a checkout of the own file run; a switch of the tree does not (M2)", MIT_GIT, () => {
+  const d = gitRepo();
+  bearbeitet(d, "bbbb", "b.ts");
+  bearbeitet(d, "aaaa", "a.ts");
+  const zweig = git(d, ["rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim();
+  for (const c of ["git checkout -b neu", "git switch -c neu", "git checkout -qb neu 2>&1", "git switch --create=neu --no-track", "git checkout a.ts", "git checkout HEAD a.ts", "git checkout -f a.ts"]) {
+    assert.ok(laeuft(preMit(d, "aaaa", c)), c);
+  }
+  for (const c of [`git checkout ${zweig}`, "git checkout -b neu HEAD~0", "git switch -c neu HEAD", "git checkout -f -b neu", "git switch -c neu --discard-changes", "git checkout b.ts", "git checkout HEAD b.ts", "git checkout a.ts b.ts", "git checkout nirgends.ts"]) {
+    assert.ok(gestoppt(preMit(d, "aaaa", c)), c);
+  }
 });
