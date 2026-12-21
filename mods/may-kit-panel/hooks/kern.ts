@@ -1788,29 +1788,48 @@ export const WORTLAUT_ZEICHEN = 1200
 /** How much of the controller's text before a prompt goes with it. */
 export const VORHER_ZEICHEN = 400
 
-// ---------- What the person read before a word (K4, K11, review 2026-12-21) ----------
+// ---------- What the person read before a word (K4, K11, review 2026-12-21, review 05233ff) ----------
 // Markdown shows not all of an answer: a comment, a link reference definition, a link's target and title, an
 // image and raw HTML (<details>, a hidden span) stay out of sight. None of it may go along as what the person read
 // before their "yes": the answer is plain text of the controller's model, no write access needed to plant a line.
+// The rule both ways (review 05233ff, H1 and L2): a part is taken out only where CommonMark and marked (the reader
+// Claude Code renders with) both hide it; whatever the panel cannot tell apart gives no "before" at all, never a
+// shortened one: text left out can be the visible condition or the later question the person answered.
 
 /** The machine lines of an answer, the same list as the hint parsers read (K11): they are no part of what was asked. */
 const MASCHINENZEILE = /^(?:\*\*(?:Compact now|Jetzt komprimieren|Komprimieren jetzt|Next|Weiter|Model|Modell):\*\*|Plan:|Phase:|WORKER ORDER\b|ARBEITER-AUFTRAG\b|OPUS ESCALATION RECOMMENDED$|OPUS-ESKALATION EMPFOHLEN$)/i
-/** An HTML comment; one never closed runs to the end of the text (it hides all of it). */
-const HTML_KOMMENTAR = /<!--[\s\S]*?(?:-->|$)/g
-/** The marks of block quotes and list items in front of a line: a definition inside them is one all the same. */
+/** The marks of block quotes and list items in front of a line, loosely: to see what the line itself starts with. */
 const CONTAINER = /^(?:(?:>[ \t]?|[-*+][ \t]+|\d{1,9}[.)][ \t]+)[ \t]*)*/
-/** The start of a link reference definition (`[x]: …`; the "comment" `[//]: # (…)` is one). */
-const REFERENZ = /^\[(?:[^\]\\\n]|\\.)+\]:/
 /**
- * A whole definition (CommonMark): label, destination (on the next line too), a title in "", '' or () that may run
- * over lines; it ends at a line's end. Text behind its title on the same line makes it none, and the line is shown.
+ * The same marks as a reader takes them: at most three blanks before each, one after `>`, one to four after a list
+ * mark. More (indented code) or a tab is not taken apart: the line then starts with no definition or comment (fail-closed).
  */
-const REFERENZ_GANZ = /^\[(?:[^\]\\\n]|\\.)+\]:[ \t]*\n?[ \t]*(?:<[^<>\n]*>|[^\s<]\S*)(?:[ \t]*\n?[ \t]*(?:"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|\((?:[^()\\]|\\[\s\S])*\)))?[ \t]*(?=\n|$)/
-/** An inline link's or image's target with an optional title: `(url)`, `(<a b>)`, `(url "title")`. */
-const ZIEL = String.raw`\(\s*(?:<[^<>\n]*>|[^\s()<]*(?:\([^\s()]*\)[^\s()<]*)*)(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)`
-const BILD = new RegExp(String.raw`!\[[^\[\]]*\]` + ZIEL, 'g')
-const LINK = new RegExp(String.raw`\[([^\[\]]*)\]` + ZIEL, 'g')
-const REFLINK = /\[([^\[\]]+)\]\[[^\[\]]*\]/g
+const CONTAINER_STRENG = /^[ ]{0,3}(?:(?:>[ ]?|[-*+][ ]|\d{1,9}[.)][ ])[ ]{0,3})*/
+/** The block quote marks in front of a further line of a paragraph. */
+const ZITAT_MARKEN = /^(?:[ ]{0,3}>[ ]?)*/
+/** A line that starts a block of its own and so ends a paragraph (heading, rule, list item, HTML, fence). */
+const BLOCKSTART = /^[ ]{0,3}(?:#{1,6}(?:[ \t]|$)|([-*_])(?:[ \t]*\1){2,}[ \t]*$|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|<|`{3,}|~{3,})/
+/**
+ * A whole link reference definition as both readers take it (marked 18 and CommonMark 0.31 agree on all it matches):
+ * a label on one line (marked also takes one over lines: that is left to the `]:` check, H1), the destination (on the
+ * next line too), a title in "", '' or () that may run over lines but not over a blank one, then the end of a line.
+ * Blanks after the colon and before the title only (marked), parentheses in the destination only balanced and no
+ * backslash in it (CommonMark), the label at most 999 characters with no bracket and not only blanks.
+ */
+const REFERENZ_GANZ = new RegExp(
+  String.raw`^\[(?!\s*\])(?:\\[^\n]|[^\[\]\\\n]){1,999}\]:[ ]*(?:\n[ \t]*)?` +
+    String.raw`(?:<(?:\\[^\n]|[^\n<>\\])*>|(?!<)(?:[^\s()\\\x00-\x1f\x7f]|\([^\s()\\\x00-\x1f\x7f]*\))+)` +
+    String.raw`(?:(?:[ ]+(?:\n[ \t]*)?|[ ]*\n[ \t]*)(?:"(?:\\[^\n]|[^"\\\n]|\n(?![ \t]*\n))*"|'(?:\\[^\n]|[^'\\\n]|\n(?![ \t]*\n))*'|\((?:\\[^\n]|[^()\\\n]|\n(?![ \t]*\n))*\)))?` +
+    String.raw`[ ]*(?=\n|$)`,
+)
+/** An inline link's target with an optional title, on one line: `(url)`, `(<a b>)`, `(url "title")`. */
+const ZIEL = String.raw`\([ \t]*(?:<[^<>\n]*>|[^\s()<]*(?:\([^\s()]*\)[^\s()<]*)*)(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t]*\)`
+const LINK = new RegExp(String.raw`\[([^\[\]\n]*)\]` + ZIEL, 'g')
+/**
+ * An image (`![`) or a reference link (`[text][label]`): whether a reader shows the alt text, or the label as text, the
+ * panel cannot tell, so either gives no "before" (review 05233ff, L2).
+ */
+const BILD_ODER_REFLINK = /!\[|\]\[/
 /** An autolink shows its address; one with a backtick in it is left alone, so it cannot shift the code spans. */
 const AUTOLINK = /<(?:https?|mailto):[^<>\s`]*>/gi
 /**
@@ -1818,21 +1837,102 @@ const AUTOLINK = /<(?:https?|mailto):[^<>\s`]*>/gi
  * whole tag on purpose: the start of one is enough, also a placeholder like `<name>` in prose (no "before": fail-closed).
  */
 const ROHES_HTML = /<[A-Za-z/!?]/
-/** A link or image the patterns above did not take apart (a title over two lines, brackets inside): fail-closed. */
+/** A link the patterns above did not take apart (a title over two lines, brackets inside): fail-closed. */
 const LINKREST = /\]\(/
+/**
+ * What is left of a link reference definition the panel did not take out (a label over two lines, one in the middle of
+ * a paragraph, a tab, a destination one reader takes and the other not): fail-closed (review 05233ff, H1). Looked for
+ * in the text as written, code spans included: a definition is found before them, a backtick does not hide it.
+ */
+const DEFINITIONSREST = /\]:/
+/**
+ * What changes how a line shows without being seen: bidi embeddings, overrides and isolates (the person reads the
+ * text the other way round), the interlinear annotation marks, and control characters (a terminal's escape sequence,
+ * a carriage return that writes over the line). Any of them gives no "before" (review 05233ff, H1).
+ */
+const VERSTELLT = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069\uFFF9-\uFFFB]/
+const UNSICHTBAR_EINS = new RegExp(UNSICHTBAR.source)
+/** A comment that closes at once (`<!-->`, `<!--->`): readers end it there or at the next `-->` (fail-closed). */
+const KURZKOMMENTAR = /^<!---?>/
+/** A numeric character reference (`&#x202E;`, `&#8238;`): a reader shows the character, the panel the digits. */
+const ZEICHENREFERENZ = /&#(?:[xX]([0-9a-fA-F]{1,6})|(\d{1,7}));/g
 
-/** How many lines from `i` on a link reference definition takes (0: none, the line is shown as text). */
-function referenzZeilen(z: Zeile[], i: number): number {
-  const teile: string[] = []
-  for (let j = i; j < z.length; j++) {
-    const l = z[j]!
-    if (l.art !== 'frei' && l.art !== 'zitat') break
-    const innen = l.t.replace(CONTAINER, '')
-    if (j > i && innen === '') break
+/** Whether a reference in the text stands for something that changes the line or shows nothing (fail-closed). */
+function verstellteReferenz(s: string): boolean {
+  for (const m of s.matchAll(ZEICHENREFERENZ)) {
+    const cp = m[1] !== undefined ? parseInt(m[1], 16) : Number(m[2])
+    if (cp > 0x10ffff) continue
+    const c = String.fromCodePoint(cp)
+    if (VERSTELLT.test(c) || UNSICHTBAR_EINS.test(c)) return true
+  }
+  return false
+}
+
+/**
+ * How many lines from `i` on a link reference definition takes, as both readers take it: 0 none (the line is shown
+ * as text, the `]:` check decides), -1 one the panel cannot judge (a further line of it outside its block quote: a
+ * lazy line one reader takes into it). Only called where a paragraph begins: a definition cannot interrupt one.
+ */
+function referenzZeilen(roh: readonly string[], i: number): number {
+  const p = CONTAINER_STRENG.exec(roh[i]!)![0]
+  const erste = roh[i]!.slice(p.length)
+  if (!erste.startsWith('[')) return 0
+  // a list item right below a line of text: CommonMark lets "2)" go on the paragraph, marked starts a list (fail-closed)
+  if (/[-*+.)]/.test(p) && i > 0 && roh[i - 1]!.trim() !== '') return 0
+  const tiefe = (p.match(/>/g) ?? []).length
+  const teile = [erste]
+  const lose = [false]
+  for (let j = i + 1; j < roh.length; j++) {
+    const q = ZITAT_MARKEN.exec(roh[j]!)![0]
+    const innen = roh[j]!.slice(q.length)
+    const t = (q.match(/>/g) ?? []).length
+    // a blank line, a deeper quote or another block ends the paragraph; a shallower quote is a lazy line
+    if (innen.trim() === '' || t > tiefe || BLOCKSTART.test(innen)) break
     teile.push(innen)
+    lose.push(t !== tiefe)
   }
   const m = REFERENZ_GANZ.exec(teile.join('\n'))
-  return m ? m[0].split('\n').length : 0
+  if (!m) return 0
+  const k = m[0].split('\n').length
+  return lose.slice(0, k).some(Boolean) ? -1 : k
+}
+
+/**
+ * The comments in the middle of a line (`a <!-- b --> c`), outside code spans, taken out. null where one cannot be
+ * judged: never closed (marked hides the rest, CommonMark shows it), over a line's end (the lines around it may be
+ * blocks of their own), a backtick inside (it may pair otherwise), code spans the panel cannot pair (review 05233ff, L2).
+ */
+function ohneKommentare(s: string): string | null {
+  if (!s.includes('<!--')) return s
+  const blank = ohneCodeSpannen(s)
+  if (blank === null) return null
+  let aus = ''
+  let i = 0
+  for (;;) {
+    const a = blank.indexOf('<!--', i)
+    if (a < 0) break
+    // `<!-->` and `<!--->`: a whole comment to CommonMark 0.31, the start of a longer one to others
+    if (KURZKOMMENTAR.test(s.slice(a))) return null
+    const e = s.indexOf('-->', a + 4)
+    if (e < 0) return null
+    const innen = s.slice(a, e + 3)
+    if (innen.includes('\n') || innen.includes('`')) return null
+    aus += s.slice(i, a)
+    i = e + 3
+  }
+  return aus + s.slice(i)
+}
+
+/** The inline links with their target and title out, their text kept; found outside code spans only. */
+function ohneLinkziele(s: string, blank: string): string {
+  let aus = ''
+  let i = 0
+  for (const m of blank.matchAll(LINK)) {
+    const a = m.index!
+    aus += s.slice(i, a) + s.slice(a + 1, a + 1 + m[1]!.length)
+    i = a + m[0].length
+  }
+  return aus + s.slice(i)
 }
 
 /**
@@ -1885,9 +1985,11 @@ function ohneCodeSpannen(s: string): string | null {
 
 /**
  * Whether the text still holds something markdown shows otherwise than written: raw HTML outside code spans and
- * autolinks, or a link left whole. The whole text counts, not only the window (a <div hidden> may open before it).
+ * autolinks, a link left whole, what is left of a link reference definition, a character that turns or overwrites the
+ * line. The whole text counts, not only the window (a <div hidden> may open before it).
  */
 function verbirgt(s: string): boolean {
+  if (DEFINITIONSREST.test(s) || VERSTELLT.test(s) || verstellteReferenz(s)) return true
   const pruef = (ohneCodeSpannen(s) ?? s).replace(AUTOLINK, ' ')
   return ROHES_HTML.test(pruef) || LINKREST.test(pruef)
 }
@@ -1895,40 +1997,111 @@ function verbirgt(s: string): boolean {
 /**
  * The end of a controller's answer as the person read it before typing: without code fences (orders, commands), the
  * machine blocks (REVIEW RECOMMENDATION, compact and model hints, escalation, WORKER ORDER headers) and what markdown
- * does not show (K4: comments, link reference definitions, link targets and titles, images), the last
- * VORHER_ZEICHEN characters. That is where the open point or question stands (output style: machine blocks last).
- * Raw HTML anywhere gives none: what a tag hides is not for the panel to judge. A fence left open gives none.
+ * does not show (K4: comments, link reference definitions, link targets and titles), the last VORHER_ZEICHEN
+ * characters. That is where the open point or question stands (output style: machine blocks last).
+ * None where the panel cannot judge what the person saw (review 05233ff, H1, L2): raw HTML anywhere, an image or a
+ * reference link, a fence left open, a comment or a definition it cannot place, a character that turns the line.
+ * Read line by line as a reader does: a fence hides a comment's start, a comment hides a fence (CommonMark: whichever
+ * opens first), so neither is taken out before the other is known.
  */
 export function controllerVorher(antwort: string): string {
-  // a fence is the one gliedern knows (CommonMark: ```` around ``` closes only with ````; review e6c8479, L1)
-  const z = gliedern(String(antwort ?? '').replace(HTML_KOMMENTAR, ''))
-  const letzte = z.at(-1)
-  // a fence left open swallowed the end: what remains is an earlier part, maybe another question
-  if (letzte && letzte.block > 0 && z.filter(l => l.block === letzte.block && l.art === 'zaun').length < 2) return ''
+  const roh = String(antwort ?? '').split(/\r?\n/)
   const zeilen: string[] = []
+  // the fence open (its run, as gliedern: ```` around ``` closes only with ````; review e6c8479, L1), a comment open
+  let zaun: string | null = null
+  let kommentar = false
+  // where a paragraph may begin: a link reference definition stands only there (CommonMark, marked)
+  let absatzAnfang = true
   let block = false
-  for (let i = 0; i < z.length; i++) {
-    const { t, art } = z[i]!
-    if (art !== 'frei' && art !== 'zitat') continue
+  for (let i = 0; i < roh.length; i++) {
+    const r = roh[i]!
+    if (kommentar) {
+      // the HTML block ends with the line that holds `-->`; what follows on it is part of the block: shown or not, unknown
+      const e = r.indexOf('-->')
+      if (e < 0) continue
+      kommentar = false
+      if (r.slice(e + 3).trim() !== '') return ''
+      absatzAnfang = true
+      continue
+    }
+    const zl = r.match(ZAUNLINIE)
+    // a tab in front of a fence makes it indented code to a reader, a fence to gliedern
+    if (zl && /^ *\t/.test(r)) return ''
+    if (zaun !== null) {
+      if (zl && zl[1]![0] === zaun[0] && zl[1]!.length >= zaun.length && zl[2]!.trim() === '') zaun = null
+      absatzAnfang = true
+      continue
+    }
+    if (zl) {
+      zaun = zl[1]!
+      absatzAnfang = true
+      continue
+    }
+    const t = r.trim()
+    const innen = t.replace(CONTAINER, '')
+    // a fence in a quote or a list item (or indented): its info string is not shown, its end the panel does not follow
+    if (/^(?:`{3,}(?=[^`]*$)|~{3,})/.test(innen)) return ''
+    // a comment at a line's start is an HTML block (it interrupts a paragraph): hidden up to the end of its line with
+    // `-->`. Over lines only at the very start of a line: in a quote or a list item the lines after it may be outside.
+    if (innen.startsWith('<!--')) {
+      const p = CONTAINER_STRENG.exec(r)![0]
+      if (!r.slice(p.length).startsWith('<!--') || KURZKOMMENTAR.test(r.slice(p.length))) return ''
+      const e = r.indexOf('-->', p.length + 4)
+      if (e >= 0) {
+        if (r.slice(e + 3).trim() !== '') return ''
+        absatzAnfang = true
+        continue
+      }
+      if (p !== '') return ''
+      kommentar = true
+      continue
+    }
+    if (t === '') {
+      block = false
+      absatzAnfang = true
+      zeilen.push('')
+      continue
+    }
     if (/^(REVIEW RECOMMENDATION|REVIEW-EMPFEHLUNG)\b/.test(t)) {
       block = true
+      absatzAnfang = false
       continue
     }
     if (block && t.startsWith('- ')) continue
     block = false
-    if (MASCHINENZEILE.test(t)) continue
-    if (REFERENZ.test(t.replace(CONTAINER, ''))) {
-      const n = referenzZeilen(z, i)
+    if (MASCHINENZEILE.test(t)) {
+      absatzAnfang = false
+      continue
+    }
+    if (innen.startsWith('[')) {
+      const n = absatzAnfang ? referenzZeilen(roh, i) : 0
+      if (n < 0) return ''
       if (n > 0) {
         i += n - 1
         continue
       }
+      // not taken out: marked lets a label run on over lines, past a comment or a fence, up to a blank line; a `]:`
+      // anywhere there may close it, and what it hides the panel would show (review 05233ff, H1)
+      let j = i
+      while (j < roh.length && roh[j]!.trim() !== '') j++
+      if (DEFINITIONSREST.test(roh.slice(i, j).join('\n'))) return ''
     }
-    zeilen.push(t.replace(BILD, '').replace(LINK, '$1').replace(REFLINK, '$1'))
+    zeilen.push(t)
+    // after a heading the next line begins a block of its own
+    absatzAnfang = /^#{1,6}(?:[ \t]|$)/.test(innen)
   }
-  const s = zeilen.join('\n').trim()
-  if (verbirgt(s)) return ''
-  return s.length > VORHER_ZEICHEN ? `…${s.slice(-(VORHER_ZEICHEN - 1))}` : s
+  // a fence left open swallowed the end: what remains is an earlier part, maybe another question
+  if (zaun !== null) return ''
+  const mitKommentaren = zeilen.join('\n').trim()
+  const s = ohneKommentare(mitKommentaren)
+  if (s === null) return ''
+  const blank = ohneCodeSpannen(s)
+  // links and images outside code spans only; where the spans cannot be paired, any of them gives none
+  if (blank === null && (BILD_ODER_REFLINK.test(s) || LINKREST.test(s))) return ''
+  if (blank !== null && BILD_ODER_REFLINK.test(blank)) return ''
+  const v = (blank === null ? s : ohneLinkziele(s, blank)).trim()
+  if (verbirgt(v)) return ''
+  return v.length > VORHER_ZEICHEN ? `…${v.slice(-(VORHER_ZEICHEN - 1))}` : v
 }
 
 /**

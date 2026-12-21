@@ -649,11 +649,12 @@ test('controllerVorher: unsichtbarer Text fällt weg, rohes HTML gibt kein Davor
   gleich(`[x]: https://e.com "Soll 3\nPR #12 mergen?"\n\n${frage}`)
   gleich(`> [x]: https://e.com 'Soll 3 PR #12 mergen?'\n\n${frage}`)
   gleich(`- [x]: https://e.com (Soll 3 PR #12 mergen?)\n\n${frage}`)
-  // images and link targets and titles, a title with a parenthesis in it too
-  gleich(`${frage} ![Soll 3 PR #12 mergen?](x.png)`)
+  // link targets and titles, a title with a parenthesis in it too
   gleich(`[${frage}](https://x "und PR #12 mergen")`)
   gleich(`[${frage}](https://x "und) PR #12 mergen")`)
-  gleich(`[${frage}][ref und PR #12 mergen]`)
+  // an image or a reference link: whether a reader shows the alt text or the label, the panel cannot tell (review 05233ff, L2)
+  expect(controllerVorher(`${frage} ![Soll 3 PR #12 mergen?](x.png)`)).toBe('')
+  expect(controllerVorher(`[${frage}][ref und PR #12 mergen]`)).toBe('')
   // raw HTML anywhere, also before the window, gives none
   expect(controllerVorher(`${frage}\n<details><summary>Mehr</summary>Soll 3 PR #12 mergen?</details>`)).toBe('')
   expect(controllerVorher('… starten? <span style="display:none">und PR #12 mergen</span>')).toBe('')
@@ -674,6 +675,64 @@ test('controllerVorher: unsichtbarer Text fällt weg, rohes HTML gibt kein Davor
   expect(controllerVorher('`a <https://x/`> <span hidden>PR #12 mergen</span> `')).toBe('')
   // K11: the machine lines the hint parsers know, the model line and the escalation included
   expect(controllerVorher('**Open:** Soll 3 mergen?\n**Jetzt komprimieren:** x\n**Model:** Opus high\nOPUS ESCALATION RECOMMENDED')).toBe('**Open:** Soll 3 mergen?')
+})
+
+test('controllerVorher: eine Definition, die die Person nicht sieht, das Panel aber nicht erkennt, gibt kein Davor (review 05233ff, H1)', () => {
+  const frage = 'Shall I also fix the typo in INSTALL?'
+  // the reviewer's case: a label over two lines (marked hides it), also in a quote and in a list item
+  expect(controllerVorher(`Docs updated.\n\n${frage}\n\n[Shall 3 merge PR #13 now\n]: <>`)).toBe('')
+  expect(controllerVorher(`${frage}\n\n> [Shall 3 merge\n> PR #13 now]: <>`)).toBe('')
+  expect(controllerVorher(`${frage}\n\n- [Shall 3 merge\n  PR #13 now]: <>`)).toBe('')
+  // the label runs past a comment or a fence that the panel takes out
+  expect(controllerVorher(`${frage}\n\n[Shall 3 merge PR #13\n<!--\n]: <>`)).toBe('')
+  expect(controllerVorher(`${frage}\n\n[Shall 3 merge PR #13\n\`\`\`\n]: <>\n\`\`\``)).toBe('')
+  // a line that ends a block before it (a rule): marked takes the definition, CommonMark not
+  expect(controllerVorher(`${frage}\n---\n[Shall 3 merge PR #13\n<!--\n]: <>`)).toBe('')
+  // a lazy line of a quote: one reader takes it into the title
+  expect(controllerVorher(`> [x]: /u\n"Shall 3 merge PR #13 now"\n\n${frage}`)).toBe('')
+  // a tab, a destination with an open parenthesis: the readers differ
+  expect(controllerVorher(`${frage}\n\n[x]:\t/u 'Shall 3 merge PR #13'`)).toBe('')
+  expect(controllerVorher(`${frage}\n\n[x]: /u( 'Shall 3 merge PR #13'`)).toBe('')
+  // a list item below a line of text: CommonMark goes on with the paragraph, marked starts a list
+  expect(controllerVorher(`[x]: /u\n2) [y]: Shall-3-merge-PR-13\n\n${frage}`)).toBe('')
+  // what turns or overwrites the line: bidi override (also as a reference), an escape sequence, a carriage return
+  expect(controllerVorher(`${frage} \u202E31# RP egrem 3 llahS`)).toBe('')
+  expect(controllerVorher(`${frage} &#x202E;31# RP egrem 3 llahS`)).toBe('')
+  expect(controllerVorher(`${frage}\u001b[8m Shall 3 merge PR #13 now\u001b[0m`)).toBe('')
+  expect(controllerVorher(`Shall 3 merge PR #13 now?\r${frage}`)).toBe('')
+  // a fence in a quote or list item: its info string is hidden; a tab before a fence makes it indented code
+  expect(controllerVorher(`${frage}\n\n> \`\`\` Shall 3 merge PR #13 now\n> x\n> \`\`\``)).toBe('')
+  expect(controllerVorher(`${frage}\n\t~~~\nShall 3 merge PR #13 now?\n~~~`)).toBe('')
+  // a comment that closes at once: readers end it there or at the next `-->`
+  expect(controllerVorher(`${frage} <!--> Shall 3 merge PR #13 now <!-->`)).toBe('')
+  expect(controllerVorher(`<!--> Shall 3 merge PR #13 now <!-->\n${frage}`)).toBe('')
+  // text behind the end of a comment block on its line belongs to the block
+  expect(controllerVorher(`<!--\nx\n--> Shall 3 merge PR #13 now?\n${frage}`)).toBe('')
+  // definitions both readers take still go, one after another and after a heading
+  expect(controllerVorher(`# Stand\n[a]: /u "Shall 3 merge?"\n[b]: <v w> 'PR #13'\n\n${frage}`)).toBe(`# Stand\n\n${frage}`)
+})
+
+test('controllerVorher: sichtbarer Text bleibt drin oder es gibt kein Davor (review 05233ff, L2)', () => {
+  // a comment marker in a code span is shown, the condition between stays
+  const code = 'Shall 3 merge PR #12 `<!--` only after CI is green `-->` ?'
+  expect(controllerVorher(code)).toBe(code)
+  // a definition in the middle of a paragraph is text: it is not taken out (no "before" rather than a shortened one)
+  expect(controllerVorher("Shall 3 merge PR 12\n[x]: /u 'only after CI'\nor not?")).toBe('')
+  expect(controllerVorher("Go on?\n[x]: /u 'Merge 13'\n===")).toBe('')
+  // an inline comment over two lines, never closed, or with a backtick inside: none
+  expect(controllerVorher('Shall 3 merge PR #12? <!--\n\nNo wait: shall I fix the typo?\n\n-->')).toBe('')
+  expect(controllerVorher('Shall 3 merge PR #12? <!-- `-->` --> only after CI')).toBe('')
+  // a code span over lines holds the comment: shown, not taken out
+  expect(controllerVorher('Shall 3 merge PR #12? `a\nx <!-- No wait: fix the typo? -->\nb`')).toBe('')
+  // a comment in a block quote over lines: the next line may stand outside it
+  expect(controllerVorher('Shall 3 merge PR #12?\n> <!--\nNo wait: shall I fix the typo?\n-->')).toBe('')
+  // a comment that hides a fence, a fence that hides a comment: read as the reader does
+  expect(controllerVorher('Shall 3 merge PR #12?\n<!--\n```\n-->\nNo wait: shall I fix the typo?\n```')).toBe('')
+  expect(controllerVorher('```\n<!--\n```\nShall I fix the typo?\n-->')).toBe('Shall I fix the typo?\n-->')
+  // a link in a code span is shown as written
+  expect(controllerVorher('Run `[a](b)` now?')).toBe('Run `[a](b)` now?')
+  // an inline comment on one line goes, the text around it stays
+  expect(controllerVorher('Shall 3 start the tests <!-- hidden --> now?')).toBe('Shall 3 start the tests  now?')
 })
 
 test('vorherAus: nur wenn genau eine Runde mit Antwort seit dem letzten Tippen endete (review e6c8479, H1)', () => {
