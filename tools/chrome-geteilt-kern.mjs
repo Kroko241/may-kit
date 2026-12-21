@@ -474,12 +474,18 @@ export function fokusAbgeben(datei, pid = process.pid) {
  * What an answer of chrome-devtools-mcp (1.12.0) says about page ids: `{ ausgewaehlt, neuVerbunden }`.
  * The text of all text parts is read as lines: `## Pages` lists `<id>: <title> (<url>)` with ` [selected]` on the
  * selected one, and a first line "Note: the browser was restarted or reconnected" says that every page id is void.
- * The text can contain text of a page (a title with a line break, say), so it is never trusted by itself: more than
+ * The text can contain text of a page (a dialog message, a title), so it is never trusted by itself: more than
  * one `[selected]` line anywhere in it means it was tampered with (or is unclear) and yields no `ausgewaehlt`.
- * Only the answer of `new_page`, checked against the real new tab, ever adds an id to the own list.
+ * Only the answer of `new_page` ever adds an id to the own list, and only with `pruefung`
+ * `{ url, title, hoechste }` (the new tab as Chrome itself lists it, and the highest page id seen so far),
+ * which then also demands: every line of the last `## Pages` block is `<id>: <title> (<url>)` or `<id>: <url>`
+ * (so a title that broke the line is no list), the selected line names exactly the new tab's url, Chrome's title of
+ * the tab has no line break, and the selected id is higher than every other id of the block and than every id
+ * seen before (chrome-devtools-mcp numbers pages with one counter that only grows: McpContext.js `nextPageId++`).
+ * Returns `hoechste` too: the highest id of the checked block.
  */
-export function seitenIdsAus(antwort) {
-  const leer = { ausgewaehlt: null, neuVerbunden: false };
+export function seitenIdsAus(antwort, pruefung = null) {
+  const leer = { ausgewaehlt: null, neuVerbunden: false, hoechste: null };
   const teile = antwort?.result?.content;
   if (!Array.isArray(teile)) return leer;
   const text = teile.filter((t) => t && t.type === "text" && typeof t.text === "string").map((t) => t.text).join("\n");
@@ -488,10 +494,43 @@ export function seitenIdsAus(antwort) {
     const m = /^(\d+): .* \[selected\](?: isolatedContext=\S+)?$/.exec(z);
     return m ? [Number(m[1])] : [];
   });
-  return {
-    ausgewaehlt: gewaehlt.length === 1 ? gewaehlt[0] : null,
-    neuVerbunden: text.startsWith("Note: the browser was restarted or reconnected"),
-  };
+  const neuVerbunden = text.startsWith("Note: the browser was restarted or reconnected");
+  if (gewaehlt.length !== 1) return { ...leer, neuVerbunden };
+  if (!pruefung) return { ausgewaehlt: gewaehlt[0], neuVerbunden, hoechste: null };
+  const geprueft = strengePagesListe(text, pruefung);
+  return { ausgewaehlt: geprueft?.ausgewaehlt ?? null, neuVerbunden, hoechste: geprueft?.hoechste ?? null };
+}
+
+const URL_MUSTER = "[A-Za-z][A-Za-z0-9+.-]*:\\S*";
+const NUR_URL = new RegExp(`^${URL_MUSTER}$`);
+const TITEL_URL = new RegExp(`^(.*) \\((${URL_MUSTER})\\)$`);
+
+/** One line of a `## Pages` block: `{ id, url, gewaehlt }`, or null if it is none (see seitenIdsAus). */
+function seitenZeile(z) {
+  const m = /^(\d+): (.*?)( \[selected\])?(?: isolatedContext=\S+)?$/.exec(z);
+  if (!m) return null;
+  const url = NUR_URL.test(m[2]) ? m[2] : TITEL_URL.exec(m[2])?.[2];
+  return url ? { id: Number(m[1]), url, gewaehlt: Boolean(m[3]) } : null;
+}
+
+function strengePagesListe(text, { url, title = "", hoechste = 0 }) {
+  if (typeof url !== "string" || /[\r\n]/.test(String(title))) return null;
+  const zeilen = text.split("\n");
+  const kopf = zeilen.lastIndexOf("## Pages");
+  if (kopf < 0) return null;
+  const block = [];
+  for (let i = kopf + 1; i < zeilen.length && !zeilen[i].startsWith("## "); i++) {
+    if (zeilen[i] === "") continue;
+    const z = seitenZeile(zeilen[i]);
+    if (!z) return null;
+    block.push(z);
+  }
+  const gewaehlt = block.filter((z) => z.gewaehlt);
+  if (gewaehlt.length !== 1 || gewaehlt[0].url !== url) return null;
+  const rest = block.filter((z) => !z.gewaehlt).map((z) => z.id);
+  const id = gewaehlt[0].id;
+  if (id <= Math.max(hoechste, 0, ...rest)) return null;
+  return { ausgewaehlt: id, hoechste: id };
 }
 
 /**
@@ -575,6 +614,8 @@ export function starteProxy({
   const eigene = [];
   /** The pageIds of the MCP process of this session (its own counter) that this session opened. */
   const eigeneSeitenIds = new Set();
+  /** The highest page id of a checked new_page answer: every new page has a higher one. */
+  let hoechsteSeitenId = 0;
   /** Stop tools we wait for before the measurement lock goes back. */
   const gehalten = new Set();
   const nachArbeit = new Set();
@@ -700,8 +741,12 @@ export function starteProxy({
         // and the call demonstrably opened exactly one new tab (the same check as for the tab ids above). Anything
         // unclear leaves the list as it is: that session cannot use page tools then, which is the safe side.
         if (!misslungen && neu.length === 1) {
-          const gewaehlt = seitenIdsAus(antwort).ausgewaehlt;
-          if (gewaehlt !== null) eigeneSeitenIds.add(gewaehlt);
+          const tab = nachher?.find((p) => p.id === neu[0]);
+          const s = seitenIdsAus(antwort, { url: tab?.url, title: tab?.title ?? "", hoechste: hoechsteSeitenId });
+          if (s.ausgewaehlt !== null) {
+            eigeneSeitenIds.add(s.ausgewaehlt);
+            hoechsteSeitenId = s.hoechste;
+          } else protokoll("seiten-id nicht übernommen: Antwort passt nicht zum neuen Tab");
         }
         if (ids.length) {
           eigene.push(...ids);

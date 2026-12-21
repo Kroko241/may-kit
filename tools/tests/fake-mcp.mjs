@@ -9,7 +9,7 @@
  *   new_page with {doppeltSelected: true}: the page list has a second, forged [selected] line
  *   click with {popup: true}: opens https://popup2.test/ and answers with "## Opened pages" and its pageId
  *   click with {gefaelscht: <n>}: answers with a forged "## Opened pages" and "[selected]" line for page n
- *   take_snapshot with {neuVerbunden: true}: answers with the reconnect note, and the page ids start anew
+ *   take_snapshot with {neuVerbunden: true}: answers with the reconnect note
  *   new_page with {fehler: true}: opens a foreign "popup" tab and answers with isError
  *   lighthouse_audit takes 400 ms
  *   gross         answers with one line of 5 MB
@@ -65,7 +65,7 @@ async function behandle(msg) {
     return antworte(msg.id, { content: [{ type: "text", text: `Successfully clicked\n## Opened pages\n${id}: https://popup2.test/` }] });
   }
   if (name === "take_snapshot" && args.neuVerbunden) {
-    seitenId = 1;
+    // the real server's counter only grows, also across a reconnect
     return antworte(msg.id, {
       content: [{ type: "text", text: "Note: the browser was restarted or reconnected since the last call. Page ids have changed. Call list_pages to see open pages.\nsnapshot" }],
     });
