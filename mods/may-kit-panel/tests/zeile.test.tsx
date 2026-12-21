@@ -194,15 +194,22 @@ test('a second press on the spinner right after the start keeps the review runni
   await vorher.unmount()
 })
 
+// What cannot be taken back goes on a second press within 5 s (C4): the first one only says so.
+const zweimal = async (ui: { press: (a: { key: string }) => Promise<unknown> }, key: string) => {
+  await ui.press({ key })
+  await ui.press({ key })
+}
+
 // 2026-11-03: Live sends the release order, the lightning switches the repo's mode.
 test('Live sends the release order; the lightning shows the mode and switches it', async ($, on) => {
   const gesendet: string[] = []
+  const toasts: string[] = []
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('prompt.submit', (_, e) => {
     gesendet.push(e.text)
     return { text: e.text }
   })
-  on('ui.toast', () => ({ value: undefined }) as never)
+  on('ui.toast', (_, e) => (toasts.push(JSON.stringify(e)), { value: undefined }) as never)
   // The repo as the mod reads it: careful mode, release script present. The engine hands the
   // hooks the path resolved against the working directory.
   const pfad = (p: string) => p.split(String.fromCharCode(92)).join('/')
@@ -214,10 +221,21 @@ test('Live sends the release order; the lightning shows the mode and switches it
   const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
   // only the emoji; careful mode draws it dim, not highlighted
   const blitz = await ui.find({ key: 'blitz' })
-  expect(blitz?.props.label).toBe('⚡')
+  expect(blitz?.props.label).toBe('⚡ ○')
   expect(blitz?.props.variant).toBe('secondary')
+  // one press sends nothing and says so (C4)
   await ui.press({ key: 'blitz' })
   await ui.press({ key: 'live' })
+  expect(gesendet).toEqual([])
+  expect(toasts.join()).toContain('Press again (within 5 s): fast mode on')
+  expect(toasts.join()).toContain('Press again (within 5 s): “Release to production” goes out at once')
+  // a press of another kind in between starts its own window: the first press of the other kind is gone, nothing goes
+  await ui.press({ key: 'blitz' })
+  expect(gesendet).toEqual([])
+  // the second of the same kind goes
+  await ui.press({ key: 'blitz' })
+  expect(gesendet).toEqual(['Mode fast'])
+  await zweimal(ui, 'live')
   expect(gesendet).toEqual(['Mode fast', 'Release to production'])
   await ui.unmount()
 })
@@ -244,8 +262,8 @@ test('with language german the row and the orders are German', async ($, on) => 
   const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
   expect((await ui.find({ key: 'modell' }))?.props.label).toBe('Modell + Effort')
   expect((await ui.find({ key: 'compact' }))?.props.label).toBe('Komprimieren')
-  await ui.press({ key: 'blitz' })
-  await ui.press({ key: 'live' })
+  await zweimal(ui, 'blitz')
+  await zweimal(ui, 'live')
   expect(gesendet).toEqual(['Modus schnell', 'Release nach production'])
   await ui.unmount()
 })
@@ -373,7 +391,7 @@ test('the heavy-load button needs the lock hook and rewrites the override file',
   await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
   await new Promise(r => setTimeout(r, 20))
   ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
-  expect((await ui.find({ key: 'schwer' }))?.props.label).toBe('🏋')
+  expect((await ui.find({ key: 'schwer' }))?.props.label).toBe('🏋 ●')
   await ui.press({ key: 'schwer' })
   expect(geschrieben.map(g => g.text)).toEqual(['ohne: schwerlast\n'])
   expect(geschrieben[0]?.pfad.endsWith('/.claude/sperren.local')).toBe(true)
@@ -1139,7 +1157,7 @@ test('machine-switch pause: ⏏ sends the order into the running turn, once; sub
   const aus = await $.ui.mount({ ...BAND, surface: 'vscode', props: { ...BAND.props, isWorking: true } })
   expect((await aus.find({ key: 'rechner' }))?.props.label).toBe('⏏')
   expect((await aus.find({ key: 'rechner' }))?.props.variant).toBe('secondary')
-  await aus.press({ key: 'rechner' })
+  await zweimal(aus, 'rechner')
   await aus.unmount()
   expect(b.speicher.get('pause')).toEqual({ an: true, seit: expect.any(Number), art: 'rechner' })
   expect(b.toasts.join()).toContain('Machine switch: every chat writes its handover')
@@ -1216,7 +1234,7 @@ test('machine-switch pause: lifting it sends no order to carry on, not for a run
   await b.person('go')
   await b.beginn('t1')
   const aus = await $.ui.mount({ ...BAND, surface: 'vscode' })
-  await aus.press({ key: 'rechner' })
+  await zweimal(aus, 'rechner')
   await aus.unmount()
   await b.pollen()
   expect(rechnerAuftraege(b)).toHaveLength(1)
@@ -1253,7 +1271,7 @@ test('machine-switch pause: ⏏ during a pause for the internet turns it into on
   await b.pollen()
   expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG])
   const zeile = await $.ui.mount({ ...BAND, surface: 'vscode' })
-  await zeile.press({ key: 'rechner' })
+  await zweimal(zeile, 'rechner')
   await zeile.unmount()
   await b.pollen()
   // the turn runs on and was warned: no second order into it
@@ -1326,7 +1344,7 @@ test('machine-switch pause (H1): ⇄ during it is refused; ⏏ and ▶ lift it; 
   await b.person('go')
   await b.beginn('t1')
   const aus = await $.ui.mount({ ...BAND, surface: 'vscode' })
-  await aus.press({ key: 'rechner' })
+  await zweimal(aus, 'rechner')
   await aus.unmount()
   await b.pollen()
   expect(rechnerAuftraege(b)).toHaveLength(1)
@@ -1572,7 +1590,7 @@ test('machine switch, new machine: without a handover folder the button is the p
   const zeile = await $.ui.mount({ ...BAND, surface: 'vscode' })
   expect((await zeile.find({ key: 'rechner' }))?.props.label).toBe('⏏')
   expect((await zeile.find({ key: 'rechner' }))?.props.variant).toBe('secondary')
-  await zeile.press({ key: 'rechner' })
+  await zweimal(zeile, 'rechner')
   await zeile.unmount()
   expect(b.speicher.get('pause')).toMatchObject({ an: true, art: 'rechner' })
 })
@@ -2039,6 +2057,50 @@ test('controller: two controllers keep the orders waiting, they go once the seco
   const nach = await $.ui.mount({ ...BAND, surface: 'vscode' })
   expect((await nach.find({ key: 'team' }))?.props.label).not.toContain('waiting')
   await nach.unmount()
+})
+
+test('controller: the row keeps its order, what comes and goes with a session stands right behind ⚙ (C10)', async ($, on) => {
+  const b = teamBuehne($, on, 'c-1')
+  b.zustand.set('vorher', { modell: 'claude-opus-5-5', effort: 'xhigh' })
+  arbeiterSetzen(b, ['1', '2'])
+  await alsController(b, $)
+  b.antwortSetzen(ZWEI_AUFTRAEGE)
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  const tasten = (await ui.findAll({ type: 'Button' })).map(x => x.props.key ?? (x as { key?: string }).key)
+  expect(tasten).toEqual(['modell', 'review', 'compact', 'auto', 'pause', 'konto', 'rechner', 'hilfe', 'einstellungen', 'zurueck', 'team', 'auftraege'])
+  expect((await ui.find({ key: 'auto' }))?.props.label).toBe('Auto ○')
+  await ui.unmount()
+  // the list behind "?" names ⚙ and the held orders as well
+  await $.command.run(teamLauf('controller'))
+  const hilfe = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await hilfe.press({ key: 'hilfe' })
+  expect(await hilfe.find({ key: 'hilfe-einstellungen' })).toBeDefined()
+  expect(await hilfe.find({ key: 'hilfe-auftraege' })).toBeDefined()
+  await hilfe.unmount()
+})
+
+test('⚡ back to careful and lifting ⏏ take one press, the start of both a second (C4)', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  const pfad = (p: string) => p.split(String.fromCharCode(92)).join('/')
+  on('fs.read', (_, e, next) => (pfad(e.path).endsWith('/.claude/working-mode') ? ({ value: 'fast' } as never) : next(e)))
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await new Promise(r => setTimeout(r, 20))
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await ui.find({ key: 'blitz' }))?.props.label).toBe('⚡ ●')
+  await ui.press({ key: 'blitz' })
+  expect(b.vomPlugin.some(t => t.startsWith('Mode careful') || t.startsWith('Mode'))).toBe(true)
+  await ui.unmount()
+  // ⏏ lifts with one press and then shows its state
+  b.speicher.set('pause', { an: true, seit: 1, art: 'rechner' })
+  await b.pollen()
+  const an = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await an.find({ key: 'rechner' }))?.props.label).toBe('⏏ ●')
+  await an.press({ key: 'rechner' })
+  expect(b.speicher.get('pause')).toMatchObject({ an: false, art: 'rechner' })
+  await an.unmount()
 })
 
 test('controller: the prompt carries the team line beside the model line, only with a living worker', async ($, on) => {

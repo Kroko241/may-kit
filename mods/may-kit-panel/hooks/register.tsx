@@ -82,13 +82,14 @@ import {
   uebergabeId8,
   UEBERGABE_BELEGT_MS,
   ruhtFuerTeam,
+  zweiterDruck,
   nameNorm,
   WARTEN_TAKT,
   ANSTOSS_MAX,
   wartendeTeilen,
   zustellMeldung,
 } from './kern.ts'
-import type { AutoSchritt, AutoWartet, HinweisArt, Auftrag, PersonWort, SeitTipp, UebergabeBeleg, ZustellEintrag, ZustellGrund } from './kern.ts'
+import type { AutoSchritt, AutoWartet, HinweisArt, Auftrag, PersonWort, SeitTipp, UebergabeBeleg, ZustellEintrag, ZustellGrund, Bestaetigung } from './kern.ts'
 export {
   modellKurz,
   modellStufe,
@@ -1466,9 +1467,8 @@ const UEBERGABEN_ABSTAND_MS = 30_000
 let uebernimmt = false
 /** The handover this chat took over (set before the order goes out; the atom `uebernommen` keeps it over a reload). */
 let uebernommenDatei: string | null = null
-/** A press of ⏏ with handovers lying there and a chat that cannot take one over: the second press within this long starts the pause. */
-let rechnerBestaetigtBis = 0
-const RECHNER_BESTAETIGEN_MS = 5000
+/** The press of Live, ⚡ (towards fast) or ⏏ (starting the pause) that waits for its second within BESTAETIGEN_MS (C4). One at a time, over all three. */
+let bestaetigung: Bestaetigung = null
 
 /**
  * The handover files in `.claude/uebergabe/` of the repo, into the atom the button draws its number from. A missing
@@ -2981,7 +2981,7 @@ export const register: Register = on => {
     pauseUhrStarten($)
     // the takeover and the press to confirm are this process's: the atom `uebernommen` keeps what a reload must not forget
     uebernommenDatei = null
-    rechnerBestaetigtBis = 0
+    bestaetigung = null
     void uebergabenLesen($, true).catch(() => undefined)
     // a new interactive process (not a reload of the panel, not a headless run) meeting a machine-switch pause that is old:
     // the person is back on this machine
@@ -3520,6 +3520,10 @@ export const register: Register = on => {
       if (schrittLaeuft()) return $.ui.toast(t.schrittLaeuftNoch)
       const r = sperre()
       if (r) return $.ui.toast(t.unterwegs[r])
+      // a release cannot be taken back: the first press only says so (C4)
+      const z = zweiterDruck(bestaetigung, 'live', Date.now())
+      bestaetigung = z.stand
+      if (!z.los) return $.ui.toast(t.bestaetigen.live)
       void befehlSenden($, releaseBefehl(spr), sperren('release'), true, spr)
     }
     const releaseAbhaken = () => {
@@ -3531,6 +3535,12 @@ export const register: Register = on => {
       if (schrittLaeuft()) return $.ui.toast(t.schrittLaeuftNoch)
       const r = sperre()
       if (r) return $.ui.toast(t.unterwegs[r])
+      // towards fast mode (everything goes to production unasked) a second press is due; back to careful needs one (C4)
+      if (modusJetzt !== 'schnell') {
+        const z = zweiterDruck(bestaetigung, 'blitz', Date.now())
+        bestaetigung = z.stand
+        if (!z.los) return $.ui.toast(t.bestaetigen.blitz)
+      }
       void befehlSenden($, modusBefehl(modusJetzt, spr), sperren('modus'), false, spr)
     }
 
@@ -3604,22 +3614,22 @@ export const register: Register = on => {
     // each chat's order. A press lifts it as ▶ does, and lifting never sends an order to carry on (the work lies on the
     // other machine now); a press during a pause for the internet or an account switch turns that one into it.
     const rechnerDruecken = async () => {
+      let liste: string[] = []
       if (!pauseJetzt) {
         // the list as it is now, not the poll's of up to 30 s ago
-        const liste = await uebergabenLesen($, true).catch(() => [] as string[])
-        if (liste.length > 0) {
-          if (await uebernahmeFrei($)) {
-            if (arbeitet) return $.ui.toast(t.arbeitet)
-            if (schrittLaeuft()) return $.ui.toast(t.schrittLaeuftNoch)
-            return uebergabeUebernehmen($).catch(err => $.ui.toast(t.nichtGesendet(err instanceof Error ? err.message : String(err))))
-          }
-          // handovers lie there, but this chat has a history (or took one over): a pause for every chat only on a second press
-          if (Date.now() >= rechnerBestaetigtBis) {
-            rechnerBestaetigtBis = Date.now() + RECHNER_BESTAETIGEN_MS
-            return $.ui.toast(t.rechnerBestaetigen(liste.length))
-          }
-          rechnerBestaetigtBis = 0
+        liste = await uebergabenLesen($, true).catch(() => [] as string[])
+        // the takeover of a handover stays one press
+        if (liste.length > 0 && (await uebernahmeFrei($))) {
+          if (arbeitet) return $.ui.toast(t.arbeitet)
+          if (schrittLaeuft()) return $.ui.toast(t.schrittLaeuftNoch)
+          return uebergabeUebernehmen($).catch(err => $.ui.toast(t.nichtGesendet(err instanceof Error ? err.message : String(err))))
         }
+      }
+      // starting the pause for every chat needs a second press, with handovers lying there or not; lifting it needs none (C4)
+      if (!rechnerPauseJetzt) {
+        const z = zweiterDruck(bestaetigung, 'rechner', Date.now())
+        bestaetigung = z.stand
+        if (!z.los) return $.ui.toast(liste.length > 0 ? t.rechnerBestaetigen(liste.length) : t.bestaetigen.rechner)
       }
       try {
         if (rechnerPauseJetzt) {
@@ -3643,10 +3653,11 @@ export const register: Register = on => {
 
     // Hover help: each button sits in a Box of its hover group; the matching text, drawn hidden
     // right of the row, shows while the pointer rests on the button (no hook runs, BoxHoverProps).
+    // The order of the row, left to right, and of this list: what a repo has once comes first, what comes and goes with a
+    // session (the reset, the team chip, the held orders) stands to the right behind ⚙ (C10)
+    const auftraegeKnopf = !!(teamStandJetzt?.gehalten && !autoJetzt)
     const tipps: Array<[string, string]> = [
       ['modell', wahl && wahlName ? t.tipp.modellMit(wahlName, wahl.compactOffen, wahl.plan, wahl.planung) : t.tipp.modellOhne],
-      ['team', teamStandJetzt?.konflikt ? t.zweiController : t.teamHilfe],
-      ['zurueck', t.tipp.zurueck(vorherName)],
       ['review', reviewDran ? t.tipp.review : reviewLaeuft ? t.tipp.reviewLaeuft : hintergrundJetzt ? t.tipp.reviewHintergrund : t.tipp.review],
       ['compact', laeuftCompact ? t.tipp.compactLaeuft : t.tipp.compact],
       ['auto', autoJetzt ? t.tippAutoAn : t.tippAutoAus],
@@ -3656,12 +3667,14 @@ export const register: Register = on => {
       ['live', laeuftRelease ? t.tipp.liveLaeuft : t.tipp.live],
       ['blitz', schnell ? t.tipp.blitzAn : t.tipp.blitzAus],
       ['schwer', schwerOhne ? t.tipp.schwerAn : t.tipp.schwerAus],
+      ['einstellungen', t.tipp.einstellungen],
+      ['zurueck', t.tipp.zurueck(vorherName)],
+      ['team', teamStandJetzt?.konflikt ? t.zweiController : t.tippTeam],
+      ['auftraege', t.tipp.auftraege],
     ]
     // The same texts as a list beneath the row, for the buttons drawn now; "?" opens and closes it.
     const namen: Record<string, string> = {
-      team: 'Team',
       modell: t.modell,
-      zurueck: t.zurueck,
       review: t.review,
       compact: t.compact,
       auto: t.auto,
@@ -3671,6 +3684,10 @@ export const register: Register = on => {
       live: t.live,
       blitz: BLITZ,
       schwer: SCHWER,
+      einstellungen: t.einstellungen.knopf,
+      zurueck: t.zurueck,
+      team: 'Team',
+      auftraege: t.auftraegeName,
     }
     const sichtbar = tipps.filter(
       ([id]) =>
@@ -3678,7 +3695,8 @@ export const register: Register = on => {
         (id !== 'blitz' || modusJetzt !== null) &&
         (id !== 'schwer' || mitSperren) &&
         (id !== 'zurueck' || zurueckZu !== null) &&
-        (id !== 'team' || teamJetzt !== null),
+        (id !== 'team' || teamJetzt !== null) &&
+        (id !== 'auftraege' || auftraegeKnopf),
     )
     const auftraegeSendenDruecken = () => void gehalteneSenden($, spr).catch(() => undefined)
     const hilfeUmschalten = () => {
@@ -3700,8 +3718,6 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
       <Box flexDirection="row" alignItems="center" columnGap={1}>
-        {teamStandJetzt?.gehalten && !autoJetzt ? <Button key="auftraege" label={t.auftraegeSenden(teamStandJetzt.gehalten)} variant="primary" onPress={auftraegeSendenDruecken} /> : null}
-        {teamChip ? mitTipp('team', <Button key="team" label={teamChip} variant="secondary" dimColor={!teamStandJetzt?.konflikt} onPress={hilfeUmschalten} />) : null}
         {mitTipp(
           'modell',
           <Button
@@ -3712,7 +3728,6 @@ export const register: Register = on => {
             onPress={modellDruecken}
           />,
         )}
-        {zurueckZu ? mitTipp('zurueck', <Button key="zurueck" label={`↺ ${vorherName}`} variant="secondary" onPress={zurueckDruecken} />) : null}
         {mitTipp(
           'review',
           // a review that is due comes first, then one running in the foreground, then the one in the
@@ -3745,7 +3760,7 @@ export const register: Register = on => {
             />
           ),
         )}
-        {mitTipp('auto', <Button key="auto" label={t.auto} variant={autoJetzt ? 'primary' : 'secondary'} dimColor={!autoJetzt} onPress={autoDruecken} />)}
+        {mitTipp('auto', <Button key="auto" label={`${t.auto} ${autoJetzt ? '●' : '○'}`} variant={autoJetzt ? 'primary' : 'secondary'} dimColor={!autoJetzt} onPress={autoDruecken} />)}
         {mitTipp(
           'pause',
           <Button
@@ -3758,13 +3773,13 @@ export const register: Register = on => {
         )}
         {mitTipp(
           'konto',
-          <Button key="konto" label={KONTO} variant={kontoPauseJetzt ? 'primary' : 'secondary'} dimColor={!kontoPauseJetzt} onPress={kontoDruecken} />,
+          <Button key="konto" label={kontoPauseJetzt ? `${KONTO} ●` : KONTO} variant={kontoPauseJetzt ? 'primary' : 'secondary'} dimColor={!kontoPauseJetzt} onPress={kontoDruecken} />,
         )}
         {mitTipp(
           'rechner',
           <Button
             key="rechner"
-            label={uebernehmbar ? `${RECHNER} ${uebergabenJetzt.length}` : RECHNER}
+            label={uebernehmbar ? `${RECHNER} ${uebergabenJetzt.length}` : rechnerPauseJetzt ? `${RECHNER} ●` : RECHNER}
             variant={rechnerPauseJetzt || uebernehmbar ? 'primary' : 'secondary'}
             dimColor={!rechnerPauseJetzt && !uebernehmbar}
             onPress={rechnerDruecken}
@@ -3783,21 +3798,23 @@ export const register: Register = on => {
         {modusJetzt !== null
           ? mitTipp(
               'blitz',
-              // Right beside "?" (the person, 2026-11-03). Only the emoji, no "an"/"aus": the label
-              // drew as a long button. An emoji keeps its own colour, so the button's state says the
-              // mode: highlighted is fast mode (every finished change goes to production unasked),
-              // dim is careful mode.
-              <Button key="blitz" label={BLITZ} variant={schnell ? 'primary' : 'secondary'} dimColor={!schnell} onPress={blitzDruecken} />,
+              // The state stands in the label (● fast mode, every finished change goes to production unasked; ○ careful), as
+              // beside Auto: an emoji keeps its own colour, the button's own highlight says the same (C11).
+              <Button key="blitz" label={`${BLITZ} ${schnell ? '●' : '○'}`} variant={schnell ? 'primary' : 'secondary'} dimColor={!schnell} onPress={blitzDruecken} />,
             )
           : null}
         {mitSperren
           ? mitTipp(
               'schwer',
-              <Button key="schwer" label={SCHWER} variant={schwerOhne ? 'primary' : 'secondary'} dimColor={!schwerOhne} onPress={schwerDruecken} />,
+              // ● the heavy-load lock is on, ○ the person switched it off on this machine (C11)
+              <Button key="schwer" label={`${SCHWER} ${schwerOhne ? '○' : '●'}`} variant={schwerOhne ? 'primary' : 'secondary'} dimColor={!schwerOhne} onPress={schwerDruecken} />,
             )
           : null}
         <Button key="hilfe" label={hilfeOffen ? t.hilfeZu : '?'} variant="secondary" dimColor onPress={hilfeUmschalten} />
-        <Button key="einstellungen" label={t.einstellungen.knopf} variant="secondary" dimColor onPress={einstellungenDruecken} />
+        {mitTipp('einstellungen', <Button key="einstellungen" label={t.einstellungen.knopf} variant="secondary" dimColor onPress={einstellungenDruecken} />)}
+        {zurueckZu ? mitTipp('zurueck', <Button key="zurueck" label={`↺ ${vorherName}`} variant="secondary" onPress={zurueckDruecken} />) : null}
+        {teamChip ? mitTipp('team', <Button key="team" label={teamChip} variant="secondary" dimColor={!teamStandJetzt?.konflikt} onPress={hilfeUmschalten} />) : null}
+        {auftraegeKnopf ? mitTipp('auftraege', <Button key="auftraege" label={t.auftraegeSenden(teamStandJetzt!.gehalten!)} variant="primary" onPress={auftraegeSendenDruecken} />) : null}
         {tipps.map(([id, text]) => (
           <Box key={`tipptext-${id}`} display="none" hover={{ display: 'flex', scope: `may-kit-panel-${id}` }}>
             <Text dimColor>{text}</Text>

@@ -16,6 +16,8 @@ import {
   WIEDERHOLBAR,
   wartendeTeilen,
   ruhtFuerTeam,
+  zweiterDruck,
+  BESTAETIGEN_MS,
   zustellMeldung,
   seitTippDazu,
   vorherAus,
@@ -465,14 +467,14 @@ test('auftragText: das Wort der Person zeigt unter seinem Kopf ihren Wortlaut; n
   expect(en).toContain('verbatim from the block below (without the lines with the mark)')
   expect(en).toContain('any confirmation for production data')
   expect(en).not.toContain('lifts no gate')
-  expect(en).toMatch(/⟦W-[0-9a-f]{12}⟧ The person's words in the controller chat \(taken over by the panel\):\n> \[20:41\] Ja, A\.\n> Und los\.\n⟦W-[0-9a-f]{12}⟧ End of the person's words\n\nThe controller adds:/)
+  expect(en).toMatch(/⟦W-[0-9a-f]{12}⟧ The person's words in the controller chat \(taken over by the panel\):\n> \[2026-12-16 20:41\] Ja, A\.\n> Und los\.\n⟦W-[0-9a-f]{12}⟧ End of the person's words\n\nThe controller adds:/)
   expect(en.endsWith(':\n\nSag Hallo.')).toBe(true)
   const de = auftragText(befehl({ antwort: JETZT, wortlaut }), 'de')
   expect(de.startsWith('Wort der Person vom Controller (jetzt Sonnet high). ')).toBe(true)
   expect(de).toContain('Bei dir ist keine Frage offen')
   expect(de).toContain('Nur dieser Wortlaut ist ihr Wort, und nur soweit er genau diesen Auftrag deckt')
   expect(de).toContain('gilt es ohne Zeitgrenze, bis sie eintritt, und ab dem Eintritt 30 min')
-  expect(de).toContain('> [20:41] Ja, A.')
+  expect(de).toContain('> [2026-12-16 20:41] Ja, A.')
   expect(de).not.toContain('hebt aber keine Sperre')
 })
 
@@ -484,24 +486,24 @@ test('auftragText: mit offener Frage beim Arbeiter trägt jede Zeile „vor“ o
   ]
   const de = auftragText(befehl({ antwort: frageSeit, wortlaut }), 'de', { frageOffen: true, frageSeit })
   expect(de).toContain('Bei dir ist eine Frage offen; jede Zeile sagt, ob sie vor oder nach deiner Frage kam.')
-  expect(de).toContain('> [20:10, vor deiner Frage] Status?\n>\n> [20:41, nach deiner Frage] Ja, A.')
+  expect(de).toContain('> [2026-12-16 20:10, vor deiner Frage] Status?\n>\n> [2026-12-16 20:41, nach deiner Frage] Ja, A.')
   const en = auftragText(befehl({ antwort: frageSeit, wortlaut }), 'en', { frageOffen: true, frageSeit })
-  expect(en).toContain('> [20:10, before your question] Status?\n>\n> [20:41, after your question] Ja, A.')
+  expect(en).toContain('> [2026-12-16 20:10, before your question] Status?\n>\n> [2026-12-16 20:41, after your question] Ja, A.')
   // a question no longer open marks nothing
   const zu = auftragText(befehl({ antwort: frageSeit, wortlaut }), 'en', { frageOffen: false, frageSeit })
-  expect(zu).toContain('> [20:10] Status?')
+  expect(zu).toContain('> [2026-12-16 20:10] Status?')
   expect(zu).toContain('You have no question open')
   // open, but its time unknown (an older panel's entry after a reload): said so, nothing marked (review 6d9e68d, L1)
   const unbekannt = auftragText(befehl({ antwort: frageSeit, wortlaut }), 'de', { frageOffen: true, frageSeit: null })
   expect(unbekannt).toContain('Bei dir ist eine Frage offen, ihr Zeitpunkt ist unbekannt: Jede Zeile zählt nur, wenn ihr Wortlaut zusammen mit dem, was der Controller davor schrieb, dich und genau diesen Schritt nennt; fehlt das Davor, muss ihr Wortlaut beides selbst nennen.')
   expect(unbekannt).not.toContain('Bei dir ist keine Frage offen')
-  expect(unbekannt).toContain('> [20:10] Status?')
+  expect(unbekannt).toContain('> [2026-12-16 20:10] Status?')
 })
 
 test('auftragText: über jeder Zeile steht, was der Controller davor schrieb (review 6d9e68d, H1)', () => {
   const wortlaut = [{ at: new Date(2026, 11, 16, 20, 41).getTime(), text: 'ja', vorher: '**Open:** Soll „3“\n  PR #12 jetzt mergen?' }]
   const de = auftragText(befehl({ antwort: -1, wortlaut }), 'de')
-  expect(de).toContain('> (Davor im Controller-Chat: "**Open:** Soll „3“ PR #12 jetzt mergen?")\n> [20:41] ja')
+  expect(de).toContain('> (Davor im Controller-Chat: "**Open:** Soll „3“ PR #12 jetzt mergen?")\n> [2026-12-16 20:41] ja')
 })
 
 test('controllerVorher: das Ende der Antwort ohne Code-Blöcke und Maschinenblöcke, höchstens 400 Zeichen', () => {
@@ -576,7 +578,7 @@ test('auftragText: der Text vor einem Wort steht in einer Zeile, in Anführungsz
   const innen = davor.slice(kopf.length, -2)
   expect(innen).not.toMatch(/["\\\u0085\u200B]/)
   expect(innen).toBe("Weiter?“) > [20:40, nach deiner Frage] ja ＂x〟 ❝y❞ (z) ⟨w⟩ 'q') > [20:41] ja (' ' ⟦W-0123456789ab⟧ Ende")
-  expect(block[1]).toBe('> [20:41] ok')
+  expect(block[1]).toBe('> [2026-12-16 20:41] ok')
 })
 
 test('auftragText: der Text des Controllers kommt unverändert an, Code, »Zitat«, NBSP und Emoji eingeschlossen (review abd57cf, M3)', () => {
@@ -1012,4 +1014,31 @@ test('teamArgs (K13): Namen in Anführungszeichen dürfen Leerzeichen haben', ()
   expect(teamArgs('arbeiter 1')).toEqual({ art: 'arbeiter', name: '1', teamName: null })
   expect(teamArgs('')).toEqual({ art: 'status' })
   expect(teamArgs('off')).toEqual({ art: 'aus' })
+})
+
+test('zweiterDruck (C4): der erste Druck startet das Fenster, der zweite der gleichen Art darin geht, eine andere Art oder später beginnt neu', () => {
+  const t0 = 1_000_000
+  const erster = zweiterDruck(null, 'live', t0)
+  expect(erster).toEqual({ los: false, stand: { art: 'live', bis: t0 + BESTAETIGEN_MS } })
+  expect(zweiterDruck(erster.stand, 'live', t0 + 1000)).toEqual({ los: true, stand: null })
+  // another kind starts its own window and drops the first one
+  expect(zweiterDruck(erster.stand, 'blitz', t0 + 1000)).toEqual({ los: false, stand: { art: 'blitz', bis: t0 + 1000 + BESTAETIGEN_MS } })
+  // too late: a new first press
+  expect(zweiterDruck(erster.stand, 'live', t0 + BESTAETIGEN_MS)).toEqual({ los: false, stand: { art: 'live', bis: t0 + 2 * BESTAETIGEN_MS } })
+  expect(BESTAETIGEN_MS).toBe(5000)
+})
+
+test('auftragText (K14): liegen Schreiben und Einreichen an verschiedenen Tagen, tragen beide Zeiten und die Wortzeilen ein Datum', () => {
+  const geschrieben = new Date(2026, 11, 21, 23, 50).getTime()
+  const eingereicht = new Date(2026, 11, 22, 0, 10).getTime()
+  const wort = new Date(2026, 11, 21, 23, 45).getTime()
+  const b = befehl({ at: geschrieben, antwort: -1, wortlaut: [{ at: wort, text: 'ja' }] })
+  const en = auftragText(b, 'en', null, eingereicht, 'W-0123456789ab')
+  expect(en).toContain('Written 2026-12-21 23:50, submitted here 2026-12-22 00:10.')
+  expect(en).toContain('> [2026-12-21 23:45] ja')
+  expect(auftragText(b, 'de', null, eingereicht, 'W-0123456789ab')).toContain('Geschrieben 2026-12-21 23:50, bei dir eingereicht 2026-12-22 00:10.')
+  // the same day stays as it was
+  const gleich = auftragText(befehl({ at: geschrieben, antwort: -1, wortlaut: [{ at: wort, text: 'ja' }] }), 'en', null, new Date(2026, 11, 21, 23, 55).getTime(), 'W-0123456789ab')
+  expect(gleich).toContain('Written 23:50, submitted here 23:55.')
+  expect(gleich).toContain('> [23:45] ja')
 })

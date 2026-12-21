@@ -89,16 +89,18 @@ export const DE = {
     review: 'Schickt „Review starten“ mit den Commits der letzten REVIEW-EMPFEHLUNG: ein Subagent prüft, die Session behebt, testet und committet.',
     compactLaeuft: 'Komprimiert gerade. Ein Klick setzt die Anzeige zurück.',
     compact:
-      'Komprimiert den Chat sofort, mit der Anweisung aus dem letzten /compact-Hinweis (sonst ohne). Direkt nach einem solchen Hinweis geht die Arbeit danach von selbst weiter, außer die Antwort fragt dich etwas.',
+      'Komprimiert den Chat sofort, mit der Anweisung des letzten /compact-Hinweises. Direkt nach einem solchen Hinweis geht die Arbeit danach von selbst weiter, außer die Antwort fragt dich etwas.',
     liveLaeuft: 'Der Release läuft. Ein Klick setzt die Anzeige zurück.',
-    live: 'Schickt „Release nach production“ sofort ab: Schema und Functions auf Prod, danach merge.ps1 -Production.',
+    live: 'Schickt nach einem zweiten Druck (binnen 5 s) „Release nach production“ ab; was das heißt, legt die CLAUDE.md des Projekts fest.',
     blitzAn: 'Schnellmodus an: jede fertige Änderung geht ungefragt und ungeprüft nach Production, für alle Sessions. Klick schaltet aus.',
     blitzAus:
-      'Schnellmodus aus (sorgfältig). Klick schaltet ein: dann geht jede fertige Änderung ungefragt und ungeprüft nach Production, für alle Sessions.',
+      'Schnellmodus aus (sorgfältig). Ein zweiter Druck (binnen 5 s) schaltet ein: dann geht jede fertige Änderung ungefragt und ungeprüft nach Production, für alle Sessions.',
     schwerAn:
       'Schwerlast-Sperre aus, nur auf diesem Rechner (.claude/sperren.local): Typprüfung und volle Tests laufen ohne Warten auf andere Sessions. Klick schaltet die Sperre wieder ein.',
     schwerAus:
       'Schwerlast-Sperre an: Typprüfung und volle Tests laufen nur eine Session zugleich. Klick schaltet sie auf diesem Rechner aus (.claude/sperren.local), sinnvoll bei viel Arbeitsspeicher.',
+    einstellungen: 'Öffnet die Einstellungen des Panels: Haiku für mechanische Arbeit und Sonnet xhigh für verzahnte Planstufen.',
+    auftraege: 'Schickt die gehaltenen Aufträge des Controllers jetzt an die Arbeiter. Mit Auto an gehen sie am Ende der Antwort von selbst.',
   },
   schwerToastAus: 'Schwerlast-Sperre aus (nur dieser Rechner)',
   schwerToastAn: 'Schwerlast-Sperre an',
@@ -115,6 +117,15 @@ export const DE = {
   },
   hilfeUpdate: 'Updates: Das Panel prüft einmal am Tag auf GitHub und installiert neue Versionen selbst. Neue Chats nutzen sie.',
   auto: 'Auto',
+  tippTeam:
+    'Rolle dieses Chats (Controller oder Arbeiter) und Team; beim Controller in Klammern die lebenden Arbeiter. Klick öffnet die Erklärungen, /team zeigt Stand und Befehle.',
+  auftraegeName: 'Aufträge senden',
+  // the second press for what cannot be taken back (C4): the first one only says so
+  bestaetigen: {
+    live: 'Nochmal drücken (innerhalb 5 s): „Release nach production“ geht sofort ab.',
+    blitz: 'Nochmal drücken (innerhalb 5 s): Schnellmodus an, jede fertige Änderung geht dann ungefragt nach Production.',
+    rechner: 'Nochmal drücken (innerhalb 5 s): Rechnerwechsel für alle Chats auf diesem Rechner (Übergabe, Commit, Push).',
+  },
   autoAn: 'Automodus an (dieser Chat)',
   autoAus: 'Automodus aus (dieser Chat)',
   autoNichtGeschrieben: (g: string) => `Automodus nicht umgestellt: ${g}`,
@@ -151,9 +162,9 @@ export const DE = {
   schrittLaeuftNoch: 'Ein Schritt läuft noch, danach nochmal',
   eskalation: (modell: string) => `Eskalation übernehmen: Problem prüfen und neu entscheiden (jetzt ${modell}).`,
   tippAutoAn:
-    'Automodus an, nur in diesem Chat: Modellwechsel (nach einer Eskalation auch wieder hoch), Review und Komprimieren laufen nach jeder Antwort von selbst, auf dem Modell der Sitzung. Fragt die Antwort dich etwas, wartet der Modellwechsel; komprimiert wird trotzdem, danach wartet der Chat auf dich. Klick schaltet aus.',
+    'Auto an, nur in diesem Chat: Modellwechsel, Review und Komprimieren laufen nach jeder Antwort von selbst. Fragt die Antwort dich etwas, wartet der Modellwechsel. Klick schaltet aus.',
   tippAutoAus:
-    'Automodus aus. Klick schaltet ihn für diesen Chat ein: Dann laufen Modellwechsel (nach einer Eskalation auch wieder hoch), Review und Komprimieren nach jeder Antwort von selbst, auf dem Modell der Sitzung.',
+    'Auto aus. Klick schaltet es für diesen Chat ein: Modellwechsel (auch hoch nach einer Eskalation), Review und Komprimieren laufen dann nach jeder Antwort von selbst.',
   pauseWeiterLabel: '▶ Weiter',
   pauseBefehl:
     'Pause: Ich muss unterbrechen, gleich ist vielleicht das Internet weg. Beginne keinen neuen Schritt. Bring nur die angefangene Änderung in einen sauberen Zustand, committe deine fertigen eigenen Änderungen (`git commit --only`) oder notiere den Stand im Plan, und beende die Runde mit einer Zeile Stand.',
@@ -166,7 +177,7 @@ export const DE = {
   pauseFrage: 'Pause vorbei: Dieser Chat wartet auf deine Antwort',
   pauseNichtGeschrieben: (g: string) => `Pause nicht umgestellt: ${g}`,
   tippPauseAn:
-    'Pause an, für alle Chats auf diesem Rechner: Laufende Runden sichern ihren Stand und halten an, Subagenten hören auf, Auto ruht. Klick hebt die Pause auf; nur die angehaltenen Chats machen dann weiter.',
+    'Pause an, für alle Chats dieses Rechners: Laufende Runden sichern ihren Stand und halten an, Subagenten hören auf, Auto ruht. Klick hebt sie auf; nur die angehaltenen Chats machen weiter.',
   tippPauseAus:
     'Pause für alle Chats auf diesem Rechner, etwa bevor das Internet weg ist: Jede laufende Runde sichert ihren Stand und hält am nächsten sicheren Punkt an. Nichts wird hart abgebrochen.',
   // the account-switch pause (2026-12-09): the same mechanics, its own orders
@@ -182,7 +193,7 @@ export const DE = {
   kontoUmgestellt: 'Die Pause gilt jetzt dem Kontowechsel. Angehaltene Chats bekommen keinen neuen Auftrag; nach claude-switch lesen sie ihre letzte Antwort',
   kontoNichtLesbar: 'Kontowechsel-Pause an, aber die Kontodatei ist nicht lesbar: Pause nach claude-switch bitte von Hand aufheben',
   tippKonto:
-    'Pause vor einem Kontowechsel, für alle Chats auf diesem Rechner: Jede laufende Runde sichert ihren Arbeitsstand in einer Notiz und hält an. Sobald claude-switch das Konto gewechselt hat, geht es von selbst weiter.',
+    'Pause vor einem Kontowechsel, für alle Chats dieses Rechners: Laufende Runden sichern ihren Stand in einer Notiz und halten an. Hat claude-switch das Konto gewechselt, geht es von selbst weiter.',
   tippKontoAn: 'Wartet auf claude-switch. Klick hebt die Pause von Hand auf.',
   // the machine-switch pause (2026-12-15, plan docs/plans/2026-12-15-rechnerwechsel.md): the files in git are all that survives
   rechnerBefehl: (pfad: string, rolle: string) =>
@@ -206,7 +217,7 @@ export const DE = {
   uebergabeNichtGelesen: (g: string) => `Übergabe nicht gelesen: ${g}`,
   uebergabeNichtGespeichert: (g: string) => `Übergabe nicht belegt: ${g}`,
   tippRechner:
-    'Rechnerwechsel für alle Chats auf diesem Rechner: Jeder Chat mit Verlauf schreibt eine Übergabedatei ins Repo, committet, pusht und hält an. Am anderen Rechner nach git pull hier drücken.',
+    'Rechnerwechsel für alle Chats: Jeder schreibt eine Übergabe ins Repo, committet, pusht und hält an. Zweiter Druck (binnen 5 s) startet ihn. Am anderen Rechner nach git pull hier drücken.',
   tippRechnerAn: 'Wartet auf den Wechsel. Klick hebt die Pause auf (ohne dass die Chats weitermachen).',
   tippRechnerUebergabe: (n: number) =>
     `${n} ${n === 1 ? 'Übergabe' : 'Übergaben'} vom anderen Rechner: Klick übergibt diesem Chat die passende (nach Tabtitel, sonst die nächste freie).`,
@@ -371,13 +382,15 @@ export const EN: typeof DE = {
     compact:
       'Compacts the chat at once, with the instructions from the last /compact hint (none otherwise). Right after such a hint the work then goes on by itself, unless the answer asks you something.',
     liveLaeuft: 'The release is running. A click resets the indicator.',
-    live: 'Sends “Release to production” at once; the project’s CLAUDE.md defines what that means.',
+    live: 'Sends “Release to production” on a second press within 5 s; the project’s CLAUDE.md defines what that means.',
     blitzAn: 'Fast mode on: every finished change goes to production unasked and unchecked, for all sessions. Click switches it off.',
-    blitzAus: 'Fast mode off (careful). Click switches it on: every finished change then goes to production unasked and unchecked, for all sessions.',
+    blitzAus: 'Fast mode off (careful). A second press (within 5 s) switches it on: every finished change then goes to production unasked and unchecked, for all sessions.',
     schwerAn:
       'Heavy-load lock off, on this machine only (.claude/sperren.local): type check and full tests run without waiting for other sessions. Click switches the lock back on.',
     schwerAus:
       'Heavy-load lock on: type check and full tests run one session at a time. Click switches it off on this machine (.claude/sperren.local), sensible with plenty of memory.',
+    einstellungen: 'Opens the panel’s settings: Haiku for mechanical work and Sonnet xhigh for interlocked plan stages.',
+    auftraege: 'Sends the controller’s held orders to the workers now. With auto mode on they go by themselves at the end of the answer.',
   },
   schwerToastAus: 'Heavy-load lock off (this machine only)',
   schwerToastAn: 'Heavy-load lock on',
@@ -394,6 +407,14 @@ export const EN: typeof DE = {
   },
   hilfeUpdate: 'Updates: once a day the panel checks GitHub and installs new versions by itself. New chats use them.',
   auto: 'Auto',
+  tippTeam:
+    'This chat’s role (controller or worker) and team; for a controller the living workers in brackets. A click opens the explanations, /team shows the state and commands.',
+  auftraegeName: 'Send orders',
+  bestaetigen: {
+    live: 'Press again (within 5 s): “Release to production” goes out at once.',
+    blitz: 'Press again (within 5 s): fast mode on, every finished change then goes to production unasked.',
+    rechner: 'Press again (within 5 s): machine switch for every chat on this machine (handover, commit, push).',
+  },
   autoAn: 'Auto mode on (this chat)',
   autoAus: 'Auto mode off (this chat)',
   autoNichtGeschrieben: (g: string) => `Auto mode not switched: ${g}`,
@@ -430,7 +451,7 @@ export const EN: typeof DE = {
   schrittLaeuftNoch: 'A step is still running, try again afterwards',
   eskalation: (modell: string) => `Take over the escalation: check the problem and decide anew (now ${modell}).`,
   tippAutoAn:
-    'Auto mode on, in this chat only: model switches (and back up after an escalation), review and compaction run by themselves after each answer, on the model the chat has. When the answer asks you something, the switch waits; compaction still runs, and the chat then waits for you. Click switches it off.',
+    'Auto mode on, in this chat only: model switches, review and compaction run by themselves after each answer. When the answer asks you something, the switch waits. Click switches it off.',
   tippAutoAus:
     'Auto mode off. Click switches it on for this chat: model switches (and back up after an escalation), review and compaction then run by themselves after each answer, on the model the chat has.',
   pauseWeiterLabel: '▶ Resume',
@@ -460,7 +481,7 @@ export const EN: typeof DE = {
   kontoUmgestellt: 'The pause is now for an account switch. Chats already stopped get no new order; after claude-switch they read their last answer',
   kontoNichtLesbar: 'Account-switch pause on, but the account file is not readable: please lift the pause by hand after claude-switch',
   tippKonto:
-    'Pause before an account switch, for every chat on this machine: each running turn secures its working state in a note and stops. Once claude-switch has switched the account, the chats carry on by themselves.',
+    'Pause before an account switch, for every chat on this machine: running turns secure their state in a note and stop. Once claude-switch has switched the account, the chats carry on.',
   tippKontoAn: 'Waiting for claude-switch. A click lifts the pause by hand.',
   rechnerBefehl: (pfad: string, rolle: string) =>
     `${RECHNER_START.en} The person continues on another machine shortly. Only what is in git on origin is there; your history, scratchpad, local memory, locks and background runs stay here. Start no new step. Bring the change under way into a clean state and commit your own finished changes (\`git commit --only\`). If you have a plan file, write the state there under "State before machine switch". Then write the handover file \`${pfad}\` (create the folder if missing) with exactly these lines: \`# Handover <session name>\`, ${rolle ? `\`${rolle}\`, ` : ''}then task · plan file with section (or "none") · done · what you were at · assumptions with evidence · discarded paths with the reason · open decisions and questions for the person · next concrete step · model and effort for it · what still runs or is unfinished (review in the background with its commits, deploy, lock) · unsaved changes (none, or which and why). Commit it with \`git add <file> && git commit --only <file>\` and check with \`git status -sb\` that nothing is ahead of origin any more (else push). Release your own locks. Start no background runs, do not wait for running ones. If you had no task in this session, write no file and answer only "nothing to hand over". End the turn with one line: path of the handover, commit, pushed yes/no.`,
@@ -483,7 +504,7 @@ export const EN: typeof DE = {
   uebergabeNichtGelesen: (g: string) => `Handover not read: ${g}`,
   uebergabeNichtGespeichert: (g: string) => `Handover not claimed: ${g}`,
   tippRechner:
-    'Machine switch for every chat on this machine: each chat with a history writes a handover file into the repo, commits, pushes and stops. On the other machine, press here after git pull.',
+    'Machine switch for every chat: each writes a handover into the repo, commits, pushes and stops. A second press (within 5 s) starts it. On the other machine press here after git pull.',
   tippRechnerAn: 'Waiting for the switch. A click lifts the pause (the chats do not carry on).',
   tippRechnerUebergabe: (n: number) =>
     `${n} ${n === 1 ? 'handover' : 'handovers'} from the other machine: a click hands this chat the matching one (by tab title, else the next free one).`,
@@ -1384,6 +1405,17 @@ export const AUTO_REVIEW_MS = 15 * 60_000
  */
 const DATUMSZAHL = /^(?:19|20)\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?:(?:[01]\d|2[0-3])[0-5]\d(?:[0-5]\d)?)?$/
 
+/**
+ * The second press for what cannot be taken back (C4): ⏏ starting the machine switch, ⚡ towards fast mode and Live.
+ * The first press only says so and starts the window; a second of the same kind inside it goes. One state for all three.
+ */
+export const BESTAETIGEN_MS = 5000
+export type Bestaetigung = { art: 'live' | 'blitz' | 'rechner'; bis: number } | null
+export function zweiterDruck(stand: Bestaetigung, art: NonNullable<Bestaetigung>['art'], jetzt: number): { los: boolean; stand: Bestaetigung } {
+  if (stand !== null && stand.art === art && jetzt < stand.bis) return { los: true, stand: null }
+  return { los: false, stand: { art, bis: jetzt + BESTAETIGEN_MS } }
+}
+
 /** The commit hashes (7–40 hex characters) in a text, lower case, without repeats, at most 8; dates and time stamps of digits alone are none. */
 export function shasAus(text: string): string[] {
   const alle = (String(text ?? '').match(/\b[0-9a-f]{7,40}\b/gi) ?? []).filter(h => !DATUMSZAHL.test(h))
@@ -1633,7 +1665,7 @@ function vorherZeile(vorher: string): string {
 export function auftragText(b: Befehl, sprache: Sprache = 'en', frage: FrageLage | null = null, jetzt: number = b.at, kennung: string = wortKennung()): string {
   const t = TEXTE[sprache]
   const arg = [teamName(b.team), modellName(b.modell), b.effort] as const
-  const zeiten = t.zeiten(uhr(b.at), uhr(jetzt))
+  const zeiten = t.zeiten(zeitpunkt(b.at, jetzt), zeitpunkt(jetzt, b.at))
   // every message names its mark in its first lines: a block the controller forged with a mark of its own does not match (review 0b02fb6, H2)
   if (b.antwort === undefined) return `${t.auftragKopf(...arg)}\n${zeiten}\n${t.keinWort(kennung)}\n\n${b.text}`
   // 6 h also here: an order the worker held for hours carries no word older than that (review e6c8479, M4)
@@ -1645,7 +1677,7 @@ export function auftragText(b: Befehl, sprache: Sprache = 'en', frage: FrageLage
   const zitat = worte
     .map(w => {
       const davor = w.vorher ? `> (${t.vorher}: ${vorherZeile(w.vorher)})\n` : ''
-      return davor + w.text.split(/\r?\n/).map((z, i) => `> ${i === 0 ? `[${uhr(w.at)}${marke(w.at)}] ` : ''}${z}`).join('\n')
+      return davor + w.text.split(/\r?\n/).map((z, i) => `> ${i === 0 ? `[${zeitpunkt(w.at, jetzt)}${marke(w.at)}] ` : ''}${z}`).join('\n')
     })
     .join('\n>\n')
   return `${t.antwortKopf(...arg, art, kennung)}\n${zeiten}\n\n⟦${kennung}⟧ ${t.wortlautTitel}\n${zitat}\n⟦${kennung}⟧ ${t.wortlautEnde}\n\n${t.controllerDazu}\n\n${b.text}`
@@ -1811,6 +1843,16 @@ const kurz = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…`
 const uhr = (ms: number) => {
   const d = new Date(ms)
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+/**
+ * A time as the worker reads it (K14): the clock time when `ms` falls on the same local day as `bezug`, else with
+ * its date (`2026-12-21 23:50`), so an order written before midnight and submitted after it is not read as written later that day.
+ */
+export const zeitpunkt = (ms: number, bezug: number): string => {
+  const d = new Date(ms)
+  const b = new Date(bezug)
+  if (d.getFullYear() === b.getFullYear() && d.getMonth() === b.getMonth() && d.getDate() === b.getDate()) return uhr(ms)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${uhr(ms)}`
 }
 const QUITTUNG_MAX_MS = 2 * 3_600_000
 export const MELDUNG_MAX = 200

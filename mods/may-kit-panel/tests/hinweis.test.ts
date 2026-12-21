@@ -69,7 +69,7 @@ import {
   sperreDauer,
   register,
 } from '../hooks/register'
-import { auftragUeberholt, verdichtungGelungen, eskalationsZiel, vorherBeimWechsel, vorherNachWechsel, OPUS_XHIGH, DE, EN, gliedern, meldetReview, traegtHinweis, einstellungenAus, einstellungsSatz, haikuProtokollAus, haikuProtokollNeu, HAIKU_PROTOKOLL_MAX, modellName } from '../hooks/kern.ts'
+import { auftragUeberholt, verdichtungGelungen, eskalationsZiel, vorherBeimWechsel, vorherNachWechsel, OPUS_XHIGH, DE, EN, gliedern, meldetReview, traegtHinweis, einstellungenAus, einstellungsSatz, haikuProtokollAus, haikuProtokollNeu, HAIKU_PROTOKOLL_MAX, modellName, TEXTE } from '../hooks/kern.ts'
 
 const REVIEW = [
   'Done: E12.c on dev.',
@@ -1865,4 +1865,19 @@ test('rolleVonPerson (C7): nur Tippen der Person setzt eine Team-Rolle, nicht ei
   expect(rolleVonPerson({ isMeta: true, origin: { kind: 'composer' } })).toBe(false)
   // the looser reading stays for everything else
   expect(vonPerson({ origin: { kind: 'unclassified' } })).toBe(true)
+})
+
+test('Hover-Texte höchstens 200 Zeichen (C11)', () => {
+  for (const sprache of ['de', 'en'] as const) {
+    const t = TEXTE[sprache]
+    const zu = (name: string, wert: unknown) => {
+      const text = typeof wert === 'function' ? (wert as (...a: unknown[]) => unknown)('Opus high', true, 'docs/plans/2026-12-21-x.md', false, 3) : wert
+      if (typeof text === 'string') expect(text.length, `${sprache} ${name}`).toBeLessThanOrEqual(200)
+    }
+    for (const [k, v] of Object.entries(t.tipp)) zu(`tipp.${k}`, v)
+    for (const [k, v] of Object.entries(t)) if (k.startsWith('tipp') && k !== 'tipp') zu(k, v)
+    zu('zweiController', t.zweiController)
+    zu('tipp.zurueck(null)', t.tipp.zurueck(null))
+    zu('tipp.modellMit', t.tipp.modellMit('Sonnet high', true, 'docs/plans/2026-12-21-restbefunde-team.md', false))
+  }
 })
