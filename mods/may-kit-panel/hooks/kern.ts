@@ -57,6 +57,9 @@ export const DE = {
   reviewLaeuftNoch: 'Das Review läuft noch',
   reviewErledigt: 'Review als erledigt markiert',
   nichtGesendet: (g: string) => `Nicht gesendet: ${g}`,
+  folgeNichtGesendet: 'Kein Weiter-Auftrag: inzwischen kam eine neue Nachricht',
+  auftragUeberholt: 'Auftrag des Panels verworfen: inzwischen kam eine neue Nachricht oder die Pause',
+  knopfWartet: 'Komprimiere; danach wartet der Chat auf deine Antwort',
   reviewNichtGestartet: (g: string) => `Review nicht gestartet: ${g}`,
   nichtKomprimiert: (g: string) => `Nicht komprimiert: ${g}`,
   effortNichtGesetzt: (effort: string) => `Effort nicht gesetzt: ${effort} bitte per /config`,
@@ -84,7 +87,7 @@ export const DE = {
     review: 'Schickt „Review starten“ mit den Commits der letzten REVIEW-EMPFEHLUNG: ein Subagent prüft, die Session behebt, testet und committet.',
     compactLaeuft: 'Komprimiert gerade. Ein Klick setzt die Anzeige zurück.',
     compact:
-      'Komprimiert den Chat sofort, mit der Anweisung aus dem letzten /compact-Hinweis (sonst ohne). Direkt nach einem solchen Hinweis geht die Arbeit danach von selbst weiter.',
+      'Komprimiert den Chat sofort, mit der Anweisung aus dem letzten /compact-Hinweis (sonst ohne). Direkt nach einem solchen Hinweis geht die Arbeit danach von selbst weiter, außer die Antwort fragt dich etwas.',
     liveLaeuft: 'Der Release läuft. Ein Klick setzt die Anzeige zurück.',
     live: 'Schickt „Release nach production“ sofort ab: Schema und Functions auf Prod, danach merge.ps1 -Production.',
     blitzAn: 'Schnellmodus an: jede fertige Änderung geht ungefragt und ungeprüft nach Production, für alle Sessions. Klick schaltet aus.',
@@ -304,6 +307,9 @@ export const EN: typeof DE = {
   reviewLaeuftNoch: 'The review is still running',
   reviewErledigt: 'Review marked as done',
   nichtGesendet: (g: string) => `Not sent: ${g}`,
+  folgeNichtGesendet: 'No order to go on: a new message came in meanwhile',
+  auftragUeberholt: 'Panel order dropped: a new message or the pause came in meanwhile',
+  knopfWartet: 'Compacting; the chat then waits for your answer',
   reviewNichtGestartet: (g: string) => `Review not started: ${g}`,
   nichtKomprimiert: (g: string) => `Not compacted: ${g}`,
   effortNichtGesetzt: (effort: string) => `Effort not set: ${effort}, please use /config`,
@@ -330,7 +336,7 @@ export const EN: typeof DE = {
     review: 'Sends “Start review” with the commits of the last REVIEW RECOMMENDATION: a subagent reviews, the session fixes, tests and commits.',
     compactLaeuft: 'Compacting now. A click resets the indicator.',
     compact:
-      'Compacts the chat at once, with the instructions from the last /compact hint (none otherwise). Right after such a hint the work then goes on by itself.',
+      'Compacts the chat at once, with the instructions from the last /compact hint (none otherwise). Right after such a hint the work then goes on by itself, unless the answer asks you something.',
     liveLaeuft: 'The release is running. A click resets the indicator.',
     live: 'Sends “Release to production” at once; the project’s CLAUDE.md defines what that means.',
     blitzAn: 'Fast mode on: every finished change goes to production unasked and unchecked, for all sessions. Click switches it off.',
@@ -754,9 +760,20 @@ export function compactAnweisung(befehl: string | null): string | undefined {
  * person had to write "compacted" by hand each time). Only when the last answer itself carries the
  * compact hint: a hint from turns ago names a goal the conversation has left behind. And never while
  * a model switch is pending: going on is then the "Model + Effort" button's part, on the right model.
+ * Never over a question either (N1, review 2026-12-21; CLAUDE.md §3: "after a compaction no order to continue
+ * follows"): in the answer's hint text, nor in the turn's closing text (`schluss`, when the hint stood in an
+ * earlier message of the turn).
  */
-export const gehtWeiter = (antwort: string, wechselOffen: boolean) =>
-  compactAus(antwort) !== null && !wechselOffen && modellAus(antwort) === null
+export const gehtWeiter = (antwort: string, wechselOffen: boolean, schluss = '') =>
+  compactAus(antwort) !== null && !wechselOffen && modellAus(antwort) === null && !offeneFrage(antwort) && !offeneFrage(schluss)
+
+/**
+ * Whether the person or another source wrote since a panel order's chain began (N1): then the order is stale and
+ * is dropped when it enters. `m`: the counts when the order went out; `j`: the counts now; `pauseFremd`: a pause
+ * holds that this chat is not the person's in.
+ */
+export const auftragUeberholt = (m: { person: number; andere: number }, j: { person: number; andere: number; pauseFremd: boolean }) =>
+  j.person !== m.person || j.andere !== m.andere || j.pauseFremd
 
 /** The order the Compact button sends after its compaction. */
 export const weiterBefehl = (sprache: Sprache = 'en') => TEXTE[sprache].weiter

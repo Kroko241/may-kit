@@ -3234,3 +3234,86 @@ test('⚙: a switch whose store write fails stays off and says so', async ($, on
   await wieder.unmount()
   expect(toasts.join()).toContain('Setting not saved')
 })
+
+// ── Review 2026-12-21, plan docs/plans/2026-12-21-restbefunde-auto.md: N1 ──────────────────────────────────────
+const FRAGE_HINWEIS = ['Stage done. Shall I start the next one?', '', '**Compact now:** stage done, state in the plan.', '', '```', '/compact Stage 2; basis docs/plans/x.md', '```'].join('\n')
+const OHNE_FRAGE_HINWEIS = ['Stage done.', '', '**Compact now:** stage done, state in the plan.', '', '```', '/compact Stage 2; basis docs/plans/x.md', '```'].join('\n')
+
+test('Compact by hand after an answer that asks: it compacts and sends no order to go on (N1)', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  let verdichtet = 0
+  on('session.compact', () => (verdichtet++, ZUSAMMENFASSUNG) as never)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  b.antwortSetzen(FRAGE_HINWEIS)
+  await b.person('go')
+  await b.beginn('t1')
+  await b.ende('t1')
+  const z = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await z.press({ key: 'compact' })
+  await z.unmount()
+  await b.warten()
+  expect(verdichtet).toBe(1)
+  expect(b.vomPlugin).toEqual([])
+  expect(b.toasts.join()).toContain('waits for your answer')
+
+  // the same hint without a question: the order to go on follows
+  b.antwortSetzen(OHNE_FRAGE_HINWEIS)
+  await b.person('yes')
+  await b.beginn('t2')
+  await b.ende('t2')
+  const z2 = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await z2.press({ key: 'compact' })
+  await z2.unmount()
+  await b.warten()
+  expect(verdichtet).toBe(2)
+  expect(b.vomPlugin).toEqual([WEITER_AUFTRAG])
+})
+
+test('Compact by hand: a prompt typed during the compaction holds the order to go on (N1)', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  let oeffnen = () => {}
+  const tor = new Promise<void>(r => (oeffnen = r))
+  on('session.compact', async () => {
+    await tor
+    return ZUSAMMENFASSUNG as never
+  })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  b.antwortSetzen(OHNE_FRAGE_HINWEIS)
+  await b.person('go')
+  await b.beginn('t1')
+  await b.ende('t1')
+  const z = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await z.press({ key: 'compact' })
+  await z.unmount()
+  await b.person('ja, mach das!')
+  oeffnen()
+  await b.warten()
+  expect(b.vomPlugin).toEqual([])
+  expect(b.toasts.join()).toContain('No order to go on')
+})
+
+test("pause during auto mode's compaction of an answer that asks: nothing goes on after the pause (N1)", async ($, on) => {
+  const b = autoBuehne($, on, true)
+  let oeffnen = () => {}
+  const tor = new Promise<void>(r => (oeffnen = r))
+  on('session.compact', async () => {
+    await tor
+    return ZUSAMMENFASSUNG as never
+  })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  b.antwortSetzen(FRAGE_HINWEIS)
+  await b.person('go')
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  // the compaction runs; the pause begins in it
+  b.pauseSetzen(true)
+  await b.pollen()
+  oeffnen()
+  b.antwortSetzen('Summary.')
+  await b.warten()
+  b.pauseSetzen(false)
+  await b.pollen()
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([])
+})

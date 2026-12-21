@@ -63,8 +63,9 @@ import {
   rolleZeile,
   rechnerPauseAlt,
   istRechnerBefehl,
+  sperreDauer,
 } from '../hooks/register'
-import { DE, EN, gliedern, meldetReview, traegtHinweis, einstellungenAus, einstellungsSatz, haikuProtokollAus, haikuProtokollNeu, HAIKU_PROTOKOLL_MAX, modellName } from '../hooks/kern.ts'
+import { auftragUeberholt, DE, EN, gliedern, meldetReview, traegtHinweis, einstellungenAus, einstellungsSatz, haikuProtokollAus, haikuProtokollNeu, HAIKU_PROTOKOLL_MAX, modellName } from '../hooks/kern.ts'
 
 const REVIEW = [
   'Done: E12.c on dev.',
@@ -286,6 +287,28 @@ test('the compact button goes on by itself only right after a compact hint witho
   // a model switch is due: going on is the "Model + Effort" button's part
   expect(gehtWeiter(COMPACT, true)).toBe(false)
   expect(gehtWeiter(WEITER, false)).toBe(false)
+  // N1: never over a question, in the answer or in the turn's closing text; an "Open" note that asks nothing does not hold it
+  expect(gehtWeiter('**Open:** Soll ich damit anfangen?\n\n' + COMPACT, false)).toBe(false)
+  expect(gehtWeiter(COMPACT, false, 'Shall I push?')).toBe(false)
+  expect(gehtWeiter(COMPACT, false, 'Stage done.')).toBe(true)
+  expect(gehtWeiter(COMPACT + '\n\n**Open:** device test pending.', false)).toBe(true)
+})
+
+// N1 (review 2026-12-21): an order the panel sent as a follow-up is stale once the person or another source wrote, or a pause holds
+test('auftragUeberholt (N1): the same counts hold, a newer message of any kind or a foreign pause overtakes', async () => {
+  const marke = { person: 4, andere: 2 }
+  expect(auftragUeberholt(marke, { person: 4, andere: 2, pauseFremd: false })).toBe(false)
+  expect(auftragUeberholt(marke, { person: 5, andere: 2, pauseFremd: false })).toBe(true)
+  expect(auftragUeberholt(marke, { person: 4, andere: 3, pauseFremd: false })).toBe(true)
+  expect(auftragUeberholt(marke, { person: 4, andere: 2, pauseFremd: true })).toBe(true)
+})
+
+// A13: a compaction and a switch take minutes, their lock holds as long as a step may
+test('the lock of a compaction or a switch holds 10 minutes, the others 30 seconds (A13)', async () => {
+  expect(sperreDauer('compact')).toBe(600000)
+  expect(sperreDauer('modell')).toBe(600000)
+  expect(sperreDauer('review')).toBe(30000)
+  expect(sperreDauer('zurueck')).toBe(30000)
 })
 
 test('after a compaction that ran the order to go on is sent; a skipped one sends nothing', async () => {

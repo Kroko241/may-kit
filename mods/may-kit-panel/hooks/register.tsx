@@ -19,6 +19,7 @@ import {
   compactAus,
   compactAnweisung,
   gehtWeiter,
+  auftragUeberholt,
   nachAntwort,
   offeneFrage,
   autoSchritte,
@@ -202,18 +203,25 @@ export const spracheAus = (wert: unknown): Sprache =>
 // compaction finished). A second press inside that window would send a second review order or a
 // second /compact; the stored state only redraws after the press, so it cannot guard this.
 // A module variable on purpose (a reload starts it over), and it lapses after SPERRE_MS: a
-// compaction or command that never comes back must not lock the buttons for good.
+// compaction or command that never comes back must not lock the buttons for good. A compaction and a model
+// switch (which compacts first) take minutes: their lock holds as long as a step may (A13, review 2026-12-21).
 const SPERRE_MS = 30_000
+const SPERRE_LANG_MS = 10 * 60_000
 // A double click's second press, for the tick-off on the spinner; longer, it would block the
 // way out exactly when an action hangs.
 const DOPPELKLICK_MS = 1_500
-type Sperre = { art: 'review' | 'compact' | 'release' | 'modus' | 'modell' | 'zurueck'; seit: number }
+type Sperre = { art: 'review' | 'compact' | 'release' | 'modus' | 'modell' | 'zurueck'; seit: number; bis: number }
 let unterwegs: Sperre | null = null
+/** How long an action's lock holds: a compaction and a switch as long as a step may, the rest 30 s. */
+export const sperreDauer = (art: Sperre['art']) => (art === 'compact' || art === 'modell' ? SPERRE_LANG_MS : SPERRE_MS)
 /** The action still handing over, or null once none is or the lock has lapsed. */
-const sperre = () => (unterwegs && Date.now() - unterwegs.seit < SPERRE_MS ? unterwegs.art : null)
+const sperre = () => (unterwegs && Date.now() < unterwegs.bis ? unterwegs.art : null)
 /** Whether a press on this action's spinner is the second press of the click that started it. */
 const doppelklick = (art: Sperre['art']) => unterwegs?.art === art && Date.now() - unterwegs.seit < DOPPELKLICK_MS
-const sperren = (art: Sperre['art']): Sperre => (unterwegs = { art, seit: Date.now() })
+const sperren = (art: Sperre['art']): Sperre => {
+  const seit = Date.now()
+  return (unterwegs = { art, seit, bis: seit + sperreDauer(art) })
+}
 /** Frees the lock only if it is still this action's: a late finally must not free a newer one. */
 const freigeben = (s: Sperre) => {
   if (unterwegs === s) unterwegs = null
@@ -620,17 +628,47 @@ function rundenWarterWecken($: Dollar, ende: RundenEnde) {
   }
 }
 
+/**
+ * The order the panel itself sends as a follow-up (the order to go on after a compaction, a switch's order, an
+ * escalation) and what it was sent against (N1, review 2026-12-21): the `prompt.submit` hook compares it as the order
+ * enters. Without `wait: false` the engine holds the prompt until the session rests, and the person may have typed
+ * meanwhile (57cff503: "carry on" went out behind "yes, do that"). A module variable: one at a time.
+ */
+let eigenerAuftrag: { text: string; person: number; andere: number } | null = null
+
+/** Sends one follow-up order; true once it entered the session, false if it was dropped (said) or refused. */
+async function folgeAuftrag($: Dollar, text: string, spr: Sprache): Promise<boolean> {
+  const t = TEXTE[spr]
+  const marke = { text, person: personBei, andere: andereBei }
+  eigenerAuftrag = marke
+  try {
+    const r = await $.prompt.submit({ text, asUser: true })
+    if (r.drop !== undefined) {
+      // the panel's own drop (a newer message or the pause came first) says itself, not as "Not sent: …"
+      $.ui.toast(r.drop === DE.auftragUeberholt || r.drop === EN.auftragUeberholt ? t.auftragUeberholt : t.nichtGesendet(r.drop))
+      return false
+    }
+    return true
+  } finally {
+    if (eigenerAuftrag === marke) eigenerAuftrag = null
+  }
+}
+
 // Compact: straight through the engine, as /compact does. The session.compact hook
 // below shows the spinner and clears the hint once the compaction stands. With `weiter` the order
 // to go on follows a compaction that ran (see gehtWeiter); a skipped or failed one sends nothing.
 export async function komprimieren($: Dollar, befehl: string | null, s?: Sperre, spr: Sprache = 'en', weiter = false, halt?: Halt) {
   const t = TEXTE[spr]
   try {
-    if (!(await verdichten($, befehl, spr)) || !weiter) return
+    const lief = await verdichten($, befehl, spr)
+    // No order to go on after this compaction (the answer asks something, or the button was not due): a pause that
+    // began meanwhile has nothing of this chat to carry on with, the person decides afterwards (N1)
+    if (!weiter && pausiert && !pausiert.plan) pausiert = null
+    if (!weiter) weiterNachRunde = null
+    if (!lief || !weiter) return
     // a compaction takes a while: what the person wrote meanwhile comes before the order to go on
     if (await halt?.()) return
-    const r = await $.prompt.submit({ text: t.weiter, asUser: true })
-    if (r.drop !== undefined) $.ui.toast(t.nichtGesendet(r.drop))
+    await folgeAuftrag($, t.weiter, spr)
   } catch (err) {
     $.ui.toast(t.nichtGesendet(err instanceof Error ? err.message : String(err)))
   } finally {
@@ -703,8 +741,7 @@ export async function modellWechseln($: Dollar, wahl: Modellwahl, s?: Sperre, ak
   try {
     if (!(await modellSetzen($, wahl, aktuell, spr, halt))) return
     if (await halt?.()) return
-    const r = await $.prompt.submit({ text: umsetzBefehl(wahl, spr), asUser: true })
-    if (r.drop !== undefined) $.ui.toast(t.nichtGesendet(r.drop))
+    await folgeAuftrag($, umsetzBefehl(wahl, spr), spr)
   } catch (err) {
     $.ui.toast(t.nichtGewechselt(err instanceof Error ? err.message : String(err)))
   } finally {
@@ -906,6 +943,25 @@ export type AutoAbbruch = 'person' | 'runde' | 'aus' | 'pause'
 let pauseFolge = 0
 const AUTO_START_MS = 250
 
+/**
+ * The halt of a button's own chain (the Compact button's order to go on, the switch's order; N1): true once the
+ * person typed or another message came in since the press, said once. Auto mode's chain has its own, with the pause and
+ * its switch (`ketteStarten`).
+ */
+function knopfHalt($: Dollar, spr: Sprache): Halt {
+  const person = personBei
+  const andere = andereBei
+  let gemeldet = false
+  return async () => {
+    const gestoert = personBei !== person || andereBei !== andere
+    if (gestoert && !gemeldet) {
+      gemeldet = true
+      $.ui.toast(TEXTE[spr].folgeNichtGesendet)
+    }
+    return gestoert
+  }
+}
+
 // Bounds for auto mode, counted from the person's last own prompt: a model that answers every order
 // with the same switch hint, or that keeps recommending, must not run on for good. In a worker the count
 // starts over with each order of the controller as well: the orders are bounded by TEAM_MAX.
@@ -1010,8 +1066,7 @@ export async function autoAusfuehren(
         autoFolge++
         $.ui.toast(t.autoSchritt.eskalation)
         const name = `${modellKurz(s.auf.modell)}${s.auf.effort ? ` ${s.auf.effort}` : ''}`
-        const r = await $.prompt.submit({ text: t.eskalation(name), asUser: true })
-        if (r.drop !== undefined) $.ui.toast(t.nichtGesendet(r.drop))
+        await folgeAuftrag($, t.eskalation(name), spr)
       }
     }
   } catch (err) {
@@ -1097,6 +1152,11 @@ let pausiert: Pausiert | null = null
 let pauseUebernommen = false
 /** Lifted while a turn still ran: whether to carry on is decided at that turn's end, on its answer. */
 let weiterNachRunde: Pausiert | null = null
+/**
+ * The last real answer (not the panel's own compaction turn) asked the person something: the order to go on after a pause
+ * must not go out over it, also when a compaction ran in between and the newest answer is its summary (N1).
+ */
+let letzteFrage = false
 let pauseUhr: { cancel: () => void } | null = null
 // reads that overtake each other: only the newest one applied counts
 let pauseLeseNr = 0
@@ -1477,7 +1537,7 @@ async function weiterMachen($: Dollar, p: Pausiert, antwort?: string) {
     $.ui.toast(t.pauseWeiter)
     return ketteStarten($, p.plan, p.spr)
   }
-  if (offeneFrage(text)) return $.ui.toast(t.pauseFrage)
+  if (offeneFrage(text) || letzteFrage) return $.ui.toast(t.pauseFrage)
   $.ui.toast(t.pauseWeiter)
   // without wait: false, so it waits until the session rests
   spaeter($, () => auftragSenden($, t => (p.art === 'konto' ? t.kontoFortsetzen : t.pauseFortsetzen), true))
@@ -2609,6 +2669,7 @@ export const register: Register = on => {
       }
       // what the old conversation said is over: no open question, no held orders (their answer has left the chat)
       frageOffen = false
+      letzteFrage = false
       frageSeit = null
       personTippZeit = 0
       personWorte = []
@@ -2747,6 +2808,12 @@ export const register: Register = on => {
         if (laufend === null && pausiert === null && !(await letzteAntwort($).then(offeneFrage, () => true))) pausiert = { personBei }
       }
     }
+    // an order the panel sent as a follow-up that a newer message of the person's, another source's, or the pause has
+    // overtaken is dropped as it enters (N1: "carry on" must not go out behind what the person just wrote)
+    if (eigen && eigenerAuftrag && e.text === eigenerAuftrag.text && auftragUeberholt(eigenerAuftrag, { person: personBei, andere: andereBei, pauseFremd: pauseAn && !pauseUebernommen })) {
+      eigenerAuftrag = null
+      return { drop: TEXTE[await read($, sprache).catch((): Sprache => 'en')].auftragUeberholt }
+    }
     // The engine's own message (a notification) and a local built-in command get no line: no model
     // turn of the person's begins with them. Skills and prompt commands (/code-review, …) do.
     if (!lokal && !e.isMeta && !pauseAuftrag) {
@@ -2808,6 +2875,8 @@ export const register: Register = on => {
         const laufen = ids.length > 0
         const { antwort, inRunde } = await rundeLesen($)
         gelesen = antwort
+        // what the last real answer asked, for the order to go on after a pause (the panel's own compaction turn is none)
+        if (!verdichtung && e.reason === 'answer') letzteFrage = offeneFrage(antwort) || offeneFrage(e.answer)
         // the pilot log: a round that ran on Haiku, with its closing line and whether it handed over
         if (e.reason === 'answer') await haikuProtokollieren($, antwort).catch(() => undefined)
         // A review in the background: the first turn's end after its order is its own turn's, which started the
@@ -3007,14 +3076,21 @@ export const register: Register = on => {
       const r = sperre()
       if (r) return $.ui.toast(t.unterwegs[r])
       const s = sperren('compact')
-      const antwort = await letzteAntwort($).catch(() => '')
+      // what came in after this press holds the order to go on back (N1)
+      const halt = knopfHalt($, spr)
+      // read once: the answer, and everything the turn said (a question may stand before the closing text)
+      const msgs = await $.session.messages().catch(() => null)
+      const antwort = Array.isArray(msgs) ? antwortDerRunde(msgs) : ''
+      const rundeText = Array.isArray(msgs) ? textDerRunde(msgs) : ''
       const befehl = compactBefehl ?? compactAus(antwort)
       // Not awaited: a press has 10 s, a compaction takes longer (2026-11-03 "ui.press hook
       // skipped: ran past its 10s budget"). The engine lets work a press leaves running finish.
       // after a review in the background the last answer is its one-line turn: the compact hint that is due
       // stood beside the recommendation, and the next stage goes on after it (review 2026-12-09, L5)
-      const nachParallel = compactDran && stand?.parallel === true && wahl === null && !offeneFrage(antwort)
-      void komprimieren($, befehl, s, spr, gehtWeiter(antwort, wahl !== null) || nachParallel)
+      const nachParallel = compactDran && stand?.parallel === true && wahl === null && !offeneFrage(antwort) && !offeneFrage(rundeText)
+      // a hint beside a question compacts and stops there: the chat waits for the answer
+      if (compactAus(antwort) !== null && (offeneFrage(antwort) || offeneFrage(rundeText))) $.ui.toast(t.knopfWartet)
+      void komprimieren($, befehl, s, spr, gehtWeiter(antwort, wahl !== null, rundeText) || nachParallel, halt)
     }
 
     // As with the review: nothing stored, the press reads the last answer itself.
@@ -3029,7 +3105,7 @@ export const register: Register = on => {
         freigeben(s)
         return $.ui.toast(t.keinWechsel)
       }
-      void modellWechseln($, jetzt, s, undefined, spr) // not awaited: a compaction runs past the press's 10 s
+      void modellWechseln($, jetzt, s, undefined, spr, knopfHalt($, spr)) // not awaited: a compaction runs past the press's 10 s
     }
     const wahlName = wahl ? `${modellName(wahl.modell)} ${wahl.effort}` : null
     const vorherName = zurueckZu ? `${modellKurz(zurueckZu.modell)}${zurueckZu.effort ? ` ${zurueckZu.effort}` : ''}` : null
