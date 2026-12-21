@@ -62,6 +62,8 @@ export const DE = {
   knopfWartet: 'Komprimiere; danach wartet der Chat auf deine Antwort',
   reviewNichtGestartet: (g: string) => `Review nicht gestartet: ${g}`,
   nichtKomprimiert: (g: string) => `Nicht komprimiert: ${g}`,
+  verdichtungAbgebrochen: 'unterbrochen',
+  verdichtungZeit: 'keine Antwort binnen 10 Minuten',
   effortNichtGesetzt: (effort: string) => `Effort nicht gesetzt: ${effort} bitte per /config`,
   nichtGewechselt: (g: string) => `Modell nicht gewechselt: ${g}`,
   zurueckAuf: (name: string) => `Zurück auf ${name}`,
@@ -312,6 +314,8 @@ export const EN: typeof DE = {
   knopfWartet: 'Compacting; the chat then waits for your answer',
   reviewNichtGestartet: (g: string) => `Review not started: ${g}`,
   nichtKomprimiert: (g: string) => `Not compacted: ${g}`,
+  verdichtungAbgebrochen: 'interrupted',
+  verdichtungZeit: 'no answer within 10 minutes',
   effortNichtGesetzt: (effort: string) => `Effort not set: ${effort}, please use /config`,
   nichtGewechselt: (g: string) => `Model not switched: ${g}`,
   zurueckAuf: (name: string) => `Back to ${name}`,
@@ -800,6 +804,15 @@ export function compactAnweisung(befehl: string | null): string | undefined {
  */
 export const gehtWeiter = (antwort: string, wechselOffen: boolean, schluss = '') =>
   compactAus(antwort) !== null && !wechselOffen && modellAus(antwort) === null && !offeneFrage(antwort) && !offeneFrage(schluss)
+
+/**
+ * Whether the panel's /compact command (the path of a session that cannot compact directly) did compact (A6, review
+ * 2026-12-21). It ran through without an error (`aufgeloest`), no turn of it ended without an answer (`abbruch`: Esc, an
+ * error), and what the engine reports agrees: a compaction begun must have finished (`fertig`). Where the engine reports
+ * no begin at all the signal is missing, and the former behaviour holds: it counts as done.
+ */
+export const verdichtungGelungen = (l: { aufgeloest: boolean; abbruch: boolean; begonnen: number; fertig: number }) =>
+  l.aufgeloest && !l.abbruch && (l.fertig > 0 || l.begonnen === 0)
 
 /**
  * Whether the person or another source wrote since a panel order's chain began (N1): then the order is stale and

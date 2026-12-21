@@ -64,8 +64,9 @@ import {
   rechnerPauseAlt,
   istRechnerBefehl,
   sperreDauer,
+  register,
 } from '../hooks/register'
-import { auftragUeberholt, eskalationsZiel, vorherBeimWechsel, vorherNachWechsel, OPUS_XHIGH, DE, EN, gliedern, meldetReview, traegtHinweis, einstellungenAus, einstellungsSatz, haikuProtokollAus, haikuProtokollNeu, HAIKU_PROTOKOLL_MAX, modellName } from '../hooks/kern.ts'
+import { auftragUeberholt, verdichtungGelungen, eskalationsZiel, vorherBeimWechsel, vorherNachWechsel, OPUS_XHIGH, DE, EN, gliedern, meldetReview, traegtHinweis, einstellungenAus, einstellungsSatz, haikuProtokollAus, haikuProtokollNeu, HAIKU_PROTOKOLL_MAX, modellName } from '../hooks/kern.ts'
 
 const REVIEW = [
   'Done: E12.c on dev.',
@@ -269,6 +270,78 @@ test('any other error, even one naming the SDK, is reported, not retried', async
   const de = attrappe('@anthropic-ai/sdk: 529 overloaded')
   await komprimieren(de.$, null, undefined, 'de')
   expect(de.toasts).toEqual(['Nicht komprimiert: @anthropic-ai/sdk: 529 overloaded'])
+})
+
+// A6 (review 2026-12-21): a /compact command that ran through did not necessarily compact
+test('verdichtungGelungen (A6): an error or an interrupted turn does not count, a begun compaction must have finished', () => {
+  const l = (aufgeloest: boolean, abbruch: boolean, begonnen: number, fertig: number) => verdichtungGelungen({ aufgeloest, abbruch, begonnen, fertig })
+  expect(l(true, false, 0, 0)).toBe(true)
+  expect(l(true, false, 1, 1)).toBe(true)
+  expect(l(true, false, 1, 0)).toBe(false)
+  expect(l(true, true, 0, 0)).toBe(false)
+  expect(l(false, false, 0, 0)).toBe(false)
+})
+
+// A6: the engine of the test cannot refuse `$.session.compact` the way the VS Code extension's SDK session does (a hook
+// that throws is skipped), so the module's own hooks are registered on a stand-in and called by hand: the /compact
+// command's turn ends with Esc, or the engine reports the compaction it begun as finished
+test('/compact interrupted with Esc does not count: nothing follows it (A6)', async () => {
+  const hooks = new Map<string, (...a: any[]) => any>()
+  const on = (name: string, ...rest: any[]) => {
+    hooks.set(name, rest.at(-1))
+    return Promise.resolve()
+  }
+  register(on as never)
+  const lauf = async (wie: 'esc' | 'fertig' | 'begonnen' | 'still') => {
+    const toasts: string[] = []
+    const gesendet: string[] = []
+    const $: any = {
+      session: { compact: () => Promise.reject(new Error('Compaction is not available in a headless (-p / SDK) session')) },
+      command: {
+        run: async () => {
+          // the engine's reports while the /compact turn runs
+          if (wie === 'esc') await hooks.get('turn.complete')!($, { reason: 'aborted', answer: '', isAborted: true }, async () => ({}))
+          if (wie === 'fertig') await hooks.get('session.compact')!($, { trigger: 'manual' }, async () => ({}))
+          if (wie === 'begonnen') await hooks.get('session.compact')!($, { trigger: 'manual' }, async () => ({ skip: 'interrupted by the engine' }))
+          return { text: '' }
+        },
+      },
+      prompt: { submit: (a: { text: string }) => (gesendet.push(a.text), Promise.resolve({})) },
+      ui: { toast: (t: string) => void toasts.push(t) },
+    }
+    await komprimieren($, null, undefined, 'en', true)
+    return { toasts, gesendet }
+  }
+  const esc = await lauf('esc')
+  expect(esc.toasts).toEqual(['Not compacted: interrupted'])
+  expect(esc.gesendet).toEqual([])
+  // a begun compaction that did not finish
+  expect((await lauf('begonnen')).gesendet).toEqual([])
+  // a finished one, and one the engine reports nothing about: the order to go on follows
+  expect((await lauf('fertig')).gesendet).toEqual(['Compacted. Continue with the next section.'])
+  expect((await lauf('still')).gesendet).toEqual(['Compacted. Continue with the next section.'])
+})
+
+// A17: the /compact command has a time like any step; without it the wait never ends and the switch hangs for good
+test('a /compact command that never comes back ends after 10 minutes (A17)', async () => {
+  const toasts: string[] = []
+  const gesendet: string[] = []
+  let frist: { ms: number; ende: () => void } | null = null
+  const $ = {
+    session: { compact: () => Promise.reject(new Error('Compaction is not available in a headless (-p / SDK) session')) },
+    command: { run: () => new Promise(() => {}) },
+    clock: { after: (ms: number, f: () => void) => ((frist = { ms, ende: f }), { cancel: () => undefined }) },
+    prompt: { submit: (a: { text: string }) => (gesendet.push(a.text), Promise.resolve({})) },
+    ui: { toast: (t: string) => void toasts.push(t) },
+  }
+  const lauf = komprimieren($ as unknown as Parameters<typeof komprimieren>[0], null, undefined, 'en', true)
+  for (let i = 0; i < 20; i++) await Promise.resolve()
+  expect(frist).not.toBe(null)
+  expect(frist!.ms).toBe(600000)
+  frist!.ende()
+  await lauf
+  expect(toasts).toEqual(['Not compacted: no answer within 10 minutes'])
+  expect(gesendet).toEqual([])
 })
 
 test('a refused /compact command is reported', async () => {

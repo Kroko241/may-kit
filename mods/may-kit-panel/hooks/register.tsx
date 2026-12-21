@@ -20,6 +20,7 @@ import {
   compactAnweisung,
   gehtWeiter,
   auftragUeberholt,
+  verdichtungGelungen,
   eskaliert,
   gleichesModell,
   vorherBeimWechsel,
@@ -315,7 +316,7 @@ async function haikuProtokollLeeren($: Dollar) {
 /** A turn that ran on Haiku: what it ended with and whether it handed over (`art` next or eskalation), for the pilot. */
 async function haikuProtokollieren($: Dollar, antwort: string) {
   // a compaction turn (VS Code) or an empty answer is no round of work (review 9e4af7e, L3)
-  if (verdichtung || !antwort.trim()) return
+  if (verdichtungLaeuft() || !antwort.trim()) return
   const lauf = await laufendLesen($).catch(() => null)
   if (!lauf || modellKurz(lauf.modell) !== 'Haiku') return
   const wurzel = await wurzelLesen($)
@@ -714,6 +715,25 @@ async function verdichten($: Dollar, befehl: string | null, spr: Sprache): Promi
   }
 }
 
+/** The promise's value, or 'zeit' once `ms` have passed; without a clock no deadline (A17). The timer is cancelled when the promise comes first. */
+async function mitZeit<T>($: Dollar, p: Promise<T>, ms: number): Promise<T | 'zeit'> {
+  let uhr: { cancel?: () => void } | undefined
+  try {
+    return await Promise.race([
+      p,
+      new Promise<'zeit'>(r => {
+        try {
+          uhr = $.clock.after(ms, () => r('zeit')) as { cancel?: () => void } | undefined
+        } catch {
+          // no clock: no deadline
+        }
+      }),
+    ])
+  } finally {
+    uhr?.cancel?.()
+  }
+}
+
 async function verdichtenLauf($: Dollar, befehl: string | null, spr: Sprache, zweiter = false): Promise<boolean> {
   const t = TEXTE[spr]
   try {
@@ -735,16 +755,31 @@ async function verdichtenLauf($: Dollar, befehl: string | null, spr: Sprache, zw
     // second attempt would only hide.
     if (/headless/i.test(grund)) {
       // only the /compact turn itself, not the wait before it: a report turn ending meanwhile counts (review abd57cf, M1)
-      verdichtung = true
-      return $.command
-        .run({ command: 'compact', args: compactAnweisung(befehl) ?? '' })
-        .then(
-          () => true,
-          (e2: unknown) => ($.ui.toast(t.nichtKomprimiert(e2 instanceof Error ? e2.message : String(e2))), false),
+      const nr = ++verdichtungNr
+      // taken right before the command, after the direct attempt that failed (A6)
+      const begonnen0 = kompaktBegonnen
+      const fertig0 = kompaktFertig
+      verdichtung = { nr, bis: Date.now() + SCHRITT_MS }
+      verdichtungAbbruch = false
+      try {
+        // a command that never comes back ends after the time a step may take (A17)
+        const lauf = await mitZeit(
+          $,
+          $.command.run({ command: 'compact', args: compactAnweisung(befehl) ?? '' }).then(
+            () => ({ fehler: null as string | null }),
+            (e2: unknown) => ({ fehler: e2 instanceof Error ? e2.message : String(e2) }),
+          ),
+          SCHRITT_MS,
         )
-        .finally(() => {
-          verdichtung = false
-        })
+        if (lauf === 'zeit') return ($.ui.toast(t.nichtKomprimiert(t.verdichtungZeit)), false)
+        if (lauf.fehler !== null) return ($.ui.toast(t.nichtKomprimiert(lauf.fehler)), false)
+        // Esc or an error in the /compact turn, or the engine reporting a begun compaction that never finished (A6); with no signal at all it counts as done
+        const gelungen = verdichtungGelungen({ aufgeloest: true, abbruch: verdichtungAbbruch, begonnen: kompaktBegonnen - begonnen0, fertig: kompaktFertig - fertig0 })
+        if (!gelungen) $.ui.toast(t.nichtKomprimiert(t.verdichtungAbgebrochen))
+        return gelungen
+      } finally {
+        if (verdichtung?.nr === nr) verdichtung = null
+      }
     }
     $.ui.toast(t.nichtKomprimiert(grund))
     return false
@@ -1906,8 +1941,17 @@ let personWorte: PersonWort[] = []
  * Empty after a load or /clear.
  */
 let seitTipp: SeitTipp = []
-/** The panel's /compact command runs (`verdichtenLauf`, headless path): its turn is no answer the person reads (reviews e6c8479 M2, abd57cf M1). */
-let verdichtung = false
+/**
+ * The panel's /compact command runs (`verdichtenLauf`, headless path): its turn is no answer the person reads (reviews e6c8479 M2, abd57cf M1).
+ * With a deadline (A17): a command that never comes back must not hold it for good; `nr` tells a late `finally` from a newer run.
+ */
+let verdichtung: { nr: number; bis: number } | null = null
+let verdichtungNr = 0
+const verdichtungLaeuft = () => verdichtung !== null && Date.now() < verdichtung.bis
+/** Compactions the engine reports in the main loop: begun and finished (A6), and whether a turn of the /compact command ended without an answer. */
+let kompaktBegonnen = 0
+let kompaktFertig = 0
+let verdichtungAbbruch = false
 /**
  * When the main loop's last turn ended, and the uuid of the conversation's newest message then (null: not known
  * yet); `endeFolge` counts the reads, so a late one does not overwrite a newer (review 0b02fb6, M3).
@@ -2939,9 +2983,11 @@ export const register: Register = on => {
       // what the person reads before their next prompt (review e6c8479, H1): every turn counts, an interrupted one
       // as unknown text (L2); the panel's compaction, while it runs, does not (M2). A typed /compact, or a compaction
       // turn that ends after the panel's call returned, counts: then no text goes along (fails closed).
-      if (!verdichtung) seitTipp = seitTippDazu(seitTipp, e.reason === 'answer' && e.answer.trim() !== '' ? e.answer : null)
+      if (!verdichtungLaeuft()) seitTipp = seitTippDazu(seitTipp, e.reason === 'answer' && e.answer.trim() !== '' ? e.answer : null)
       // where the conversation stood at this turn's end, a compaction's included: a rewind removes that message
       // (review 0b02fb6, M2); only the newest read counts (M3)
+      // a turn of the panel's /compact command that ended without an answer (Esc, an error): the compaction did not run (A6)
+      if (verdichtungLaeuft() && e.reason !== 'answer') verdichtungAbbruch = true
       rundeEndeUhr = Date.now()
       const endeNr = ++endeFolge
       endeUuid = null
@@ -2976,7 +3022,7 @@ export const register: Register = on => {
         const { antwort, inRunde } = await rundeLesen($, ab, e.reason === 'answer' ? e.answer : '')
         gelesen = antwort
         // what the last real answer asked, for the order to go on after a pause (the panel's own compaction turn is none)
-        if (!verdichtung && e.reason === 'answer') letzteFrage = offeneFrage(antwort) || offeneFrage(e.answer)
+        if (!verdichtungLaeuft() && e.reason === 'answer') letzteFrage = offeneFrage(antwort) || offeneFrage(e.answer)
         // the pilot log: a round that ran on Haiku, with its closing line and whether it handed over
         if (e.reason === 'answer') await haikuProtokollieren($, antwort).catch(() => undefined)
         // A review in the background: the first turn's end after its order is its own turn's, which started the
@@ -3073,10 +3119,12 @@ export const register: Register = on => {
   // that stands starts the row over, a skipped or failed one leaves the hint as it was.
   on('session.compact', async ($, e, next) => {
     if (e.trigger === 'precompute' || e.agentId !== undefined) return next(e)
+    kompaktBegonnen++
     await update($, komprimiert, () => true).catch(() => undefined)
     try {
       const r = await next(e)
       if (r.skip === undefined) {
+        kompaktFertig++
         await update($, hinweis, () => null).catch(() => undefined)
         // the switch's compaction is done (by its button or by hand); model and effort remain
         await update($, modellwahl, (w): Modellwahl | null => (w ? { ...w, compactOffen: false } : w)).catch(() => undefined)
