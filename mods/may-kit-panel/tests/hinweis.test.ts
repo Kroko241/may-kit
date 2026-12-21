@@ -501,6 +501,7 @@ test('the prompt line names the running model and effort, or only the rule', () 
   const regel = 'A new task that needs planning (CLAUDE.md §1) and every turn that changes files start with the model choice (§3, for planning §2): pick by the criteria as if nothing ran, then compare — same model → **Model:** line and carry on; other model, either way → **Next:** (before planning with the line Phase: planning). The panel\'s order "… (now <model> <effort>)." has settled the choice for its phase. At a cut point end with **Compact now:** (§3a); a review recommendation or an open question does not block it.'
   expect(kontextZeile({ modell: 'claude-opus-5-5', effort: 'high' })).toBe(`may-kit: running Opus high. ${regel}`)
   expect(kontextZeile({ modell: 'sonnet', effort: null })).toBe(`may-kit: running Sonnet. ${regel}`)
+  expect(kontextZeile({ modell: 'haiku', effort: 'medium' })).toBe(`may-kit: running Haiku medium. ${regel}`)
   expect(kontextZeile(null)).toBe(`may-kit: ${regel}`)
 })
 
