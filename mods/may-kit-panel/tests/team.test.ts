@@ -15,6 +15,7 @@ import {
   WARTEN_TAKT,
   WIEDERHOLBAR,
   wartendeTeilen,
+  ruhtFuerTeam,
   zustellMeldung,
   seitTippDazu,
   vorherAus,
@@ -979,4 +980,10 @@ test('zustellMeldung: Kopf, eine Zeile je Auftrag mit Grund und gekürztem Text,
   const ok = zustellMeldung('zugestellt', liste.slice(0, 1), 'en')
   expect(ok).toBe('Held orders delivered now (1):\n- → „7“. Order: „Kurz.“')
   expect(zustellMeldung('zugestellt', liste.slice(0, 1), 'de').startsWith('Gehaltene Aufträge jetzt zugestellt (1):')).toBe(true)
+})
+
+test('ruhtFuerTeam: nur wer nichts von allem tut, ruht (C9)', () => {
+  const ruhig = { laufend: false, rundeEndet: false, schritt: false, sperre: false, komprimiert: false }
+  expect(ruhtFuerTeam(ruhig)).toBe(true)
+  for (const k of Object.keys(ruhig) as (keyof typeof ruhig)[]) expect(ruhtFuerTeam({ ...ruhig, [k]: true })).toBe(false)
 })

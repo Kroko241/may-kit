@@ -1778,6 +1778,15 @@ test('/team worker 1: the entry lands in the store with team, name and state; th
   await ui.unmount()
 })
 
+test('/team worker 1 during a compaction: the entry says "busy", the same rule the pick-up uses (C9)', async ($, on) => {
+  const b = teamBuehne($, on, 's-1')
+  b.zustand.set('komprimiert', true)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await $.command.run(teamLauf('worker 1'))
+  await b.warten()
+  expect(b.speicher.get('mitglied:s-1')).toMatchObject({ rolle: 'arbeiter', ruht: false })
+})
+
 test('/team controller: the chip counts the living workers of its team, not those of another team', async ($, on) => {
   const b = teamBuehne($, on, 'c-1')
   const jetzt = Date.now()
@@ -2998,6 +3007,34 @@ test('controller, auto off: orders held across a machine-switch pause are droppe
   await ui.unmount()
 })
 
+test('worker: an order laid back after its compaction does not compact again (C5)', async ($, on) => {
+  let n = 0
+  // the person writes while the compaction runs
+  let waehrend: () => Promise<unknown> = async () => undefined
+  on('session.compact', async () => {
+    n++
+    await waehrend()
+    return ZUSAMMENFASSUNG as never
+  })
+  const b = arbeiterBuehne($, on)
+  await alsArbeiter(b, $)
+  b.befehle.length = 0
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now(), { compact: true }))
+  // the order is laid back, and the compaction that ran stays behind it
+  waehrend = () => b.person('Kurze Frage?')
+  await b.pollen()
+  await b.warten()
+  expect(b.speicher.get('befehl:w-1')).toMatchObject({ id: 'b-1', compact: false })
+  expect(b.befehle).toEqual([])
+  // the turn the person started is over: the order runs, without a second compaction
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.pollen()
+  expect(n).toBe(1)
+  expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
+  expect(b.eingang.some(e => e.text.startsWith('Order from the controller'))).toBe(true)
+})
+
 test('worker: during a pause the order waits and stays in the store', async ($, on) => {
   const b = arbeiterBuehne($, on)
   await alsArbeiter(b, $)
@@ -3029,6 +3066,26 @@ test('worker /clear: the entry moves to the new id, the order lying for the old 
   expect(b.speicher.has('befehl:w-2')).toBe(false)
   expect(b.speicher.get('mitglied:w-2')).toMatchObject({ rolle: 'arbeiter', name: '1', team: TEAM_ID, frueher: ['w-1'], quittung: { id: 'b-1', status: 'ausgefuehrt' } })
   expect(b.befehle).toEqual(['/model sonnet', '/effort high'])
+})
+
+test('worker /clear: an order that cannot go to the new id is said and does not run (C8)', async ($, on) => {
+  let sid = 'w-1'
+  const b = arbeiterBuehne($, on, () => sid)
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }) as never)
+  await alsArbeiter(b, $)
+  b.befehle.length = 0
+  await b.beginn('t1')
+  b.speicher.set('befehl:w-1', BEFEHL(Date.now()))
+  await $.session.end({ reason: 'clear', sessionId: 'w-1', resume: {} } as never)
+  // another order already lies for the new id: the one from before the /clear finds the key taken
+  b.speicher.set('befehl:w-2', BEFEHL(Date.now(), { id: 'b-9', an: 'w-2', text: 'Something else.' }))
+  sid = 'w-2'
+  await b.pollen()
+  await b.pollen()
+  expect(b.toasts.join()).toContain('Order not run: /clear')
+  expect(b.eingang.some(e => e.text.includes('Say hello.'))).toBe(false)
+  // the order that was lying there runs, the one from before the /clear is not carried along
+  expect(b.eingang.some(e => e.text.includes('Something else.'))).toBe(true)
 })
 
 test('controller /clear: the old entry leaves at once, the new one names the old id; held orders are dropped', async ($, on) => {

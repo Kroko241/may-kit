@@ -1361,6 +1361,14 @@ export function titelAus(ende: string, abgeschnitten = false): string | null {
 
 export const lebendig = (m: Mitglied, jetzt: number): boolean => jetzt - m.lebt < LEBT_MS
 
+/**
+ * Whether this chat counts as resting for the team (C9): the entry says it (`ruht`, what `free` picks by) and the
+ * pick-up of an order asks it (`ruhtGanz`), both by this one rule. Not resting: a turn, the end of a turn still being
+ * handled, a step of the panel, a button handing over, a compaction.
+ */
+export const ruhtFuerTeam = (l: { laufend: boolean; rundeEndet: boolean; schritt: boolean; sperre: boolean; komprimiert: boolean }): boolean =>
+  !l.laufend && !l.rundeEndet && !l.schritt && !l.sperre && !l.komprimiert
+
 /** How long a background command of a worker holds new orders back, counted from when the panel first saw it. */
 export const HINTERGRUND_MAX_MS = 20 * 60_000
 /** The team line's length limit: it stands once per prompt in the controller's context. */

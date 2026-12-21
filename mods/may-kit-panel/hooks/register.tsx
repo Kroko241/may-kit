@@ -81,6 +81,7 @@ import {
   uebergabeBelegtZurueck,
   uebergabeId8,
   UEBERGABE_BELEGT_MS,
+  ruhtFuerTeam,
   WARTEN_TAKT,
   ANSTOSS_MAX,
   wartendeTeilen,
@@ -2182,7 +2183,7 @@ async function mitgliedSchreibenJetzt($: Dollar, teil?: Partial<Pick<Mitglied, '
   if (!rolle) return
   const sid = await $.session.id()
   const jetzt = Date.now()
-  const ruht = laufend === null && !schrittLaeuft()
+  const ruht = ruhtFuerTeam({ laufend: laufend !== null, rundeEndet, schritt: schrittLaeuft(), sperre: sperre() !== null, komprimiert: await read($, komprimiert).catch(() => false) })
   if (ruht !== ruhtZustand) {
     ruhtZustand = ruht
     ruhtSeit = jetzt
@@ -2737,8 +2738,7 @@ async function befehlHolen($: Dollar): Promise<{ roh: unknown; nehmen: () => Pro
 /** Whether this chat is at rest: no turn, no step of the panel, no button handing over, no pause, no compaction, no background command, no subagent but a review in the background. */
 async function ruhtGanz($: Dollar): Promise<boolean> {
   // the turn's end is still being handled: its chain has not taken its step yet (review 2e9cabb, M4)
-  if (laufend !== null || rundeEndet || schrittLaeuft() || sperre() !== null || pauseAn) return false
-  if (await read($, komprimiert).catch(() => false)) return false
+  if (pauseAn || !ruhtFuerTeam({ laufend: laufend !== null, rundeEndet, schritt: schrittLaeuft(), sperre: sperre() !== null, komprimiert: await read($, komprimiert).catch(() => false) })) return false
   // a background command of the last turn (a wait for a lock, a long run) holds the next order, 20 min at most (Befund 5)
   if (hintergrundHaelt(hintergrundListe, Date.now())) return false
   const ids = await laufendeAgenten($)
@@ -2822,19 +2822,31 @@ async function auftragAusfuehren($: Dollar, b: Befehl, nehmen: () => Promise<boo
     }
     const stand = await read($, hinweis).catch(() => null)
     const compactBefehl = b.compact ? (stand?.compactBefehl ?? compactAus(await letzteAntwort($).catch(() => ''))) : null
-    const wahl: Modellwahl = { modell: b.modell, effort: b.effort, compactBefehl, compactOffen: b.compact, plan: null, planung: false }
+    // the compaction is this function's own step (C5): had `modellSetzen` run it, an order laid back after it (a pause, the
+    // person writing, a failed /model) would compact a second time when it runs again
+    const wahl: Modellwahl = { modell: b.modell, effort: b.effort, compactBefehl: null, compactOffen: false, plan: null, planung: false }
     // A pause that begins, or the person stepping in, while the order runs (the compaction takes minutes) stops
     // it: it is laid back into the store and runs after the pause, or at the end of the turn the person started.
     const personVorher = personBei
     const halt: Halt = async auftrag => (pauseAn && auftrag !== false) || personBei > personVorher
     // a newer order may lie there meanwhile (the key was empty since the claim): then this one is lost, and says so (review 2e9cabb, L1)
+    let verdichtet = false
     const zurueckLegen = async (grund: 'pause' | 'person') => {
-      const r = await $.store.set(BEFEHL_PRAEFIX + (await $.session.id()), b, { ifVersion: 0 }).catch(() => null)
+      // a compaction that ran does not run again with the order laid back (C5)
+      const r = await $.store.set(BEFEHL_PRAEFIX + (await $.session.id()), { ...b, compact: b.compact && !verdichtet }, { ifVersion: 0 }).catch(() => null)
       if (r && r.isSet !== false) return $.ui.toast(t.auftragZurueck[grund])
       await mitgliedSchreiben($, { quittung: quittung('fehler', grund) })
       $.ui.toast(t.auftragNichtAusgefuehrt(grund))
     }
     const stopGrund = () => (pauseAn ? 'pause' : 'person')
+    if (b.compact) {
+      if (!(await verdichten($, compactBefehl, spr))) {
+        if (pauseAn || personBei > personVorher) return zurueckLegen(stopGrund())
+        await mitgliedSchreiben($, { quittung: quittung('fehler', 'compaction') })
+        return $.ui.toast(t.auftragNichtAusgefuehrt('compaction'))
+      }
+      verdichtet = true
+    }
     if (!(await modellSetzen($, wahl, undefined, spr, halt))) {
       if (pauseAn || personBei > personVorher) return zurueckLegen(stopGrund())
       await mitgliedSchreiben($, { quittung: quittung('fehler', 'compaction') })
@@ -2895,11 +2907,23 @@ async function nachClear($: Dollar) {
   if (!rolle) return
   await teamSetzen($, rolle)
   const b = c ? befehlAus(c.befehl) : null
-  if (b && rolle.rolle === 'arbeiter') await $.store.set(BEFEHL_PRAEFIX + sid, { ...b, an: sid }, { ifVersion: 0 }).catch(() => undefined)
+  // the order that lay for the old id goes to the new one (C8): written only where none lies (`ifVersion: 0`), once more after
+  // a failed write; one that did not go over is said, not lost in silence
+  let nichtUebernommen = false
+  if (b && rolle.rolle === 'arbeiter') {
+    const umsetzen = () => $.store.set(BEFEHL_PRAEFIX + sid, { ...b, an: sid }, { ifVersion: 0 })
+    let r: { isSet?: boolean } | null = await umsetzen().catch(() => null)
+    if (r === null) {
+      await $.clock.sleep(500).catch(() => undefined)
+      r = await umsetzen().catch(() => null)
+    }
+    nichtUebernommen = r === null || r.isSet === false
+  }
+  if (nichtUebernommen && b) $.ui.toast(TEXTE[await read($, sprache).catch((): Sprache => 'en')].auftragNichtAusgefuehrt('/clear'))
   await mitgliedSchreiben($, {
     ...(c ? { frueher: c.frueher } : {}),
     ...(c?.auftrag ? { auftrag: c.auftrag } : {}),
-    ...(c?.quittung ? { quittung: c.quittung } : {}),
+    ...(nichtUebernommen && b ? { quittung: { id: b.id, status: 'fehler' as const, grund: 'clear', at: Date.now() } } : c?.quittung ? { quittung: c.quittung } : {}),
   })
 }
 
@@ -3328,6 +3352,8 @@ export const register: Register = on => {
     if (e.trigger === 'manual' || e.trigger === 'plugin') kompaktBei = ++folge
     kompaktBegonnen++
     await update($, komprimiert, () => true).catch(() => undefined)
+    // the team's entry shows "busy" for as long as the compaction runs (C9)
+    void mitgliedSchreiben($).catch(() => undefined)
     try {
       const r = await next(e)
       if (r.skip === undefined) {
@@ -3339,6 +3365,7 @@ export const register: Register = on => {
       return r
     } finally {
       await update($, komprimiert, () => false).catch(() => undefined)
+      void mitgliedSchreiben($).catch(() => undefined)
     }
   })
 
