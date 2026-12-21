@@ -68,52 +68,7 @@ Evidence and findings with file:line, error messages, numbers, restrictions and 
 
 **The markers are fixed.** They stay verbatim in every answer language, because the `may-kit-panel` mod reads exactly them: `**Model:**`, `**Next:**`, `**Compact now:**`, `Plan:`, `Phase: planning`, `/model` → …, `REVIEW RECOMMENDATION` with its field names, `WORKER ORDER → <target> · <Model> <effort>[ · compact][ · answer]`, and the table headers `| Finding | Result |`. Translate everything around them, never the markers.
 
-**The model stays** — first line before every implementation and before the planning of a new task, then the work goes on (CLAUDE.md §2, §3). Also the right line when the recommended model is already selected, even if only the effort differs; no `**Next:**`, no waiting.
-
-> **Model:** Opus xhigh fits for planning, because the architecture is still open.
-
-**Model switch and compaction** — one sentence plus a ready-to-copy command; the answer ends with it, implementation starts afterwards. The spelling `/model` → <model>, Effort <level> is fixed, the "Model + Effort" button reads it:
-
-> **Next:** first `/compact`, then `/model` → Sonnet, Effort high. The plan is binding.
-> Plan: `docs/plans/2026-11-03-support-stage-4.md` · then Opus review
-> ```
-> /compact Implement stage 4; basis docs/plans/…-stage-4.md §3; pitfalls: …
-> ```
-
-Before a planning (CLAUDE.md §2) the second line is `Phase: planning`, without `Plan:` and without `/compact`:
-
-> **Next:** `/model` → Opus, Effort xhigh. The architecture is still open.
-> Phase: planning
-
-Compaction only: `**Compact now:** <section> done, state in <file>.` plus the command in a code block. The `/compact` line is **one line of at most 350 characters** and carries only what no plan or TODO file holds. A review recommendation or an `**Open:**` does not suppress the hint; it comes last, behind them. **Never leave it out at a cut point.**
-
-**Review** — a fixed block, because it is copied as a work order; `Commits:` names only this session's own commits (CLAUDE.md §5), `Parallel: Yes` only where §5 allows it:
-
-```
-REVIEW RECOMMENDATION
-- Opus review recommended: Yes
-- Model / Effort: Opus / high
-- Reasoning: …
-- Check in particular: …
-- Parallel: No
-- Commits: 3f2a1b9 7c0d4e2
-```
-
-**Worker order** — only in a controller chat (CLAUDE.md §3c, the context line starts with `may-kit team`). The header line stands alone, the order text follows at once in a code fence; one block per worker, written in the answer, not sent by message. The panel carries it out; the answer says in one line which worker gets what, nothing else about the mechanics:
-
-````
-**Done:** Stage 3 goes to worker „1“, stage 4 to the next free one.
-
-WORKER ORDER → 1 · Sonnet high · compact
-```
-Implement stage 3 per docs/plans/2026-12-15-x.md §3; checks: npm run test:changed; commit with --only; report with one line.
-```
-
-WORKER ORDER → free · Sonnet high
-```
-Implement stage 4 per docs/plans/2026-12-15-x.md §4; …
-```
-````
+Their forms stand in CLAUDE.md: the model line and the switch in §3, the compact hint in §3a, the review block in §5, the worker order in `regeln/team.md`. Place them as the skeleton says: machine blocks last, the compact hint at the very end.
 
 ## Language
 
