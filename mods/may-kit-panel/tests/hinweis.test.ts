@@ -468,6 +468,22 @@ test('the switch compacts first, then sets model and effort, then sends the orde
   expect(umsetzBefehl({ ...wahl, plan: null })).toBe('Implement (now Sonnet high).')
 })
 
+// A5 (review 2026-12-21): a pause between /model and the order lets the caller keep the order for afterwards
+test('a halt before the order, after /model and /effort, ends the switch as "before the order" (A5)', async () => {
+  const a = wechselAttrappe({ mitEffort: true })
+  // the halt that lets /model run (`auftrag` false) and stops the order
+  expect(await modellWechseln(a.$, modellAus(WEITER)!, undefined, undefined, 'en', async auftrag => auftrag !== false)).toBe('vorAuftrag')
+  expect(a.schritte).toEqual([
+    { compact: { instructions: 'Implement stage 4; basis docs/plans/2026-11-03-x.md §3' } },
+    { command: 'model', args: 'sonnet' },
+    { command: 'effort', args: 'high' },
+  ])
+  // the whole switch, and one that stopped before /model
+  expect(await modellWechseln(wechselAttrappe({ mitEffort: true }).$, modellAus(WEITER)!)).toBe('ok')
+  expect(await modellWechseln(wechselAttrappe({ mitEffort: true, compactSkip: 'nothing to compact' }).$, modellAus(WEITER)!)).toBe('gestoppt')
+  expect(await modellWechseln(wechselAttrappe({ mitEffort: true }).$, modellAus(WEITER)!, undefined, undefined, 'en', async () => true)).toBe('gestoppt')
+})
+
 test('a skipped compaction stops the switch: nothing runs on the wrong model', async () => {
   const a = wechselAttrappe({ mitEffort: true, compactSkip: 'nothing to compact' })
   await modellWechseln(a.$, modellAus(WEITER)!)

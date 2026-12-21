@@ -460,7 +460,12 @@ function autoBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an:
   // this chat's state: the auto switch as seeded, then as the plugin writes it (with how long it lasts)
   const zustand = new Map<string, unknown>([['auto', an]])
   const geschrieben: Array<{ key: string; value: unknown; lasts?: string }> = []
-  on('state.get', (_, e, next) => (zustand.has(e.key) ? ({ value: { value: zustand.get(e.key), version: 1 } } as never) : next(e)))
+  // a test may act while the plugin reads a key of its state (a prompt typed in the middle of a handler's reads)
+  let beiLesen: ((key: string) => Promise<void>) | null = null
+  on('state.get', async (_, e, next) => {
+    if (beiLesen) await beiLesen(e.key)
+    return zustand.has(e.key) ? ({ value: { value: zustand.get(e.key), version: 1 } } as never) : next(e)
+  })
   on('state.set', (_, e, next) => {
     if (e.key === 'auto' || e.key === 'pause') {
       zustand.set(e.key, e.value)
@@ -530,6 +535,7 @@ function autoBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an:
     agentenSetzen: (liste: unknown[]) => void (agenten = liste),
     uhr,
     beiSubmitSetzen: (f: typeof beiSubmit) => void (beiSubmit = f),
+    beiLesenSetzen: (f: typeof beiLesen) => void (beiLesen = f),
   }
 }
 
@@ -3391,4 +3397,73 @@ test('auto mode: an escalation on a weaker model with nothing saved goes to Opus
   await b.warten()
   expect(befehle).toEqual(['/model opus', '/effort xhigh'])
   expect(b.vomPlugin).toEqual(['Take over the escalation: check the problem and decide anew (now Opus xhigh).'])
+})
+
+// ── A5, A8 ──────────────────────────────────────────────────────────────────────────────────────────────────────
+const WEITER_PLAN = ['**Next:** first `/compact`, then `/model` → Sonnet, Effort high. The plan is binding.', 'Plan: `docs/plans/x.md`', '', '```', '/compact Implement stage 4; basis docs/plans/x.md', '```'].join('\n')
+
+test("pause during auto mode's switch: the order to implement follows the pause, not \"carry on\" (A5)", async ($, on) => {
+  const b = autoBuehne($, on, true)
+  const befehle: string[] = []
+  on('command.list', () => ({ value: [{ name: 'model' }, { name: 'effort' }] }) as never)
+  on('command.run', (_, e) => (befehle.push(`/${e.command} ${e.args}`), { text: '' }))
+  let oeffnen = () => {}
+  const tor = new Promise<void>(r => (oeffnen = r))
+  on('session.compact', async () => {
+    await tor
+    return ZUSAMMENFASSUNG as never
+  })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  b.antwortSetzen(WEITER_PLAN)
+  await b.person('go')
+  await b.beginn('t1')
+  await b.ende('t1')
+  // the chain has started and waits in the compaction; the pause begins there
+  await b.uhr.advance(300)
+  b.pauseSetzen(true)
+  await b.pollen()
+  oeffnen()
+  await b.uhr.settle()
+  // model and effort stand (they need no network), the order is held
+  expect(befehle).toEqual(['/model sonnet', '/effort high'])
+  expect(b.vomPlugin).toEqual([])
+  b.pauseSetzen(false)
+  await b.pollen()
+  await b.warten()
+  expect(b.vomPlugin).toEqual(['Implement per plan docs/plans/x.md (now Sonnet high).'])
+  expect(b.vomPlugin).not.toContain(FORTSETZEN)
+})
+
+test("auto mode: a prompt of the person's while the turn's end is being read stops the chain (A8)", async ($, on) => {
+  const b = autoBuehne($, on, true)
+  let tippen = false
+  b.beiLesenSetzen(async key => {
+    if (key === 'vorher' && tippen) {
+      tippen = false
+      await b.person('Stop')
+    }
+  })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.person('go')
+  await b.beginn('t1')
+  tippen = true
+  await b.ende('t1')
+  await b.warten()
+  expect(b.vomPlugin).toEqual([])
+  expect(b.toasts.join()).toContain('you wrote into the turn')
+
+  // another message (a notification) during the reads: the chain compares with the counts from the start of the handler
+  let meldung = false
+  b.beiLesenSetzen(async key => {
+    if (key === 'vorher' && meldung) {
+      meldung = false
+      await $.prompt.submit({ text: 'Background task finished', wait: false, isMeta: true, origin: { kind: 'task-notification' } } as never)
+    }
+  })
+  await b.beginn('t2')
+  meldung = true
+  await b.ende('t2')
+  await b.warten()
+  expect(b.vomPlugin).toEqual([])
+  expect(b.toasts.join()).toContain('Auto stopped: a message came in between')
 })

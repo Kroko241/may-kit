@@ -888,6 +888,8 @@ export type AutoSchritt =
   | { art: 'eskalation'; auf: Vorher }
   | { art: 'review'; stand: Hinweis; befehl: string }
   | { art: 'compact'; befehl: string; weiter: boolean }
+  /** An order the panel sends as such, never planned by `autoSchritte`: the rest of a switch's chain a pause held (A5). */
+  | { art: 'auftrag'; text: string }
 
 /**
  * What a turn's end looks like to auto mode: the answer, the row's state before and after it, the

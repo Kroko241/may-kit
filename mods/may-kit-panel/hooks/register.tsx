@@ -754,15 +754,18 @@ async function verdichtenLauf($: Dollar, befehl: string | null, spr: Sprache, zw
 // Model: the steps the hint names, in its order (CLAUDE.md §3a: compact first, so the stronger
 // model still writes the summary), each as the person would type it. A step that fails stops the
 // rest: carrying out the task on the wrong model is what the button exists to prevent.
-export async function modellWechseln($: Dollar, wahl: Modellwahl, s?: Sperre, aktuell?: Vorher | null, spr: Sprache = 'en', halt?: Halt) {
+export async function modellWechseln($: Dollar, wahl: Modellwahl, s?: Sperre, aktuell?: Vorher | null, spr: Sprache = 'en', halt?: Halt): Promise<'ok' | 'vorAuftrag' | 'gestoppt'> {
   const t = TEXTE[spr]
   const nr = schrittBeginn()
   try {
-    if (!(await modellSetzen($, wahl, aktuell, spr, halt))) return
-    if (await halt?.()) return
+    if (!(await modellSetzen($, wahl, aktuell, spr, halt))) return 'gestoppt'
+    // model and effort are set, the order is not: a pause now lets the caller keep the order for afterwards (A5)
+    if (await halt?.()) return 'vorAuftrag'
     await folgeAuftrag($, umsetzBefehl(wahl, spr), spr)
+    return 'ok'
   } catch (err) {
     $.ui.toast(t.nichtGewechselt(err instanceof Error ? err.message : String(err)))
+    return 'gestoppt'
   } finally {
     schrittEnde(nr)
     if (s) freigeben(s)
@@ -1028,17 +1031,24 @@ export async function autoAusfuehren(
   if (plan.wartet) $.ui.toast(plan.wartet === 'frage' ? t.autoPause.frage : t.autoHalt.agenten)
   if (plan.schritte.length === 0) return
   let gemeldet = false
+  // why the chain stopped last: only a pause holds the rest of it for afterwards (A5)
+  let haltGrund: AutoAbbruch | null = null
   const halt: Halt = async auftrag => {
     const grund = (await abbruch?.(auftrag)) ?? null
     if (grund && !gemeldet) $.ui.toast(t.autoHalt[grund])
     gemeldet = gemeldet || grund !== null
+    if (grund) haltGrund = grund
     return grund !== null
+  }
+  const merken = (rest: AutoSchritt[]) => {
+    if (haltGrund === 'pause') pauseKetteMerken(rest, spr)
   }
   const nr = schrittBeginn()
   let nachReviewFrage = false
   try {
-    for (const s of plan.schritte) {
-      if (await halt()) return
+    for (let i = 0; i < plan.schritte.length; i++) {
+      const s = plan.schritte[i]!
+      if (await halt()) return merken(plan.schritte.slice(i))
       // The way back up sends no order and starts no turn: it is not counted. If it fails, nothing
       // follows: the escalation must not be taken over by the model that raised it.
       if (s.art === 'zurueck') {
@@ -1053,7 +1063,9 @@ export async function autoAusfuehren(
         autoLetzteWahl = marke
         autoFolge++
         $.ui.toast(t.autoSchritt.modell(`${modellName(s.wahl.modell)} ${s.wahl.effort}`))
-        await modellWechseln($, s.wahl, undefined, undefined, spr, halt)
+        const lief = await modellWechseln($, s.wahl, undefined, undefined, spr, halt)
+        // stopped by the pause between /model and the order: model and effort stand, the order follows the pause, not "carry on" (A5)
+        if (lief === 'vorAuftrag') return merken([{ art: 'auftrag', text: umsetzBefehl(s.wahl, spr) }, ...plan.schritte.slice(i + 1)])
         continue
       }
       // anything else lies between two switches: the same hint after it is a new stage's, not a loop
@@ -1081,6 +1093,9 @@ export async function autoAusfuehren(
         const weiter = s.weiter && !nachReviewFrage
         $.ui.toast(weiter ? t.autoSchritt.compact : t.autoSchritt.compactWartet)
         await komprimieren($, s.befehl, undefined, spr, weiter, halt)
+      } else if (s.art === 'auftrag') {
+        autoFolge++
+        await folgeAuftrag($, s.text, spr)
       } else {
         autoFolge++
         $.ui.toast(t.autoSchritt.eskalation)
@@ -1097,20 +1112,22 @@ export async function autoAusfuehren(
 
 type AutoPlan = { schritte: AutoSchritt[]; wartet: AutoWartet }
 
+/** What a chain is compared with: the counts of the person's prompts, other messages and pauses when it was decided on. */
+type KettenStand = { person: number; andere: number; pause: number }
+
 /**
  * Starts a chain a moment from now. Held as a running step from now on, so no button starts beside it.
  * Started by the clock, not from the calling hook: a command is refused inside a hook the turn waits on,
  * and a compaction while the turn still runs. The hold covers the wait alone and lapses by itself: a
  * callback that never runs must not block the row. The chain holds its own step from its first line on.
+ * `stand`: the counts from the start of the turn's end handler that decided the chain (A8), not from now: what came in
+ * during the handler's reads must stop it. Default (a chain held for after a pause): now.
  */
-function ketteStarten($: Dollar, plan: AutoPlan, spr: Sprache) {
-  const stand = personBei
-  const standAndere = andereBei
-  const standPause = pauseFolge
+function ketteStarten($: Dollar, plan: AutoPlan, spr: Sprache, stand: KettenStand = { person: personBei, andere: andereBei, pause: pauseFolge }) {
   const abbruch = async (auftrag = true): Promise<AutoAbbruch | null> => {
-    if (personBei !== stand) return 'person'
-    if (andereBei !== standAndere) return 'runde'
-    if ((pauseAn || pauseFolge !== standPause) && auftrag) return 'pause'
+    if (personBei !== stand.person) return 'person'
+    if (andereBei !== stand.andere) return 'runde'
+    if ((pauseAn || pauseFolge !== stand.pause) && auftrag) return 'pause'
     // unreadable: off, the chain stops rather than acting on a guess
     return (await read($, auto).catch(() => false)) ? null : 'aus'
   }
@@ -1537,6 +1554,15 @@ function pauseEndet($: Dollar, amEnde: boolean) {
   // the turn the pause order ended still runs (or ends right now): its answer decides
   if (laufend || amEnde) weiterNachRunde = p
   else void weiterMachen($, p).catch(() => undefined)
+}
+
+/**
+ * A chain that stopped at the pause with steps left (the order of a switch whose /model has run): they are kept for the
+ * pause's end, in place of the order to go on (A5). Not in a chat the person took over, not in a machine-switch pause.
+ */
+function pauseKetteMerken(schritte: AutoSchritt[], spr: Sprache) {
+  if (!pauseAn || pauseUebernommen || warRechner || schritte.length === 0) return
+  pausiert = { personBei: pausiert?.personBei ?? personBei, plan: { schritte, wartet: null }, spr }
 }
 
 /**
@@ -2878,8 +2904,9 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     if (e.agentId === undefined) {
-      // before any wait: where this turn began (A1)
+      // before any wait: where this turn began (A1), and what the chain it may start is compared with (A8)
       const ab = rundeAbUuid
+      const stand: KettenStand = { person: personBei, andere: andereBei, pause: pauseFolge }
       // taken first: what the controller's orders are judged by (M-d), and the order's end is not decided while this runs (M-a)
       const lage: RundenLage = { personTippZeit, personWorte }
       // what the person reads before their next prompt (review e6c8479, H1): every turn counts, an interrupted one
@@ -2970,7 +2997,7 @@ export const register: Register = on => {
               } else if (nachPause) nachPause = { ...nachPause, plan, spr }
             } else if (mitSchritt || plan.wartet) {
               kette = mitSchritt
-              ketteStarten($, plan, spr)
+              ketteStarten($, plan, spr, stand)
             }
           }
         }
