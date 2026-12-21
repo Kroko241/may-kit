@@ -240,3 +240,21 @@ Keine Agenten laufen mehr. Panel-Funde behoben (`08d22a7`, `129ace8`, `6509c42`,
 4. Danach P6.
 
 Offen für Marius (kein Release-Hindernis): Code-Blöcke, Maschinenzeilen und `- `-Zeilen der Review-Empfehlung fallen aus dem „Davor“, obwohl die Person sie sieht (bisheriger Entwurf).
+
+## Review findings 08d22a7 129ace8 6509c42 8ef967c (Panel-Korrekturen, Opus high)
+
+H1 nicht geschlossen, M2, L1, L3 (alt) behoben, M1 nur für Hinweise. 393 Tests grün. Behebung durch Opus high. Beispiele: Q = eine Frage, die die Person nicht sieht; „Davor“ = `controllerVorher` in `mods/may-kit-panel/hooks/kern.ts`.
+
+| Fund | Stelle | Fehlerfall | Richtung |
+|---|---|---|---|
+| High a | `kern.ts:2076-2086` | Verworfene Zeilen (Maschinenzeilen, `- `-Zeilen der Review-Empfehlung) werden nie geprüft: Kommentar, Link-Titel, Label, `<span hidden>`, U+202E, dort geöffnet, verstecken die Folgezeile | Verstecken auch auf verworfenen Zeilen prüfen, sonst `''` |
+| High b | `kern.ts:1822`, `referenzZeilen` | `[x]: u` gefolgt von `(`, `"` oder `'`, das über `- a` oder `# h` läuft: marked versteckt alles | Folgezeile nach entfernter Definition mit `"`, `'`, `(` → `''` |
+| High c | nirgends behandelt | GFM-Tabelle: überzählige Zellen zeigt der Leser nicht | mehr Zellen als die Trennzeile → `''` |
+| dazu | nirgends | Zeile mit `$$`: Text dahinter kann als Mathe verschwinden (nicht belegt) | `''` |
+| Medium | `register.tsx:2769-2780` (`neueBloeckeLesen`, `verteiltBisSetzen`) | ohne Marke liest sie 400 Nachrichten: alter `WORKER ORDER` geht erneut raus | ohne Marke nur `schluss`, außer `hostOhneUuids` |
+| Low 1 | `register.tsx:1729-1735` | Weiter-Auftrag geht verloren, wenn eine Meldung dazwischenkommt | nur bei Nachricht der Person verwerfen oder danach neu entscheiden |
+| Low 2 | `register.tsx:3749`, 3759 | ⏏ nimmt die Zeit nach dem `await`: Doppelklick kann bestätigen | Zeit zu Beginn des Drucks |
+| Low 3 | `ohneKommentare` | Kommentar in eingerücktem Code wird entfernt: gekürzter Text | `''` statt kürzen |
+| Low 4 | Listennummern | `1. 3. 2.` wird als 1, 2, 3 gezeigt, der Arbeiter liest die Quellnummern | `''` bei nicht fortlaufender Liste |
+
+Ohne Fund: Bestätigungsknöpfe, kein Doppelversand des Weiter-Auftrags. Von 3.109 echten Antworten bekommen 30 kein „Davor“ (vorher 23).
