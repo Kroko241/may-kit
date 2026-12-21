@@ -183,3 +183,14 @@ Kein Critical. Behebung durch Opus high.
 | L1–L4, Reset-Ziel in Backticks | 2072, 1937, 1815, 1487 | Hook-Timeout, `koepfe` nach rebase, Compact-Summary zählt als Person, Projektordner ≠ git-Wurzel |
 
 Nicht umgesetzt (Restrisiko laut Plan): Ein Modell kann eine Zeile mit `origin human` an seinen Verlauf anhängen. Härtung wäre ein PreToolUse auf Verlauf und Sperr-Zustand; Entscheidung liegt bei Marius.
+
+## Review findings e927983 … e9a5c99 (Panel, 18 Commits, Opus high)
+
+Kein Critical. Behebung durch Opus high.
+
+| Fund | Stelle | Fehlerfall |
+|---|---|---|
+| H1 K4 umgehbar: Referenzdefinition mit Umbruch im Label | `kern.ts:1803`, 1808, 1890, 1920 | für die Person unsichtbarer Text geht als „was die Person gelesen hat“ zum Arbeiter; ein „ja“ kann ein Merge-Wort werden |
+| M1 A1 kehrt ohne Rundenmarke zurück | `register.tsx:589-600`, 2144 | alter Hinweis der Vorrunde wird erneut ausgeführt |
+| M2 Doppelklick löst Live, ⚡, ⏏ aus | `kern.ts:1438-1441` | zweiter Druck ohne Mindestabstand |
+| L1–L4 | `register.tsx:1706`, `kern.ts:1675`, 1681, 1707 | Weiter-Auftrag ohne Überholprüfung, sichtbarer Text entfernt, unsichtbare Zeichen, Warnung umgehbar |
