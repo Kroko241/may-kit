@@ -218,3 +218,11 @@ Nicht von hier prüfbar und deshalb nach dem Release offen: die Gerätetests (`T
 **Stand zu Schritt 1, Sperr-Hook:** erledigt (`c629911`, `156629c`, 122 Tests; alle Review- und Security-Funde, ein Teilvorschlag begründet verworfen). Opus-Review aus Schritt 4 läuft für Sperr-Hook, Werkzeuge, Regeln und may-code; die Panel-Korrekturen folgen getrennt.
 
 **Modelle 5.6 (21.12., Opus und Sonnet; Haiku 5.5 und Fable 5.2 bleiben):** Preise in `tools/verbrauch-analyse.cjs` ergänzt (`c5106e0`), auf dem Rechner `modelSettings` für beide angelegt. Das Kit schaltet über die Namen `opus`, `sonnet`, `haiku`; 5.6 kommt mit dem Update von Extension und CLI (nach dem Release, Marius will die laufende Arbeit nicht unterbrechen).
+
+## Neue Reihenfolge (21.12., Release dringend)
+
+Marius: Agenten schnell fertig werden lassen, dann startet er die Extension neu (Update), dann in derselben Sitzung weiter und das Release zuerst.
+
+1. Vor dem Neustart: Panel-Behebung und Nachreview abschließen (beide Hintergrund-Agenten; ein Neustart beendet sie).
+2. Danach: Funde aus dem Nachreview beheben; Doku deutsch und englisch; Gesamtprüfung; PR #24 anpassen und mergen; Klon vorspulen; Installation prüfen.
+3. **P6 (A20, reines Verschieben) erst nach dem Release.**
