@@ -138,7 +138,7 @@ const WERT_OPTIONEN = new Set(["--project-ref", "--import-map", "--jobs", "-j", 
 // A shell (or eval) right before its command string: what follows is command text, not data. Options
 // before "-c" may carry a value (-ExecutionPolicy Bypass, -o pipefail) or be joined (-lc, -ec).
 const SHELL_INNEN = new RegExp(
-  String.raw`(?:^|[\s;&|(){}${AUF}${ZU}])(?:(?:\S*[\\/])?(?:(?:ba|z|da)?sh|pwsh|powershell)(?:\.exe)?(?:\s+-[\w-]+(?:\s+[^\s"'-]\S*)?)*?\s+-(?:[a-z]*c|command)|(?:\S*[\\/])?cmd(?:\.exe)?(?:\s+\/[a-z])*?\s+\/[ck]|eval|(?:iex|Invoke-Expression)(?:\s+-Command)?)\s+$`,
+  String.raw`(?:^|[\s;&|(){}${AUF}${ZU}])(?:(?:\S*[\\/])?(?:(?:ba|z|da)?sh|pwsh|powershell)(?:\.exe)?(?:\s+-[\w-]+(?:\s+[^\s"'-]\S*)?)*?\s+-(?:[a-z]*c|command)|(?:\S*[\\/])?cmd(?:\.exe)?(?:\s+\/[a-z])*?\s+\/[ck]|eval|(?:iex|Invoke-Expression)(?:\s+-Command)?|(?:\S*[\\/])?(?:(?:ba|z|da)?sh|pwsh|powershell)(?:\.exe)?(?:\s+-[\w-]+)*\s+<<<)\s+$`,
   "i",
 );
 const SHELL_PS = /pwsh|powershell|iex|Invoke-Expression/i;
@@ -193,13 +193,40 @@ function ersetzungen(inhalt, ps) {
  *   bash): each stands between AUF and ZU (unless `innen` is off: cliAufruf keeps such a call as data);
  * - the rest of the line a heredoc starts on stays (`cat <<EOF > x; git stash`).
  */
-function ohneDaten(text, daten = /\s/, anfuehrung = false, { innen = true, ps = false } = {}) {
-  let t = String(text || "").replace(/[\u0001\u0002]/g, " ");
-  // bash heredoc; the terminator stands alone on its line, also as `EOF)` inside $(…)
-  t = t.replace(/<<-?[ \t]*(['"]?)(\w+)\1([^\n]*)\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\)|\r?\n|$)/g, (_, _q, _w, rest) => `<<H${rest}`);
+function ohneDaten(text, daten = /\s/, anfuehrung = false, { innen = true, ps = false, einsaetze = null } = {}) {
+  // what heredoc bodies hand to a shell, set in after the loop through a placeholder (it must not be read twice)
+  const oben = einsaetze === null;
+  const liste = einsaetze ?? [];
+  let t = String(text || "").replace(oben ? /[\u0001\u0002\u0003]/g : /[\u0001\u0002]/g, " ");
+  const tiefer = (innen_, innenPs) => ohneDaten(innen_, daten, anfuehrung, { innen, ps: innenPs, einsaetze: liste });
+  // bash heredoc; the terminator stands alone on its line, also as `EOF)` inside $(…). Its body is data,
+  // unless it goes to a shell (`bash <<EOF`, `cat <<EOF | sh`): then it is command text; a body without
+  // quoted terminator runs its command substitutions (L2, review 2026-12-21).
+  t = t.replace(/<<-?[ \t]*(['"]?)(\w+)\1([^\n]*)\n([\s\S]*?)\n[ \t]*\2[ \t]*(?=\)|\r?\n|$)/g, (_, q, _w, rest, rumpf, offset, alles) => {
+    if (ps || !innen) return `<<H${rest}`;
+    const zeile = alles.slice(alles.lastIndexOf("\n", offset - 1) + 1, offset);
+    let einsatz = "";
+    if (HEREDOC_SHELL.test(zeile) || HEREDOC_PIPE.test(rest)) einsatz = AUF + tiefer(rumpf, false) + ZU;
+    else if (!q) einsatz = ersetzungen(rumpf, false).map((e) => AUF + tiefer(e, false) + ZU).join("");
+    if (!einsatz) return `<<H${rest}`;
+    liste.push(einsatz);
+    return `<<H${rest}\n\u0003${liste.length - 1}\u0003`;
+  });
   t = t.replace(/@(['"])\r?\n[\s\S]*?\r?\n\1@/g, '""'); // PowerShell here-string
   const flucht = ps ? "`" : "\\";
-  const tiefer = (innen_, innenPs) => ohneDaten(innen_, daten, anfuehrung, { innen, ps: innenPs });
+  if (oben && liste.length) {
+    let aus = ohneDatenSchleife(t, daten, anfuehrung, innen, ps, flucht, tiefer);
+    for (let runde = 0; runde < 10 && /\u0003\d+\u0003/.test(aus); runde++) aus = aus.replace(/\u0003(\d+)\u0003/g, (_, n) => liste[Number(n)] ?? " ");
+    return aus;
+  }
+  return ohneDatenSchleife(t, daten, anfuehrung, innen, ps, flucht, tiefer);
+}
+
+// a shell the heredoc's body goes to: right before "<<", or behind a pipe on its line
+const HEREDOC_SHELL = /(?:^|[\s;&|(){}])(?:\S*[\\/])?(?:(?:ba|z|da)?sh|pwsh|powershell)(?:\.exe)?(?:\s+-[\w-]+)*\s*$/i;
+const HEREDOC_PIPE = /\|\s*(?:\S*[\\/])?(?:(?:ba|z|da)?sh|pwsh|powershell)(?:\.exe)?\b/i;
+
+function ohneDatenSchleife(t, daten, anfuehrung, innen, ps, flucht, tiefer) {
   const ohneQuotes = (x) => x.replace(/['"`]/g, " ");
   let aus = "";
   for (let i = 0; i < t.length; ) {
@@ -432,6 +459,15 @@ function pfadAus(p, basis) {
   return resolve(basis ?? ".", win);
 }
 
+/** Whether the segment at i runs only on a condition: the separators since the last command hold then, else, do or ||. */
+function bedingt(teile, i) {
+  for (let j = i - 1; j >= 1; j -= 2) {
+    if (["then", "else", "do", "||"].includes(teile[j])) return true;
+    if (teile[j - 1].trim()) return false;
+  }
+  return false;
+}
+
 function innerhalb(pfad, wurzel) {
   if (pfad === null) return true; // unknown: assume this repo, lock rather than not
   const rel = relative(wurzel, pfad);
@@ -453,42 +489,73 @@ function innerhalb(pfad, wurzel) {
 export function gitBefehle(bereinigt, start = root, wurzel = root, ps = false) {
   const treffer = [];
   let hier = start;
-  const klammern = []; // per open "(" or AUF: the directory before it, whether a cd came inside, whether it is a frame
+  // per open "(", "{" or AUF ("fest"): the directory before it, whether a cd came inside
+  const klammern = [];
   const stapel = []; // pushd
   const teile = bereinigt.split(TRENNER);
+  // L4: with a case in the text a ")" may be a pattern's, so no cd is followed (review 2026-12-21)
+  const mitCase = !ps && new RegExp(VOR + String.raw`case\s+\S+\s+in\b`).test(bereinigt);
+  const cdOben = () => {
+    if (klammern.length) klammern[klammern.length - 1].cd = true;
+  };
   for (let i = 0; i < teile.length; i++) {
     const segment = teile[i];
     if (i % 2) {
-      const oben = klammern[klammern.length - 1];
-      if (segment === "(" || segment === AUF) klammern.push({ hier, cd: false, fest: segment === AUF });
+      if (segment === "(" || segment === AUF || segment === "{") klammern.push({ hier, cd: false, art: segment === AUF ? "fest" : segment });
       else if (segment === ZU) {
         let k;
         do k = klammern.pop();
-        while (k && !k.fest);
+        while (k && k.art !== "fest");
         if (k) hier = k.hier;
-      } else if (segment === ")" && oben && !oben.fest) {
-        klammern.pop();
-        if (oben.cd) {
-          hier = !ps && innerhalb(oben.hier, wurzel) ? oben.hier : null;
-          if (klammern.length) klammern[klammern.length - 1].cd = true;
+      } else if (segment === "}") {
+        // L1: braces scope no cd, but a function's body or a branch may not run: unknown after it
+        const oben = klammern[klammern.length - 1];
+        if (oben?.art === "{") {
+          klammern.pop();
+          if (oben.cd) {
+            hier = null;
+            cdOben();
+          }
+        }
+      } else if (segment === ")") {
+        // up to the innermost "(", never past a frame
+        let pos = -1;
+        for (let j = klammern.length - 1; j >= 0 && klammern[j].art !== "fest"; j--) {
+          if (klammern[j].art === "(") {
+            pos = j;
+            break;
+          }
+        }
+        if (pos >= 0) {
+          const weg = klammern.splice(pos);
+          if (weg.some((k) => k.cd)) {
+            hier = !ps && innerhalb(weg[0].hier, wurzel) ? weg[0].hier : null;
+            cdOben();
+          }
         }
       }
       continue;
     }
     if (POPD.test(segment)) {
       hier = stapel.length ? stapel.pop() : null;
-      if (klammern.length) klammern[klammern.length - 1].cd = true;
+      cdOben();
       continue;
     }
     const cd = segment.match(CD);
     if (cd) {
       if (PUSHD.test(segment)) stapel.push(hier);
-      if (klammern.length) klammern[klammern.length - 1].cd = true;
-      // an unknown target (`cd -`, `cd $X`, a quoted path with spaces) makes the directory unknown
-      hier = pfadAus(cd[1], hier);
+      cdOben();
+      // an unknown target (`cd -`, `cd $X`, a quoted path with spaces) makes the directory unknown; so does
+      // a cd that may not run (L5: behind then, else, do, ||) or with a case in the text (L4)
+      hier = mitCase || bedingt(teile, i) ? null : pfadAus(cd[1], hier);
       continue;
     }
-    const m = segment.match(GIT_AUFRUF);
+    let m = segment.match(GIT_AUFRUF);
+    // L3: the command find runs per file
+    if (!m) {
+      const exec = segment.match(/(?:^|\s)-(?:exec|execdir|ok|okdir)\s+([\s\S]*)$/i);
+      if (exec) m = exec[1].match(GIT_AUFRUF);
+    }
     if (!m) continue;
     const c = m[1].match(/-C\s+(\S+)/);
     const ziel = c ? pfadAus(c[1], hier) : hier;

@@ -1715,6 +1715,45 @@ test("the block on other sessions comes when it changed, after 30 min or after a
   assert.match(kontextVon(promptHook(d, "aaaa", "sechs", v)), /dbtest/);
 });
 
+// ---------- review 2026-12-21, gaps L1 to L5 of the command reading ----------
+
+test("a cd in braces, behind a condition or beside a case makes the directory unknown (L1, L4, L5)", () => {
+  for (const c of [
+    "f() { cd /anderes/repo; }; git stash",
+    "function f { cd /anderes/repo; }; git stash",
+    "(case x in a) cd ../anders;; esac); git stash",
+    "if true; then cd /anderes/repo; fi; git stash",
+    "if true; then\n  cd /anderes/repo\nfi\ngit stash",
+    "test -d x || cd /anderes/repo; git stash",
+    "for x in a; do cd /anderes/repo; done; git stash",
+  ]) {
+    assert.deepEqual(lage(bash(c)), [["git"], true], c);
+  }
+  assert.deepEqual(lage(ps("if ($x) { cd /anderes/repo }; git stash")), [["git"], true]);
+  assert.deepEqual(lage(bash("{ cd /anderes/repo && git stash; }")), [[], false]);
+  assert.deepEqual(lage(bash("cd /anderes/repo && git stash")), [[], false]);
+  assert.deepEqual(lage(bash("(cd /anderes/repo && git stash); git status")), [[], false]);
+});
+
+test("a heredoc's body that goes to a shell is command text (L2)", () => {
+  for (const c of ["cat <<EOF | sh\ngit stash\nEOF", "bash <<'EOF'\ngit reset --hard\nEOF", "cat <<EOF > x\n$(git stash)\nEOF", 'bash <<< "git stash"', "bash -e <<EOF\necho a\ngit stash\nEOF\necho b"]) {
+    assert.deepEqual(lage(bash(c)), [["git"], true], c);
+  }
+  for (const c of ["cat <<'EOF' > x\n$(git stash)\nEOF", "ssh h <<EOF\ngit stash\nEOF", "cat <<EOF | sh\ncd /anderes/repo && git stash\nEOF", "cat <<EOF > x\ngit stash\nEOF"]) {
+    assert.deepEqual(lage(bash(c)), [[], false], c);
+  }
+  // inside a commit message's command substitution the body stays data
+  assert.deepEqual(lage(bash("git commit -m \"$(cat <<'EOF'\ngit stash\nEOF\n)\"")), [["git"], false]);
+  // a placeholder typed into the command text is no placeholder
+  assert.deepEqual(lage(bash("echo \u00030\u0003; cat <<EOF | sh\ngit status\nEOF")), [[], false]);
+});
+
+test("the command behind find -exec is read (L3)", () => {
+  assert.deepEqual(lage(bash("find . -name x -exec git rm {} \\;")), [["git"], false]);
+  assert.deepEqual(lage(bash("find . -exec git checkout -- {} +")), [["git"], true]);
+  assert.deepEqual(lage(bash('grep -e "-exec git stash" x')), [[], false]);
+});
+
 test("resetZiel and schreibtKopf", () => {
   assert.equal(resetZiel(" --soft HEAD~1"), "HEAD~1");
   assert.equal(resetZiel(" HEAD a.ts"), null);
