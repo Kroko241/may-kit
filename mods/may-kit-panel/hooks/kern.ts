@@ -204,6 +204,7 @@ export const DE = {
   uebergabeKeine: 'Keine Übergabe mehr frei',
   uebergabeBelegt: 'Diese Übergabe hat schon ein anderer Chat übernommen',
   uebergabeNichtGelesen: (g: string) => `Übergabe nicht gelesen: ${g}`,
+  uebergabeNichtGespeichert: (g: string) => `Übergabe nicht belegt: ${g}`,
   tippRechner:
     'Rechnerwechsel für alle Chats auf diesem Rechner: Jeder Chat mit Verlauf schreibt eine Übergabedatei ins Repo, committet, pusht und hält an. Am anderen Rechner nach git pull hier drücken.',
   tippRechnerAn: 'Wartet auf den Wechsel. Klick hebt die Pause auf (ohne dass die Chats weitermachen).',
@@ -452,6 +453,7 @@ export const EN: typeof DE = {
   uebergabeKeine: 'No handover left',
   uebergabeBelegt: 'Another chat has already taken over this handover',
   uebergabeNichtGelesen: (g: string) => `Handover not read: ${g}`,
+  uebergabeNichtGespeichert: (g: string) => `Handover not claimed: ${g}`,
   tippRechner:
     'Machine switch for every chat on this machine: each chat with a history writes a handover file into the repo, commits, pushes and stops. On the other machine, press here after git pull.',
   tippRechnerAn: 'Waiting for the switch. A click lifts the pause (the chats do not carry on).',

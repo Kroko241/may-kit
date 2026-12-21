@@ -442,11 +442,14 @@ function autoBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an:
   const toasts: string[] = []
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   // a test may let the engine's submit begin its turn (the real one returns with it): see worker "shows as running"
-  let beiSubmit: ((e: { text: string; origin?: { kind: string } }) => Promise<void>) | null = null
+  let beiSubmit: ((e: { text: string; origin?: { kind: string } }) => Promise<void | { drop: string }>) | null = null
   on('prompt.submit', async (_, e) => {
     if (e.origin?.kind === 'plugin') vomPlugin.push(e.text)
     eingang.push({ text: e.text, turnId: e.turnId, context: e.context, vomPlugin: e.origin?.kind === 'plugin', origin: e.origin, asUser: (e as { asUser?: boolean }).asUser })
-    if (beiSubmit) await beiSubmit(e)
+    if (beiSubmit) {
+      const r = await beiSubmit(e)
+      if (r && 'drop' in r) return { drop: r.drop } as never
+    }
     return { text: e.text, context: e.context }
   })
   // nothing beneath the plugins answers the classic Stop: the panel's hook only reads it
@@ -3532,4 +3535,35 @@ test('pause: Esc on the warned turn makes the chat the person\'s, nothing carrie
   await b.ende('t2', { reason: 'aborted', isAborted: true })
   await b.pollen()
   expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG, PAUSE_AUFTRAG])
+})
+
+// ── A12: a takeover whose order is refused ──────────────────────────────────────────────────────────────────────
+test('new machine: a takeover whose order is refused gives the file back (A12)', async ($, on) => {
+  const b = teamBuehne($, on, 's-a12')
+  b.rundenSetzen(0)
+  uebergabenImRepo(on, REPO_UEBERGABEN)
+  let abweisen = true
+  b.beiSubmitSetzen(async e => (abweisen && e.text.includes('you take over the session') ? { drop: 'refused' } : undefined))
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.warten()
+  const zeile = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await zeile.press({ key: 'rechner' })
+  await zeile.unmount()
+  await b.warten()
+  expect(b.toasts.join()).toContain('Not sent: refused')
+  expect(b.toasts.join()).not.toContain('taken over')
+  // the claim is gone, the role too, and the button counts the files again
+  expect(b.speicher.get('uebergabeBelegt')).toEqual({})
+  const danach = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await danach.find({ key: 'rechner' }))?.props.label).toBe('⏏ 2')
+  expect(await danach.find({ key: 'team' })).toBeUndefined()
+  await danach.unmount()
+  // a second press takes it over now
+  abweisen = false
+  const nochmal = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  await nochmal.press({ key: 'rechner' })
+  await nochmal.unmount()
+  // the refused order and the accepted one
+  expect(b.vomPlugin).toHaveLength(2)
+  expect(b.toasts.join()).toContain('Handover 1.md taken over')
 })

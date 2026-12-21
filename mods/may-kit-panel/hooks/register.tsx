@@ -246,11 +246,19 @@ const istStill = (g: AutoGrund): g is StillerGrund => Object.prototype.hasOwnPro
 
 export type AutoEintrag = { at: number; sitzung: string; art: HinweisArt; grund: AutoGrund; version: string }
 const PROTOKOLL_KEY = 'autoProtokoll'
-export const PROTOKOLL_MAX = 50
+// R9 (review 2026-12-21): 50 entries were one working day (10:54 to 16:28), too short to see a pattern; 500 entries are
+// about 45 KB in the store, and an entry older than 14 days says nothing about today.
+export const PROTOKOLL_MAX = 500
+export const PROTOKOLL_ALTER_MS = 14 * 86_400_000
 
-/** The protocol with one entry more, the oldest dropped past PROTOKOLL_MAX; anything unreadable starts it over. */
+/**
+ * The protocol with one entry more, the oldest dropped past PROTOKOLL_MAX and any older than PROTOKOLL_ALTER_MS (counted
+ * from the new entry; one without a time is dropped); anything unreadable starts it over.
+ */
 export function protokollNeu(alt: unknown, eintrag: AutoEintrag): AutoEintrag[] {
-  const liste = Array.isArray(alt) ? (alt.filter(x => typeof x === 'object' && x !== null) as AutoEintrag[]) : []
+  const liste = Array.isArray(alt)
+    ? (alt.filter(x => typeof x === 'object' && x !== null && typeof (x as AutoEintrag).at === 'number' && (x as AutoEintrag).at >= eintrag.at - PROTOKOLL_ALTER_MS) as AutoEintrag[])
+    : []
   return [...liste, eintrag].slice(-PROTOKOLL_MAX)
 }
 
@@ -327,9 +335,9 @@ async function haikuProtokollieren($: Dollar, antwort: string) {
     kern: kernzeile(antwort),
     art: hinweisArt(antwort) ?? '',
   }
-  const neu = haikuProtokollNeu(await $.store.get(HAIKU_KEY).catch(() => undefined), eintrag)
-  await $.store.set(HAIKU_KEY, neu).catch(() => undefined)
-  await update($, haikuRunden, () => neu.slice(-HAIKU_ANZEIGE)).catch(() => undefined)
+  // versioned (A16): two chats ending a Haiku round at the same moment lose no entry
+  const neu = await speicherAendern($, HAIKU_KEY, alt => haikuProtokollNeu(alt, eintrag)).catch(() => null)
+  if (neu) await update($, haikuRunden, () => neu.slice(-HAIKU_ANZEIGE)).catch(() => undefined)
 }
 
 /** Opens the window; where the surface draws no panes the same content opens in the band (and closes there again). */
@@ -1291,13 +1299,19 @@ const spaeter = ($: Dollar, fn: () => Promise<unknown>) => {
   }
 }
 
-async function auftragSenden($: Dollar, text: (t: typeof DE) => string, wait: boolean) {
+/** Sends one order of the pause or the handover; true when it entered the session, false when it was dropped or refused (said). */
+async function auftragSenden($: Dollar, text: (t: typeof DE) => string, wait: boolean): Promise<boolean> {
   const t = TEXTE[await read($, sprache).catch((): Sprache => 'en')]
   try {
     const r = wait ? await $.prompt.submit({ text: text(t), asUser: true }) : await $.prompt.submit({ text: text(t), wait: false, asUser: true })
-    if (r.drop !== undefined) $.ui.toast(t.nichtGesendet(r.drop))
+    if (r.drop !== undefined) {
+      $.ui.toast(t.nichtGesendet(r.drop))
+      return false
+    }
+    return true
   } catch (err) {
     $.ui.toast(t.nichtGesendet(err instanceof Error ? err.message : String(err)))
+    return false
   }
 }
 
@@ -1464,25 +1478,34 @@ async function uebergabenLesen($: Dollar, erzwingen = false): Promise<string[]> 
  * written with the store's version, so two chats at once do not overwrite each other (three tries); an engine that
  * answers the versioned read with the bare value gets a plain write. Gives back what was written, null for nothing.
  */
-async function belegAendern($: Dollar, aendern: (alt: UebergabeBeleg) => UebergabeBeleg | null): Promise<UebergabeBeleg | null> {
+const belegAendern = ($: Dollar, aendern: (alt: UebergabeBeleg) => UebergabeBeleg | null) =>
+  speicherAendern($, UEBERGABE_KEY, alt => aendern(uebergabeBelegtAus(alt)))
+
+/**
+ * Writes the value of a store key through `aendern` (old value → new one, null: nothing to write). Read and written with
+ * the store's version, so two chats at once do not overwrite each other (three tries); an engine that answers the
+ * versioned read with the bare value gets a plain write. Gives back what was written, null for nothing; throws "store busy"
+ * when three tries found the key changed under it (A16, review 2026-12-21: the protocols read, changed and wrote without it).
+ */
+export async function speicherAendern<T>($: Dollar, key: string, aendern: (alt: unknown) => T | null): Promise<T | null> {
   for (let versuch = 0; versuch < 3; versuch++) {
     let alt: unknown
     let stand: number | null = null
     try {
-      const r = await $.store.get(UEBERGABE_KEY, { isVersioned: true })
+      const r = await $.store.get(key, { isVersioned: true })
       if (typeof r?.version !== 'number') throw new Error('unversioned')
       alt = r.value
       stand = r.version
     } catch {
-      alt = await $.store.get(UEBERGABE_KEY).catch(() => undefined)
+      alt = await $.store.get(key).catch(() => undefined)
     }
-    const neu = aendern(uebergabeBelegtAus(alt))
+    const neu = aendern(alt)
     if (neu === null) return null
     if (stand === null) {
-      await $.store.set(UEBERGABE_KEY, neu)
+      await $.store.set(key, neu)
       return neu
     }
-    if ((await $.store.set(UEBERGABE_KEY, neu, { ifVersion: stand })).isSet) return neu
+    if ((await $.store.set(key, neu, { ifVersion: stand })).isSet) return neu
   }
   throw new Error('store busy')
 }
@@ -1521,8 +1544,16 @@ async function uebergabeUebernehmen($: Dollar) {
       const b = alt[datei]
       // another chat claimed it in the moment since we looked
       return b && b.sitzung !== sitzung && jetzt - b.at <= UEBERGABE_BELEGT_MS ? null : uebergabeBelegen(alt, datei, sitzung, jetzt)
-    }).catch(() => null)
-    if (belegung === null) {
+    }).then(
+      b => ({ b }),
+      (err: unknown) => ({ fehler: err instanceof Error ? err.message : String(err) }),
+    )
+    // not written (the store stayed busy, or refused): said as that, not as "another chat has it" (A12)
+    if ('fehler' in belegung) {
+      uebernommenDatei = null
+      return void $.ui.toast(t.uebergabeNichtGespeichert(belegung.fehler))
+    }
+    if (belegung.b === null) {
       uebernommenDatei = null
       return void $.ui.toast(t.uebergabeBelegt)
     }
@@ -1539,12 +1570,24 @@ async function uebergabeUebernehmen($: Dollar) {
     await update($, uebernommen, () => datei).catch(() => undefined)
     // the role the file names, unless the person has given this chat one already; a worker without a name gets the file's key
     const rolle = uebergabeRolle(text)
-    if (rolle && !(await read($, team).catch(() => null))) {
+    const rolleGesetzt = rolle !== null && !(await read($, team).catch(() => null))
+    if (rolle && rolleGesetzt) {
       await teamSetzen($, rolle.rolle === 'arbeiter' && !rolle.name ? { ...rolle, name: uebergabeBasis(datei) } : rolle)
       await mitgliedSchreiben($)
     }
     const titel = uebergabeBasis(datei)
-    await auftragSenden($, tt => tt.rechnerWeiter(`${UEBERGABE_ORDNER}/${datei}`, titel), true)
+    const gesendet = await auftragSenden($, tt => tt.rechnerWeiter(`${UEBERGABE_ORDNER}/${datei}`, titel), true)
+    if (!gesendet) {
+      // the order did not enter the session: the takeover is taken back, the file and the role are free again (A12)
+      uebernommenDatei = null
+      await update($, uebernommen, () => null).catch(() => undefined)
+      await belegAendern($, alt => uebergabeBelegtZurueck(alt, datei, sitzung)).catch(() => undefined)
+      if (rolleGesetzt) {
+        await teamSetzen($, null).catch(() => undefined)
+        await mitgliedLoeschen($).catch(() => undefined)
+      }
+      return
+    }
     $.ui.toast(t.uebergabeUebernommen(datei))
     if (wahl.grund === 'frei' && schluessel !== titel) $.ui.toast(t.uebergabeUmbenennen(titel))
   } finally {
@@ -1697,8 +1740,8 @@ async function version($: Dollar): Promise<string> {
 async function protokollieren($: Dollar, art: HinweisArt, grund: AutoGrund) {
   const sitzung = (await $.session.id().catch(() => '')).slice(0, 8)
   const eintrag: AutoEintrag = { at: Date.now(), sitzung, art, grund, version: await version($) }
-  const alt = await $.store.get(PROTOKOLL_KEY).catch(() => undefined)
-  await $.store.set(PROTOKOLL_KEY, protokollNeu(alt, eintrag)).catch(() => undefined)
+  // versioned (A16): the protocol is this machine's, every chat writes into it
+  await speicherAendern($, PROTOKOLL_KEY, alt => protokollNeu(alt, eintrag)).catch(() => undefined)
 }
 
 // /clear starts the conversation without the values kept with it: auto mode stays as it was in the chat.

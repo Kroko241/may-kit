@@ -43,6 +43,8 @@ import {
   hinweisArt,
   protokollNeu,
   PROTOKOLL_MAX,
+  PROTOKOLL_ALTER_MS,
+  speicherAendern,
   reviewInfo,
   startetParallelReview,
   andereAgenten,
@@ -291,7 +293,7 @@ test('/compact interrupted with Esc does not count: nothing follows it (A6)', as
     hooks.set(name, rest.at(-1))
     return Promise.resolve()
   }
-  register(on as never)
+  register(on as never, {} as never)
   const lauf = async (wie: 'esc' | 'fertig' | 'begonnen' | 'still') => {
     const toasts: string[] = []
     const gesendet: string[] = []
@@ -1202,6 +1204,56 @@ test('the protocol: the kind of hint, and at most the last entries', () => {
   for (let i = 0; i < PROTOKOLL_MAX + 5; i++) liste = protokollNeu(liste, eintrag(i))
   expect((liste as unknown[]).length).toBe(PROTOKOLL_MAX)
   expect((liste as Array<{ at: number }>)[0]?.at).toBe(5)
+})
+
+// R9: the protocol holds 500 entries and nothing older than 14 days
+test('the protocol drops entries older than 14 days and those without a time (R9)', () => {
+  const tag = 86_400_000
+  const jetzt = 100 * tag
+  const eintrag = (at: unknown) => ({ at, sitzung: 'abcd1234', art: 'compact', grund: 'ok', version: '0.20.0' })
+  const alt = [eintrag(jetzt - 15 * tag), eintrag(jetzt - 13 * tag), eintrag('x'), eintrag(undefined)]
+  const neu = protokollNeu(alt, eintrag(jetzt) as never)
+  expect(neu.map(e => e.at)).toEqual([jetzt - 13 * tag, jetzt])
+  expect(PROTOKOLL_MAX).toBe(500)
+  expect(PROTOKOLL_ALTER_MS).toBe(14 * tag)
+})
+
+// A16: a store as the engine's, with versions: a write that finds the key changed is refused and tried again
+function versionierterSpeicher(mehr: { immerBelegt?: boolean; ohneVersion?: boolean } = {}) {
+  const m = new Map<string, { value: unknown; version: number }>()
+  const $ = {
+    store: {
+      get: (k: string, o?: { isVersioned?: boolean }) => {
+        const e = m.get(k)
+        return Promise.resolve(o?.isVersioned && !mehr.ohneVersion ? { value: e?.value, version: e?.version ?? 0 } : mehr.ohneVersion && o?.isVersioned ? { value: e?.value } : e?.value)
+      },
+      set: (k: string, v: unknown, o?: { ifVersion?: number }) => {
+        const stand = m.get(k)?.version ?? 0
+        if (mehr.immerBelegt || (o?.ifVersion !== undefined && o.ifVersion !== stand)) return Promise.resolve({ isSet: false, version: stand })
+        m.set(k, { value: v, version: stand + 1 })
+        return Promise.resolve({ isSet: true, version: stand + 1 })
+      },
+    },
+  }
+  return { m, $: $ as unknown as Parameters<typeof speicherAendern>[0] }
+}
+
+test('speicherAendern (A16): two interleaved writers keep both entries; a busy key says "store busy"; no version, a plain write', async () => {
+  const mehr = (e: string) => (alt: unknown) => [...(Array.isArray(alt) ? alt : []), e]
+  const v = versionierterSpeicher()
+  const [a, b] = await Promise.all([speicherAendern(v.$, 'k', mehr('a')), speicherAendern(v.$, 'k', mehr('b'))])
+  expect([...(v.m.get('k')?.value as string[])].sort()).toEqual(['a', 'b'])
+  // the one that lost the race wrote last, with both
+  expect([a, b].some(x => x?.length === 2)).toBe(true)
+  // three tries that all find it changed
+  const belegt = versionierterSpeicher({ immerBelegt: true })
+  await expect(speicherAendern(belegt.$, 'k', mehr('a'))).rejects.toThrow('store busy')
+  // a read without a version: written plainly
+  const ohne = versionierterSpeicher({ ohneVersion: true })
+  expect(await speicherAendern(ohne.$, 'k', mehr('a'))).toEqual(['a'])
+  expect(ohne.m.get('k')?.value).toEqual(['a'])
+  // nothing to write
+  expect(await speicherAendern(v.$, 'k', () => null)).toBe(null)
 })
 
 test('the turn\'s own answer: without falling back to an earlier turn', () => {
