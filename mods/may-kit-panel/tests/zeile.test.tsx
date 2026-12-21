@@ -3131,3 +3131,74 @@ test('worker: a chat that ended leaves no entry behind, a late write does not br
   await b.warten()
   expect(b.speicher.has('mitglied:w-1')).toBe(false)
 })
+
+// ── Einstellungsfenster (0.19.0, plan docs/plans/2026-12-21-einstellungen-und-haiku.md) ────────────────────
+// Where the surface draws no pane the ⚙ press opens the same content beneath the row (the test host attaches no surface).
+test('⚙ opens the settings in the band, a switch writes the store, the prompt line names it, off it is gone again', async ($, on) => {
+  const speicher = new Map<string, unknown>()
+  on('store.get', (_, e) => ({ value: speicher.get(e.key) }) as never)
+  on('store.set', (_, e) => {
+    speicher.set(e.key, e.value)
+    return { value: { isSet: true, version: 1 } } as never
+  })
+  const gesehen: Array<readonly string[] | undefined> = []
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_, e) => (gesehen.push(e.context), { text: e.text, context: e.context }))
+  on('session.model', () => ({ value: 'claude-sonnet-5-5' }) as never)
+  on('settings.read', () => ({ value: { effortLevel: 'high' } }) as never)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const zu = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect(await zu.find({ key: 'einstellungen' })).not.toBe(undefined)
+  expect(await zu.find({ key: 'einst-haiku' })).toBe(undefined)
+  await zu.press({ key: 'einstellungen' })
+  await zu.unmount()
+
+  const offen = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await offen.find({ key: 'einst-haiku-knopf' }))?.props.label).toBe('off')
+  await offen.press({ key: 'einst-haiku-knopf' })
+  await offen.unmount()
+  expect(speicher.get('einstellungen')).toMatchObject({ haiku: true, sonnetXhigh: false })
+
+  await $.prompt.submit({ text: 'Rename x', wait: false, origin: { kind: 'composer' } })
+  expect(gesehen.at(-1)?.at(-1)).toContain(' Settings: Haiku on.')
+
+  const an = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await an.find({ key: 'einst-haiku-knopf' }))?.props.label).toBe('on')
+  await an.press({ key: 'einst-haiku-knopf' })
+  await an.unmount()
+  await $.prompt.submit({ text: 'Rename y', wait: false, origin: { kind: 'composer' } })
+  expect(gesehen.at(-1)?.at(-1)).not.toContain('Settings:')
+})
+
+test('Haiku log: a turn that ran on Haiku is logged with its closing line and the hand-over, a Sonnet turn is not', async ($, on) => {
+  const speicher = new Map<string, unknown>()
+  on('store.get', (_, e) => ({ value: speicher.get(e.key) }) as never)
+  on('store.set', (_, e) => {
+    speicher.set(e.key, e.value)
+    return { value: { isSet: true, version: 1 } } as never
+  })
+  let modell = 'claude-haiku-5-5'
+  let antwort = '**Model:** Haiku medium.\n**Next:** `/model` → Sonnet, Effort high. Not mechanical after all.'
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.model', () => ({ value: modell }) as never)
+  on('settings.read', () => ({ value: { effortLevel: 'medium' } }) as never)
+  on('session.messages', () => ({ value: [{ role: 'user', text: 'go' }, { role: 'assistant', text: antwort }] }) as never)
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  const uhr = mock.clock(on)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  await $.turn.start({ text: 'go', turnId: 'h' + antwort.length })
+  await $.turn.complete({ answer: antwort, reason: 'answer', durationMs: 1, isAborted: false, turnId: 'h' + antwort.length } as never)
+  const liste = speicher.get('haikuProtokoll') as { kern: string; art: string }[]
+  expect(liste).toHaveLength(1)
+  expect(liste[0]?.art).toBe('next')
+  await uhr.settle()
+
+  modell = 'claude-sonnet-5-5'
+  antwort = 'Done.'
+  await $.turn.start({ text: 'go', turnId: 'h' + antwort.length })
+  await $.turn.complete({ answer: antwort, reason: 'answer', durationMs: 1, isAborted: false, turnId: 'h' + antwort.length } as never)
+  expect(speicher.get('haikuProtokoll')).toHaveLength(1)
+})

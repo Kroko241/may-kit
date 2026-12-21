@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { CoreEngineInterface, ElementConstructor, Register, RenderChildren, SvgProps } from 'claude-code'
 
-import type { Befehl, Hinweis, Hintergrund, Mitglied, Modellwahl, ReviewHintergrund, Sprache, TeamRolle, TeamStand, Vorher } from '../types'
+import type { Befehl, Einstellungen, HaikuEintrag, Hinweis, Hintergrund, Mitglied, Modellwahl, ReviewHintergrund, Sprache, TeamRolle, TeamStand, Vorher } from '../types'
 import {
   modellKurz,
   modellRang,
@@ -24,6 +24,9 @@ import {
   autoSchritte,
   hinweisArt,
   kontextZeile,
+  einstellungenAus,
+  haikuProtokollAus,
+  haikuProtokollNeu,
   modellName,
   DE,
   EN,
@@ -152,6 +155,11 @@ const schwerlastAus = atom({ plugin: 'may-kit-panel', key: 'schwerlastAus' } as 
 const releaseLaeuft = atom({ plugin: 'may-kit-panel', key: 'releaseLaeuft' } as const, false)
 // Whether the "?" button has the explanations open beneath the row (VS Code draws no hover).
 const hilfe = atom({ plugin: 'may-kit-panel', key: 'hilfe' } as const, false)
+// The settings window (since 0.19.0): its switches (copy of the store's `einstellungen`), whether the band shows the window
+// where the surface draws no panes, and the last Haiku rounds of the pilot log (copy of the store's `haikuProtokoll`).
+const einstellungen = atom({ plugin: 'may-kit-panel', key: 'einstellungen' } as const, { haiku: false, sonnetXhigh: false, at: 0 }, { shape: 'einstellungen-1' })
+const einstellungenBand = atom({ plugin: 'may-kit-panel', key: 'einstellungenBand' } as const, false)
+const haikuRunden = atom({ plugin: 'may-kit-panel', key: 'haikuRunden' } as const, [], { shape: 'haikuRunden-1' })
 // The language of the panel's texts and orders, read from the `language` setting.
 const sprache = atom({ plugin: 'may-kit-panel', key: 'sprache' } as const, 'en')
 // Auto mode (2026-11-17): after each turn the panel presses its own buttons. Since 2026-12-05 per chat
@@ -250,6 +258,125 @@ export function eingriff(e: { isMeta?: boolean; origin?: { kind: string; name?: 
   return e.origin?.kind === 'plugin' && e.origin.name === 'may-kit-panel' ? null : 'andere'
 }
 
+// ── Settings window (plan docs/plans/2026-12-21-einstellungen-und-haiku.md) ──────────────────────────
+const EINST_KEY = 'einstellungen'
+const HAIKU_KEY = 'haikuProtokoll'
+const EINST_PANE = 'einstellungen'
+const HAIKU_ANZEIGE = 10
+
+/** The switches from the store (kept for every chat on this machine) into the atom; anything unreadable counts as off. */
+async function einstellungenLesen($: Dollar): Promise<Einstellungen> {
+  const neu = einstellungenAus(await $.store.get(EINST_KEY).catch(() => undefined))
+  const alt = await read($, einstellungen).catch(() => null)
+  if (!alt || alt.haiku !== neu.haiku || alt.sonnetXhigh !== neu.sonnetXhigh || alt.at !== neu.at) await update($, einstellungen, () => neu).catch(() => undefined)
+  return neu
+}
+
+/** Sets one switch: store first (all chats), then the atom (this window). */
+async function einstellungSetzen($: Dollar, feld: 'haiku' | 'sonnetXhigh', wert: boolean) {
+  const neu: Einstellungen = { ...(await einstellungenLesen($)), [feld]: wert, at: Date.now() }
+  await $.store.set(EINST_KEY, neu).catch(() => undefined)
+  await update($, einstellungen, () => neu).catch(() => undefined)
+}
+
+/** The pilot log's last rounds into the atom the window draws. */
+async function haikuRundenLesen($: Dollar): Promise<HaikuEintrag[]> {
+  const liste = haikuProtokollAus(await $.store.get(HAIKU_KEY).catch(() => undefined))
+  await update($, haikuRunden, () => liste.slice(-HAIKU_ANZEIGE)).catch(() => undefined)
+  return liste
+}
+
+async function haikuProtokollLeeren($: Dollar) {
+  await $.store.set(HAIKU_KEY, []).catch(() => undefined)
+  await update($, haikuRunden, () => []).catch(() => undefined)
+}
+
+/** A turn that ran on Haiku: what it ended with and whether it handed over (`art` next or eskalation), for the pilot. */
+async function haikuProtokollieren($: Dollar, antwort: string) {
+  const lauf = await laufendLesen($).catch(() => null)
+  if (!lauf || modellKurz(lauf.modell) !== 'Haiku') return
+  const wurzel = await wurzelLesen($)
+  const eintrag: HaikuEintrag = {
+    at: Date.now(),
+    titel: (await titelLesen($)) ?? '',
+    ordner: wurzel.split(/[\\/]/).filter(Boolean).pop() ?? '',
+    kern: kernzeile(antwort),
+    art: hinweisArt(antwort) ?? '',
+  }
+  const neu = haikuProtokollNeu(await $.store.get(HAIKU_KEY).catch(() => undefined), eintrag)
+  await $.store.set(HAIKU_KEY, neu).catch(() => undefined)
+  await update($, haikuRunden, () => neu.slice(-HAIKU_ANZEIGE)).catch(() => undefined)
+}
+
+/** Opens the window; where the surface draws no panes the same content opens in the band (and closes there again). */
+async function einstellungenOeffnen($: Dollar) {
+  await einstellungenLesen($)
+  await haikuRundenLesen($)
+  const t = TEXTE[await read($, sprache).catch((): Sprache => 'en')].einstellungen
+  const r = await $.ui.open({ id: EINST_PANE, title: t.titel, focus: true, closeOnEscape: true }).catch(() => ({ isPlaced: false as const }))
+  if (r.isPlaced) {
+    await update($, einstellungenBand, () => false).catch(() => undefined)
+    return
+  }
+  // not drawn: it must not appear later by itself (a wider terminal)
+  await $.ui.close({ id: EINST_PANE }).catch(() => undefined)
+  await update($, einstellungenBand, offen => !offen).catch(() => undefined)
+}
+
+async function einstellungenSchliessen($: Dollar) {
+  await $.ui.close({ id: EINST_PANE }).catch(() => undefined)
+  await update($, einstellungenBand, () => false).catch(() => undefined)
+}
+
+/** What the window's buttons do. */
+const einstellungenAktion = ($: Dollar) => ({
+  schalten: (feld: 'haiku' | 'sonnetXhigh', wert: boolean) => void einstellungSetzen($, feld, wert).catch(() => undefined),
+  leeren: () => void haikuProtokollLeeren($).catch(() => undefined),
+  schliessen: () => void einstellungenSchliessen($).catch(() => undefined),
+})
+
+/** The settings window's content, for the pane and the band alike (`els`: the surface's elements, `$.ui.resolve(e)`). */
+function einstellungenInhalt(
+  els: any,
+  spr: Sprache,
+  einst: Einstellungen,
+  runden: HaikuEintrag[],
+  aktion: { schalten: (feld: 'haiku' | 'sonnetXhigh', wert: boolean) => void; leeren: () => void; schliessen: () => void },
+) {
+  const { Box, Text, Button } = els
+  const t = TEXTE[spr].einstellungen
+  const schalter = (feld: 'haiku' | 'sonnetXhigh', titel: string, info: string) => (
+    <Box key={`einst-${feld}`} flexDirection="column">
+      <Box flexDirection="row" alignItems="center" columnGap={1}>
+        <Text>{titel}</Text>
+        <Button key={`einst-${feld}-knopf`} label={einst[feld] ? t.an : t.aus} variant={einst[feld] ? 'primary' : 'secondary'} onPress={() => aktion.schalten(feld, !einst[feld])} />
+      </Box>
+      <Text dimColor wrap="wrap">
+        {info}
+      </Text>
+    </Box>
+  )
+  const uhr = (at: number) => new Date(at).toLocaleTimeString(spr === 'de' ? 'de-DE' : 'en-GB', { hour: '2-digit', minute: '2-digit' })
+  return (
+    <Box flexDirection="column" rowGap={1}>
+      {schalter('haiku', t.haiku, t.haikuInfo)}
+      {schalter('sonnetXhigh', t.xhigh, t.xhighInfo)}
+      <Box key="einst-runden" flexDirection="column">
+        <Text>{t.runden}</Text>
+        {runden.length === 0 ? <Text dimColor>{t.keine}</Text> : null}
+        {runden.map((r, i) => (
+          <Text key={`einst-runde-${i}`} dimColor wrap="wrap">
+            {uhr(r.at)} · {r.titel || r.ordner} · {r.kern}
+            {r.art === 'next' || r.art === 'eskalation' ? ` ${t.abgegeben}` : ''}
+          </Text>
+        ))}
+        {runden.length > 0 ? <Button key="einst-leeren" label={t.leeren} variant="secondary" dimColor onPress={aktion.leeren} /> : null}
+      </Box>
+      <Button key="einst-zu" label={t.schliessen} variant="secondary" onPress={aktion.schliessen} />
+    </Box>
+  )
+}
+
 /** Reads the panel language, the repo's mode and its release script into the atoms; at session start and after each turn. */
 async function umgebungLesen($: Dollar) {
   // A read by key answers the key's value; a host that answers the whole settings object (the test
@@ -273,6 +400,7 @@ async function umgebungLesen($: Dollar) {
   if ((await read($, sprache)) !== sp) await update($, sprache, () => sp).catch(() => undefined)
   if ((await read($, modus)) !== m) await update($, modus, () => m).catch(() => undefined)
   if ((await read($, hatRelease)) !== r) await update($, hatRelease, () => r).catch(() => undefined)
+  await einstellungenLesen($).catch(() => undefined)
 }
 
 // Live and lightning: the order goes out as the person's own prompt, like the review's. The
@@ -610,8 +738,14 @@ async function modellSetzen($: Dollar, wahl: Modellwahl, aktuell: Vorher | null 
   }
   const befehle = await $.command.list().catch(() => [])
   if (befehle.some(c => c.name === 'effort')) {
-    await $.command.run({ command: 'effort', args: wahl.effort })
-    zuletzt = nachBefehl(zuletzt, 'effort', wahl.effort)
+    try {
+      await $.command.run({ command: 'effort', args: wahl.effort })
+      zuletzt = nachBefehl(zuletzt, 'effort', wahl.effort)
+    } catch (err) {
+      // Haiku (0.19.0, pilot step V1): a Claude Code that refuses an effort for Haiku must not undo the switch that ran
+      if (wahl.modell !== 'haiku') throw err
+      $.ui.toast(t.effortNichtGesetzt(wahl.effort))
+    }
   } else $.ui.toast(t.effortNichtGesetzt(wahl.effort))
   await update($, modellwahl, () => null).catch(() => undefined)
   return true
@@ -2605,7 +2739,7 @@ export const register: Register = on => {
     // The engine's own message (a notification) and a local built-in command get no line: no model
     // turn of the person's begins with them. Skills and prompt commands (/code-review, …) do.
     if (!lokal && !e.isMeta && !pauseAuftrag) {
-      zusatz.push(kontextZeile(await laufendLesen($).catch(() => null)))
+      zusatz.push(kontextZeile(await laufendLesen($).catch(() => null), await einstellungenLesen($).catch(() => null)))
       const teamLinie = await teamZeileLesen($).catch(() => null)
       if (teamLinie) zusatz.push(teamLinie)
     }
@@ -2663,6 +2797,8 @@ export const register: Register = on => {
         const laufen = ids.length > 0
         const { antwort, inRunde } = await rundeLesen($)
         gelesen = antwort
+        // the pilot log: a round that ran on Haiku, with its closing line and whether it handed over
+        if (e.reason === 'answer') await haikuProtokollieren($, antwort).catch(() => undefined)
         // A review in the background: the first turn's end after its order is its own turn's, which started the
         // reviewer; it ends with its result table, or once its reviewer runs no more.
         let hintergrund = await read($, reviewHintergrund).catch(() => null)
@@ -2767,6 +2903,12 @@ export const register: Register = on => {
     }
   })
 
+  // The settings window (since 0.19.0): the ⚙ button opens this pane; where the surface draws none, the band shows the same content.
+  on('ui.render', { component: 'Pane', requestId: EINST_PANE }, async ($, e) => {
+    const els = $.ui.resolve(e)
+    return einstellungenInhalt(els, await read($, sprache), await read($, einstellungen), await read($, haikuRunden), einstellungenAktion($))
+  })
+
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
     // Never name a variable `h`: JSX compiles to the global `h`, a local one shadows it.
@@ -2781,6 +2923,7 @@ export const register: Register = on => {
     const mitSperren = await read($, hatSperren)
     const schwerOhne = await read($, schwerlastAus)
     const hilfeOffen = await read($, hilfe)
+    const einstellungenImBand = await read($, einstellungenBand)
     const wahl = await read($, modellwahl)
     const zurueckZu = await read($, vorher)
     const autoJetzt = await read($, auto)
@@ -3057,6 +3200,7 @@ export const register: Register = on => {
     const hilfeUmschalten = () => {
       void update($, hilfe, offen => !offen).catch(() => undefined)
     }
+    const einstellungenDruecken = () => void einstellungenOeffnen($).catch(() => undefined)
 
     const mitTipp = (id: string, inhalt: RenderChildren) => (
       <Box key={`tipp-${id}`} hover={{ scope: `may-kit-panel-${id}` }}>
@@ -3169,6 +3313,7 @@ export const register: Register = on => {
             )
           : null}
         <Button key="hilfe" label={hilfeOffen ? t.hilfeZu : '?'} variant="secondary" dimColor onPress={hilfeUmschalten} />
+        <Button key="einstellungen" label={t.einstellungen.knopf} variant="secondary" dimColor onPress={einstellungenDruecken} />
         {tipps.map(([id, text]) => (
           <Box key={`tipptext-${id}`} display="none" hover={{ display: 'flex', scope: `may-kit-panel-${id}` }}>
             <Text dimColor>{text}</Text>
@@ -3184,6 +3329,7 @@ export const register: Register = on => {
             </Box>
           ))
         : null}
+      {einstellungenImBand ? <Box key="einstellungen-band">{einstellungenInhalt(els, spr, await read($, einstellungen), await read($, haikuRunden), einstellungenAktion($))}</Box> : null}
       {hilfeOffen ? (
         <Box key="hilfe-update">
           <Text dimColor wrap="wrap">

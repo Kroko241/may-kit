@@ -3,10 +3,10 @@
 // (register.tsx) imports them and carries them out; the Splint workshop on atlas loads this very file with
 // plain Node (type stripping, so only erasable type syntax stands here: no enum, no namespace, no <T>x).
 // What the markers mean and how the orders read is defined here once, for both.
-import type { Befehl, Hinweis, Hintergrund, Mitglied, Modellwahl, ReviewHintergrund, Sprache, TeamRolle, Vorher } from '../types'
+import type { Befehl, Einstellungen, HaikuEintrag, Hinweis, Hintergrund, Mitglied, Modellwahl, ReviewHintergrund, Sprache, TeamRolle, Vorher } from '../types'
 
 /** A model's display name in the orders and labels. */
-export const modellName = (m: Modellwahl['modell']) => (m === 'opus' ? 'Opus' : m === 'fable' ? 'Fable' : 'Sonnet')
+export const modellName = (m: Modellwahl['modell']) => (m === 'opus' ? 'Opus' : m === 'fable' ? 'Fable' : m === 'haiku' ? 'Haiku' : 'Sonnet')
 
 /** How the machine-switch order begins, per language: its text carries a path, so it is recognised by this start. */
 export const RECHNER_START = { de: 'Pause für einen Rechnerwechsel:', en: 'Pause for a machine switch:' }
@@ -25,6 +25,22 @@ export const DE = {
   compactLaeuft: 'Komprimiere',
   liveLaeuft: 'Live läuft',
   hilfeZu: '? schließen',
+  einstellungen: {
+    knopf: '⚙',
+    titel: 'may-kit · Einstellungen',
+    haiku: 'Haiku für mechanische Arbeit (Pilot)',
+    haikuInfo: 'Claude wählt Haiku nur für mechanische Aufgaben, deren Ergebnis ein Prüfbefehl entscheidet, sonst Sonnet oder Opus.',
+    xhigh: 'Sonnet xhigh für verzahnte Planstufen',
+    xhighInfo: 'Claude darf Sonnet mit Effort xhigh nehmen, wenn eine genehmigte Planstufe viele voneinander abhängige Teile hat.',
+    an: 'an',
+    aus: 'aus',
+    runden: 'Haiku-Runden (Pilot)',
+    keine: 'Noch keine Haiku-Runde.',
+    abgegeben: '↑ hat abgegeben',
+    leeren: 'Protokoll leeren',
+    schliessen: 'Schließen',
+    nurBand: 'Dieses Fenster zeigt keine Panes: die Einstellungen stehen im Band.',
+  },
   unterwegs: {
     review: 'Das Review wird schon gestartet',
     compact: 'Es wird schon komprimiert',
@@ -255,6 +271,22 @@ export const EN: typeof DE = {
   compactLaeuft: 'Compacting',
   liveLaeuft: 'Live running',
   hilfeZu: '? close',
+  einstellungen: {
+    knopf: '⚙',
+    titel: 'may-kit · Settings',
+    haiku: 'Haiku for mechanical work (pilot)',
+    haikuInfo: 'Claude picks Haiku only for mechanical tasks whose result a check command decides, otherwise Sonnet or Opus.',
+    xhigh: 'Sonnet xhigh for interlocked plan stages',
+    xhighInfo: 'Claude may use Sonnet at effort xhigh when a stage of an approved plan has many interdependent parts.',
+    an: 'on',
+    aus: 'off',
+    runden: 'Haiku rounds (pilot)',
+    keine: 'No Haiku round yet.',
+    abgegeben: '↑ handed over',
+    leeren: 'Clear log',
+    schliessen: 'Close',
+    nurBand: 'This surface shows no panes: the settings open in the band.',
+  },
   unterwegs: {
     review: 'The review is already starting',
     compact: 'Already compacting',
@@ -486,7 +518,7 @@ export function modellRang(modell: string): number {
 export function modellAus(antwort: string): Modellwahl | null {
   const zeile = antwort.match(/\*\*(?:Weiter|Next):\*\*([^\n]*)/)?.[1]
   if (!zeile) return null
-  const m = zeile.match(/\/model`?\s*(?:→|->)\s*(Opus|Sonnet|Fable)\b/i)
+  const m = zeile.match(/\/model`?\s*(?:→|->)\s*(Opus|Sonnet|Haiku|Fable)\b/i)
   if (!m) return null
   const e = zeile.match(/Effort\s+(low|medium|high|xhigh)\b/i)
   const compactBefehl = /\/compact\b/.test(zeile) ? compactAus(antwort) ?? '/compact' : null
@@ -785,6 +817,36 @@ export function hinweisArt(antwort: string): HinweisArt | null {
 }
 
 /**
+ * The sentence the settings switches add to the context line (since 0.19.0): nothing while all are off, so the line
+ * stays as it was, character for character; else ` Settings: Haiku on.`, ` Settings: Sonnet xhigh on.` or both.
+ */
+export function einstellungsSatz(einst: Einstellungen | null): string {
+  const an = [einst?.haiku ? 'Haiku' : null, einst?.sonnetXhigh ? 'Sonnet xhigh' : null].filter(Boolean)
+  return an.length ? ` Settings: ${an.join(' on, ')} on.` : ''
+}
+
+/** What the store holds under `einstellungen`, checked: anything unreadable or foreign counts as off (never a crash). */
+export function einstellungenAus(x: unknown): Einstellungen {
+  const o = x && typeof x === 'object' ? (x as Record<string, unknown>) : {}
+  return { haiku: o.haiku === true, sonnetXhigh: o.sonnetXhigh === true, at: typeof o.at === 'number' && Number.isFinite(o.at) ? o.at : 0 }
+}
+
+/** The pilot log's size: the oldest entry drops past it. */
+export const HAIKU_PROTOKOLL_MAX = 50
+
+/** What the store holds under `haikuProtokoll`, checked: the entries that read as one, anything else dropped. */
+export function haikuProtokollAus(x: unknown): HaikuEintrag[] {
+  return Array.isArray(x)
+    ? x.filter((e): e is HaikuEintrag => !!e && typeof e === 'object' && typeof (e as HaikuEintrag).at === 'number' && typeof (e as HaikuEintrag).kern === 'string')
+    : []
+}
+
+/** The Haiku log with one entry more, at most HAIKU_PROTOKOLL_MAX; anything unreadable in the store starts it over. */
+export function haikuProtokollNeu(alt: unknown, eintrag: HaikuEintrag): HaikuEintrag[] {
+  return [...haikuProtokollAus(alt), eintrag].slice(-HAIKU_PROTOKOLL_MAX)
+}
+
+/**
  * The line the panel puts beside each prompt, unseen by the person (CLAUDE.md §3 "Compare before you
  * recommend"): the system prompt names the model, but nothing names the effort, and a guessed one made
  * Claude stop with "**Next:**" for nothing. Since 2026-11-11 it also reminds of the compaction hint at a
@@ -794,11 +856,11 @@ export function hinweisArt(antwort: string): HinweisArt | null {
  * prompt cache stays. Since 2026-12-05 it names the planning and both directions: it spoke only of
  * Opus → Sonnet, and a session switched down planned the next task on Sonnet. It also says that the panel's
  * own order has settled the choice: it carries this line too, and without that two models could hand the
- * phase back and forth.
+ * phase back and forth. Since 0.19.0 a switch of the settings window adds one sentence (`einst`).
  */
-export function kontextZeile(aktuell: Vorher | null): string {
+export function kontextZeile(aktuell: Vorher | null, einst: Einstellungen | null = null): string {
   const lauf = aktuell ? `running ${modellKurz(aktuell.modell)}${aktuell.effort ? ` ${aktuell.effort}` : ''}. ` : ''
-  return `may-kit: ${lauf}A new task that needs planning (CLAUDE.md §1) and every turn that changes files start with the model choice (§3, for planning §2): pick by the criteria as if nothing ran, then compare — same model → **Model:** line and carry on; other model, either way → **Next:** (before planning with the line Phase: planning). The panel's order "… (now <model> <effort>)." has settled the choice for its phase. At a cut point end with **Compact now:** (§3a); a review recommendation or an open question does not block it.`
+  return `may-kit: ${lauf}A new task that needs planning (CLAUDE.md §1) and every turn that changes files start with the model choice (§3, for planning §2): pick by the criteria as if nothing ran, then compare — same model → **Model:** line and carry on; other model, either way → **Next:** (before planning with the line Phase: planning). The panel's order "… (now <model> <effort>)." has settled the choice for its phase. At a cut point end with **Compact now:** (§3a); a review recommendation or an open question does not block it.${einstellungsSatz(einst)}`
 }
 
 // ── Controller and workers (plan docs/plans/2026-12-15-controller-und-arbeiter.md) ──────────────────
@@ -847,7 +909,7 @@ export const teamName = (team: string): string | null => {
   return name || null
 }
 
-const KOPF = /^WORKER ORDER\s*(?:→|->)\s*(.+?)\s*·\s*(opus|sonnet|fable)\s+(low|medium|high|xhigh)((?:\s*·\s*(?:compact|answer))*)[ \t]*$/i
+const KOPF = /^WORKER ORDER\s*(?:→|->)\s*(.+?)\s*·\s*(opus|sonnet|haiku|fable)\s+(low|medium|high|xhigh)((?:\s*·\s*(?:compact|answer))*)[ \t]*$/i
 const ZAUN = /^\s*(`{3,})(.*)$/
 
 /**
@@ -1084,7 +1146,7 @@ export function controllerVon(team: string, alle: Mitglied[], jetzt: number): Mi
   return c.length === 0 ? 'keiner' : c.length > 1 ? 'mehrere' : c[0]
 }
 
-const MODELLE = ['opus', 'sonnet', 'fable']
+const MODELLE = ['opus', 'sonnet', 'haiku', 'fable']
 const EFFORTS = ['low', 'medium', 'high', 'xhigh']
 
 /**

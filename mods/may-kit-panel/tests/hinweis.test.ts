@@ -64,7 +64,7 @@ import {
   rechnerPauseAlt,
   istRechnerBefehl,
 } from '../hooks/register'
-import { DE, EN } from '../hooks/kern.ts'
+import { DE, EN, einstellungenAus, einstellungsSatz, haikuProtokollAus, haikuProtokollNeu, HAIKU_PROTOKOLL_MAX, modellName } from '../hooks/kern.ts'
 
 const REVIEW = [
   'Done: E12.c on dev.',
@@ -1412,4 +1412,42 @@ test('textDerRunde: alle Texte des Turns, nicht der vorherigen Runde, Tool-Ergeb
   ]
   expect(textDerRunde(runde)).toBe('WORKER ORDER → 1 · Sonnet high\nclosing text')
   expect(textDerRunde([])).toBe('')
+})
+
+// ── Einstellungsfenster und Haiku (0.19.0, plan docs/plans/2026-12-21-einstellungen-und-haiku.md) ─────────────
+
+test('Haiku: a **Next:** hint to Haiku is read, the name is spelled right', () => {
+  const w = modellAus('**Next:** `/model` → Haiku, Effort medium. Mechanical.')
+  expect(w).toMatchObject({ modell: 'haiku', effort: 'medium' })
+  expect(modellName('haiku')).toBe('Haiku')
+  expect(umsetzBefehl(w!)).toContain('Haiku medium')
+  expect(modellAus('**Next:** `/model` → Gpt, Effort high.')).toBe(null)
+})
+
+test('the prompt line carries the settings sentence only while a switch is on; all off it is the old line, character for character', () => {
+  const alt = kontextZeile({ modell: 'sonnet', effort: 'high' })
+  const aus = { haiku: false, sonnetXhigh: false, at: 1 }
+  expect(kontextZeile({ modell: 'sonnet', effort: 'high' }, aus)).toBe(alt)
+  expect(kontextZeile({ modell: 'sonnet', effort: 'high' }, null)).toBe(alt)
+  expect(kontextZeile(null, aus)).toBe(kontextZeile(null))
+  expect(kontextZeile({ modell: 'sonnet', effort: 'high' }, { ...aus, haiku: true })).toBe(`${alt} Settings: Haiku on.`)
+  expect(kontextZeile({ modell: 'sonnet', effort: 'high' }, { ...aus, sonnetXhigh: true })).toBe(`${alt} Settings: Sonnet xhigh on.`)
+  expect(einstellungsSatz({ haiku: true, sonnetXhigh: true, at: 1 })).toBe(' Settings: Haiku on, Sonnet xhigh on.')
+})
+
+test('einstellungenAus: broken or foreign store values count as off', () => {
+  const aus = { haiku: false, sonnetXhigh: false, at: 0 }
+  for (const x of [undefined, null, 'ja', 7, [], { haiku: 'true' }, { haiku: 1, sonnetXhigh: 'x' }]) expect(einstellungenAus(x)).toEqual(aus)
+  expect(einstellungenAus({ haiku: true, sonnetXhigh: false, at: 5 })).toEqual({ haiku: true, sonnetXhigh: false, at: 5 })
+  expect(einstellungenAus({ haiku: true, at: Infinity })).toEqual({ haiku: true, sonnetXhigh: false, at: 0 })
+})
+
+test('haikuProtokollNeu: at most 50 entries, the oldest drop, junk in the store starts over', () => {
+  const e = (at: number) => ({ at, titel: 't', ordner: 'o', kern: 'k', art: '' })
+  let liste: unknown = undefined
+  for (let i = 0; i < HAIKU_PROTOKOLL_MAX + 5; i++) liste = haikuProtokollNeu(liste, e(i))
+  expect(liste).toHaveLength(HAIKU_PROTOKOLL_MAX)
+  expect((liste as { at: number }[])[0]?.at).toBe(5)
+  expect(haikuProtokollNeu('kaputt', e(1))).toEqual([e(1)])
+  expect(haikuProtokollAus([e(1), null, { at: 'x', kern: 'k' }, 3, e(2)])).toEqual([e(1), e(2)])
 })

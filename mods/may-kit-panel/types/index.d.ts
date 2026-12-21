@@ -24,7 +24,7 @@ export type ReviewHintergrund = { befehl: string; seit: number; vorher?: string[
  * file the hint names.
  */
 export type Modellwahl = {
-  modell: 'opus' | 'sonnet' | 'fable'
+  modell: 'opus' | 'sonnet' | 'haiku' | 'fable'
   effort: 'low' | 'medium' | 'high' | 'xhigh'
   compactBefehl: string | null
   compactOffen: boolean
@@ -41,6 +41,15 @@ export type TeamStand = { mitglieder: number; offen: number; konflikt: 'mehrere'
 
 /** The model and effort the session ran on before the first switch: what the "↺" button restores. */
 export type Vorher = { modell: string; effort: string | null }
+
+/**
+ * The settings window's switches (plan docs/plans/2026-12-21-einstellungen-und-haiku.md), kept machine-wide in the
+ * store under `einstellungen`. All off by default: the context line then reads exactly as before.
+ */
+export type Einstellungen = { haiku: boolean; sonnetXhigh: boolean; at: number }
+
+/** One round that ran on Haiku (pilot log, at most 50 in the store under `haikuProtokoll`): what it ended with, and whether it handed over. */
+export type HaikuEintrag = { at: number; titel: string; ordner: string; kern: string; art: string }
 
 /** The panel's language: German when the `language` setting says so, English otherwise. */
 export type Sprache = 'de' | 'en'
@@ -110,7 +119,7 @@ export type Befehl = {
   von: string
   vonName: string
   an: string
-  modell: 'opus' | 'sonnet' | 'fable'
+  modell: 'opus' | 'sonnet' | 'haiku' | 'fable'
   effort: 'low' | 'medium' | 'high' | 'xhigh'
   /** Compact first (with the worker's own last /compact hint, else without instructions). */
   compact: boolean
@@ -179,6 +188,12 @@ declare module 'claude-code' {
       team: TeamRolle | null
       /** Controller only: the team as the store shows it, for the chip. */
       teamStand: TeamStand | null
+      /** The settings window's switches (since 0.19.0), read from the store at start, after each turn and when the window opens. */
+      einstellungen: Shaped<Einstellungen>
+      /** Whether the band shows the settings window (where the surface draws no panes). */
+      einstellungenBand: boolean
+      /** The last rounds of the Haiku pilot log, for the window (copy of the store's `haikuProtokoll`). */
+      haikuRunden: Shaped<HaikuEintrag[]>
     }
   }
 }
