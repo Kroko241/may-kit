@@ -150,6 +150,14 @@ describe("set-user-settings.cjs", () => {
     assert.ok(!rest.includes("settings.json.bak-2026-12-01-100000"));
   });
 
+  it("W16: the written file keeps the mode of the file it replaces (0600 stays 0600)", { skip: process.platform === "win32" }, () => {
+    const { file, d } = arbeitsordner(JSON.stringify({ foo: 1 }));
+    fs.chmodSync(file, 0o600);
+    assert.equal(lauf(file, "20261221000000", mod(d, "a")).status, 0);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    assert.equal(lies(file).outputStyle, "Marius");
+  });
+
   it("R5: autoCompactWindow above 300000 is capped, a smaller one stays", () => {
     const { file, d } = arbeitsordner(JSON.stringify({
       modelSettings: { gross: { autoCompactWindow: 600000 }, klein: { autoCompactWindow: 200000 }, genau: { autoCompactWindow: 300000 } },

@@ -133,9 +133,14 @@ for (const [m, v] of Object.entries(cfg.modelSettings || {})) {
 // Compare content, not formatting: an unchanged file is never rewritten (a BOM stays then).
 if (JSON.stringify(JSON.parse(roh.trim() ? roh : "{}")) !== JSON.stringify(cfg)) {
   if (exists) fs.copyFileSync(file, `${file}.bak-${stamp}`);
+  // The temp file gets the mode of the file it replaces (settings.json may be 0600), else 0600.
+  let mode = 0o600;
+  try { if (exists) mode = fs.statSync(file).mode & 0o777; } catch { /* keep 0600 */ }
   const tmp = `${file}.tmp-${process.pid}`;
+  try { fs.unlinkSync(tmp); } catch { /* no leftover of an earlier run with this pid */ }
   try {
-    fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n");
+    fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", { mode, flag: "wx" });
+    fs.chmodSync(tmp, mode);
     fs.renameSync(tmp, file);
   } catch (e) {
     try { fs.unlinkSync(tmp); } catch { /* never written */ }
