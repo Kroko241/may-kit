@@ -1671,8 +1671,13 @@ function zufallHex(): string {
   return [...bytes].map(x => x.toString(16).padStart(2, '0')).join('')
 }
 
-/** Characters that show nothing (or nearly): they go from the controller text that stands with a word. */
-const UNSICHTBAR = /[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\u2800\u3164\uFE00-\uFE0F\uFEFF\uFFA0]|\uDB40[\uDC00-\uDC7F]/g
+/**
+ * Characters that show nothing (or nearly): they go from the controller text that stands with a word. With the
+ * variation selectors (U+180B–180F, U+FE00–FE0F, U+E0100–E01EF), the tags (U+E0000–E007F), the interlinear annotation
+ * marks and the musical format characters (review 05233ff, L3).
+ */
+const UNSICHTBAR =
+  /[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\u2800\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB]|\uDB40[\uDC00-\uDC7F\uDD00-\uDDEF]|\uD834[\uDD73-\uDD7A]/g
 
 /** A line as the checks below read it: compatibility forms folded (fullwidth letters, the hyphen U+2011), nothing invisible, quotes and blanks plain, lower case. */
 const NORM = (s: string) =>

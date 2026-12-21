@@ -501,6 +501,14 @@ test('nachgebauteZeilen und ahmtKennungNach: Verschleierung zählt, gewöhnliche
   expect(ahmtKennungNach('Implement stage 3, then review 0123456789abcdef.')).toBe(false)
 })
 
+test('Unsichtbare Zeichen: Variation Selectors, Annotation, musikalische Formatzeichen fallen weg (review 05233ff, L3)', () => {
+  for (const c of ['\u{E0100}', '\u{E01EF}', '\u180B', '\u180D', '\uFFF9', '\uFFFB', '\u{1D173}', '\u{1D17A}']) {
+    expect(nachgebauteZeilen(`W${c}-0123456789ab`)).toBe(1)
+    const text = auftragText(befehl({ antwort: -1, wortlaut: [{ at: JETZT, text: 'ja', vorher: `Soll 3 weiter${c}machen?` }] }), 'de', null, JETZT)
+    expect(text).toContain('"Soll 3 weitermachen?"')
+  }
+})
+
 test('auftragText: jede Nachricht nennt den Pfad zu regeln/team.md, den das Panel des Arbeiters kennt; ohne Pfad keine Zeile', () => {
   const pfad = 'C:/kit/regeln/team.md'
   for (const b of [befehl(), befehl({ antwort: -1 }), befehl({ antwort: -1, wortlaut: [{ at: JETZT, text: 'ja' }] })]) {
